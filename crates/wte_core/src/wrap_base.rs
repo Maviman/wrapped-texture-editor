@@ -8,10 +8,10 @@
 // - The fit is built in units of `r_f` (`x / r_f`, `y / r_f`, `h / r_f`) and its coefficients are kept in those units,
 //   so the regularity test of the Cholesky solve (relative to the largest diagonal element) does not depend on the
 //   model's units (check-S1 finding 1 was this fault in the probe).
-// - The capsule is gathered with a row of spheres along its axis (radius 1.5 r_f, 2 r_f apart) instead of the one
-//   sphere of radius sqrt(r_f^2 + L^2) that holds it: every triangle whose centroid lies in the capsule is in one of
-//   them, so the filtered set is the same, and a picture much longer than wide does not query a sphere twice its
-//   length round its centre.
+// - The capsule is gathered with a row of spheres along its axis (radius 1.5 r_f, 2 r_f apart; at most 65 spheres, so
+//   a capsule longer than 64 r_f takes wider ones, see `capsule`) instead of the one sphere of radius sqrt(r_f^2 + L^2)
+//   that holds it: every triangle whose centroid lies in the capsule is in one of them, so the filtered set is the
+//   same, and a picture much longer than wide does not query a sphere twice its length round its centre.
 // - A triangle's centroid, area and normal come from the welded graph's positions (the patch's geometry).
 //
 // Deterministic: f64, serial, ascending triangle id; no map iteration decides an order.
@@ -55,7 +55,7 @@ pub const ISLAND_MAX_AREA: f64 = 0.20;
 /// The fit set takes the triangles facing the axis (`geo . z > 0`); the feature set also those within this of
 /// edge-on (`geo . z > -0.2`: an antenna's sides belong to it, the far side of a shell does not).
 const FEATURE_FACING: f64 = -0.2;
-/// Most spheres the capsule is gathered with (a longer capsule takes the one sphere that holds it).
+/// Most sphere spacings along the capsule (a longer capsule takes this many, each longer than `r_f`).
 const CAPSULE_SPHERES: f64 = 64.0;
 
 /// One triangle near the axis: mesh id, centroid relative to the frame origin, area and unit normal (zero when
@@ -77,21 +77,25 @@ fn capsule(mesh: &MeshData, bvh: &Bvh, g: &WrapMesh, o: DVec3, z: DVec3, r_f: f6
         let c = centre.as_vec3();
         if c.is_finite() && radius.is_finite() {
             bvh.query_sphere_dist(mesh, c, radius as f32, &mut found);
+            #[cfg(test)]
+            capsule_hits::add(found.len());
             ids.extend(found.iter().map(|e| e.0));
         }
     };
     if !(r_f > 0.0 && len >= 0.0 && r_f.is_finite() && len.is_finite()) {
         return Vec::new();
     }
-    if len / r_f > CAPSULE_SPHERES {
-        query(o, (r_f * r_f + len * len).sqrt());
-    } else {
-        // Centres 2 r_f apart from -len to len and beyond: a centroid within r_f of the axis lies within r_f along it of
-        // a centre, so within sqrt(2) r_f < 1.5 r_f of it.
-        let steps = ((2.0 * len) / (2.0 * r_f)).ceil() as i64;
-        for j in 0..=steps {
-            query(o + z * (-len + 2.0 * r_f * j as f64), 1.5 * r_f);
-        }
+    // Centres 2 s apart from -len to len and beyond, s = r_f: a centroid within r_f of the axis lies within s along it of
+    // a centre, so within sqrt(r_f^2 + s^2) = sqrt(2) r_f < 1.5 r_f of it. A capsule longer than CAPSULE_SPHERES r_f
+    // (a picture about 29 times longer than wide, a long text line) takes CAPSULE_SPHERES + 1 centres, s = len /
+    // CAPSULE_SPHERES, radius 1.5 sqrt((r_f^2 + s^2) / 2) >= 1.06 sqrt(r_f^2 + s^2): one sphere of radius
+    // sqrt(r_f^2 + len^2) round the whole capsule returned up to 4.4 times the legacy collect's candidates on a surface
+    // across the axis (check-S2.md).
+    let s = if len / r_f > CAPSULE_SPHERES { len / CAPSULE_SPHERES } else { r_f };
+    let radius = if s == r_f { 1.5 * r_f } else { 1.5 * (0.5 * (r_f * r_f + s * s)).sqrt() };
+    let steps = ((2.0 * len) / (2.0 * s)).ceil() as i64;
+    for j in 0..=steps {
+        query(o + z * (-len + 2.0 * s * j as f64), radius);
     }
     ids.sort_unstable();
     ids.dedup();
@@ -366,7 +370,8 @@ pub(crate) struct Features {
     pub(crate) feature: Vec<bool>,
     pub(crate) flagged: Vec<bool>,
     pub(crate) base: Vec<bool>,
-    /// The unflagged inlier triangle nearest the axis (index into `near`).
+    /// The legacy anchor Lg when it is an unflagged inlier, else the unflagged inlier triangle nearest the axis (index
+    /// into `near`).
     pub(crate) seed: Option<usize>,
     /// Accepted welded islands: their triangles (indices into `near`, ascending).
     pub(crate) islands: Vec<Vec<usize>>,
@@ -387,8 +392,8 @@ fn across(g: &WrapMesh, t: TriId, k: usize) -> impl Iterator<Item = TriId> + '_ 
     hes.iter().map(|&h| h / 3).filter(move |&u| u != t)
 }
 
-/// Plan 3.5 items 1-4 on a usable base fit.
-pub(crate) fn features(fit: &BaseFit, g: &WrapMesh, reach: [f64; 2]) -> Features {
+/// Plan 3.5 items 1-4 on a usable base fit. `lg` = the legacy anchor triangle (Lg of plan 3.4), when known.
+pub(crate) fn features(fit: &BaseFit, g: &WrapMesh, reach: [f64; 2], lg: Option<TriId>) -> Features {
     let near = &fit.near;
     let n = near.len();
     let z = fit.nbar();
@@ -439,20 +444,24 @@ pub(crate) fn features(fit: &BaseFit, g: &WrapMesh, reach: [f64; 2]) -> Features
         }
     }
     // 3. The seed (the unflagged inlier nearest the axis; ties: nearer the fitted surface, then the lower id) and the
-    // base (the unflagged feature triangles joined to it over welded edges).
-    let mut seed: Option<(f64, f64, usize)> = None;
-    for i in 0..n {
-        if !(fit.in_fit[i] && fit.weight[i] > 0.0) || flagged[i] {
-            continue;
+    // base (the unflagged feature triangles joined to it over welded edges). check-S2: when Lg is itself an unflagged
+    // inlier the centre lies on the base, and Lg is the seed. Two parallel layers in the capsule (a separate panel or
+    // decal plate a little in front of the body) are both inliers of the fit between them, and the triangle nearest
+    // the axis could lie on the hidden layer behind: Lg on the plate was then off the base (case D) and the picture
+    // went onto the body behind the plate, for some centres and not for others.
+    let usable = |i: usize| fit.in_fit[i] && fit.weight[i] > 0.0 && !flagged[i];
+    let seed = lg.and_then(|t| index_of(near, t)).filter(|&i| usable(i)).or_else(|| {
+        let mut seed: Option<(f64, f64, usize)> = None;
+        for i in (0..n).filter(|&i| usable(i)) {
+            let c = near[i].c;
+            let radial = (c - z * c.dot(z)).length();
+            let h = fit.off(fit.origin + c).abs();
+            if seed.is_none_or(|(r, hh, _)| radial < r || (radial == r && h < hh)) {
+                seed = Some((radial, h, i));
+            }
         }
-        let c = near[i].c;
-        let radial = (c - z * c.dot(z)).length();
-        let h = fit.off(fit.origin + c).abs();
-        if seed.is_none_or(|(r, hh, _)| radial < r || (radial == r && h < hh)) {
-            seed = Some((radial, h, i));
-        }
-    }
-    let seed = seed.map(|s| s.2);
+        seed.map(|s| s.2)
+    });
     let mut base = vec![false; n];
     if let Some(s) = seed {
         base[s] = true;
@@ -592,17 +601,57 @@ fn island_ok(fit: &BaseFit, g: &WrapMesh, near: &[Near], members: &[usize], comp
     (0.5 * area).abs() <= max_area
 }
 
-/// Steady wrap (plan 3.3-3.5 items 1-4) for one build: the base fit and, when it is usable, its features.
+/// Steady wrap (plan 3.3-3.5 items 1-4) for one build: the base fit and, when it is usable, its features; whether the
+/// legacy anchor's welded part lies inside the capsule (`part_inside_capsule`; false without a usable fit).
 #[derive(Clone, Debug)]
 pub(crate) struct Analysis {
     pub(crate) fit: BaseFit,
     pub(crate) features: Option<Features>,
+    pub(crate) lg_part_inside: bool,
 }
 
-pub(crate) fn analyse(mesh: &MeshData, bvh: &Bvh, g: &WrapMesh, p: &Projector, reach: [f64; 2]) -> Analysis {
+/// `lg` = the legacy anchor triangle (Lg of plan 3.4).
+pub(crate) fn analyse(mesh: &MeshData, bvh: &Bvh, g: &WrapMesh, p: &Projector, reach: [f64; 2], lg: Option<TriId>) -> Analysis {
     let fit = base_fit(mesh, bvh, g, p, reach);
-    let features = fit.ok.then(|| features(&fit, g, reach));
-    Analysis { fit, features }
+    let features = fit.ok.then(|| features(&fit, g, reach, lg));
+    let lg_part_inside = fit.ok && lg.is_some_and(|t| part_inside_capsule(&fit, bvh, g, t));
+    Analysis { fit, features, lg_part_inside }
+}
+
+/// check-S2 (plan decision D6: a raised part is small): whether the welded part of mesh triangle `t` (its visible
+/// triangles, joined over welded vertices) lies inside the fit's capsule: every vertex within `r_f` of the axis and
+/// within `L` along it. Only such a part can be a separate small raised part under the centre (case D); a part that runs
+/// out of the capsule is a surface in its own right (a panel or decal plate larger than the picture, also one quad
+/// whose triangles' centroids lie outside the capsule, so that the fit sees only the body behind it). The walk stops at
+/// the first vertex outside, so it visits at most the part's vertices inside the capsule. Ascending order, no map
+/// iteration decides anything.
+pub(crate) fn part_inside_capsule(fit: &BaseFit, bvh: &Bvh, g: &WrapMesh, t: TriId) -> bool {
+    if g.collapsed(t) || bvh.is_hidden(t) {
+        return false;
+    }
+    let z = fit.nbar();
+    let inside = |v: u32| {
+        let c = g.pos[v as usize] - fit.origin;
+        let along = c.dot(z);
+        (c - z * along).length() <= fit.r_f && along.abs() <= fit.len
+    };
+    let mut seen: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+    let mut stack: Vec<u32> = g.corners[t as usize].to_vec();
+    while let Some(v) = stack.pop() {
+        if !seen.insert(v) {
+            continue;
+        }
+        if !inside(v) {
+            return false;
+        }
+        for &u in g.vtris(v) {
+            if g.collapsed(u) || bvh.is_hidden(u) {
+                continue;
+            }
+            stack.extend(g.corners[u as usize].iter().copied().filter(|w| !seen.contains(w)));
+        }
+    }
+    true
 }
 
 /// The closest point of triangle `(a, b, c)` to `p` (f64; Ericson, as `bvh::closest_point_on_triangle`).
@@ -684,6 +733,26 @@ pub(super) fn anchor_normal(patch: &Patch, t: u32, out: DVec3) -> DVec3 {
         -g
     } else {
         g
+    }
+}
+
+/// Test builds: per calling thread the triangles the capsule's sphere queries returned (each query's count, summed; the
+/// S2 checker compares it with the legacy collect's candidates).
+#[cfg(test)]
+pub(crate) mod capsule_hits {
+    use std::cell::Cell;
+
+    thread_local! {
+        static N: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn add(n: usize) {
+        N.with(|c| c.set(c.get() + n as u64));
+    }
+
+    /// The count so far on this thread, then reset.
+    pub(crate) fn take() -> u64 {
+        N.with(|c| c.replace(0))
     }
 }
 

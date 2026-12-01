@@ -3143,7 +3143,7 @@ fn measure_s2() {
             continue;
         };
         let f = fit_of(&model, p, testkit::reach(&w));
-        let feat = if f.ok { base::features(&f, &WrapMesh::build(&model.mesh), testkit::reach(&w)) } else { base::Features::default() };
+        let feat = if f.ok { base::features(&f, &WrapMesh::build(&model.mesh), testkit::reach(&w), None) } else { base::Features::default() };
         let i = w.steady_info();
         let best = |q: &Projector| (0..5).map(|_| model.param(&src, q).map_or(f64::NAN, |w| w.stats().micros as f64 / 1e3)).fold(f64::INFINITY, f64::min);
         println!(
@@ -3462,4 +3462,606 @@ fn measure_s2_hole() {
             println!();
         }
     }
+}
+
+// ----- check of S2 (docs/notes/wraplock/check-S2.md) -----
+
+/// A quadric height field `h = c . (1, x, y, x^2, x y, y^2)` over `[-1, 1]^2` (`n x n` quads, two triangles each), the
+/// whole mesh turned by `rot`.
+fn quadric_field(c: [f64; 6], n: u32, rot: glam::DQuat) -> RawMesh {
+    let at = |i: u32, j: u32| {
+        let (x, y) = (-1.0 + 2.0 * i as f64 / n as f64, -1.0 + 2.0 * j as f64 / n as f64);
+        let h = c[0] + c[1] * x + c[2] * y + c[3] * x * x + c[4] * x * y + c[5] * y * y;
+        (rot * DVec3::new(x, y, h)).as_vec3()
+    };
+    let uv = |i: u32, j: u32| Vec2::new(0.01 + 0.98 * i as f32 / n as f32, 0.99 - 0.98 * j as f32 / n as f32);
+    let tri = |p: [Vec3; 3], q: [Vec2; 3]| crate::mesh::RawTriangle { positions: p, normals: None, uvs: Some(q), material: 0 };
+    let mut t = Vec::new();
+    for j in 0..n {
+        for i in 0..n {
+            t.push(tri([at(i, j), at(i + 1, j), at(i + 1, j + 1)], [uv(i, j), uv(i + 1, j), uv(i + 1, j + 1)]));
+            t.push(tri([at(i, j), at(i + 1, j + 1), at(i, j + 1)], [uv(i, j), uv(i + 1, j + 1), uv(i, j + 1)]));
+        }
+    }
+    RawMesh {
+        triangles: t,
+        materials: vec![crate::mesh::RawMaterial { name: "Quadric".to_owned(), base_color: [0.8, 0.8, 0.8, 1.0], double_sided: false, texture: Some(0) }],
+    }
+}
+
+/// Weighted least squares of `H = k . (1, X, Y, X^2, X Y, Y^2)` over `rows` (`(X, Y, H)`) with weights `w`, by modified
+/// Gram-Schmidt QR of the `sqrt(w)`-scaled design matrix and back substitution (no normal equations, no Cholesky): the
+/// checker's own solve.
+fn qr_quadric(rows: &[DVec3], w: &[f64]) -> [f64; 6] {
+    // Columns of the scaled design matrix and the scaled right-hand side.
+    let mut cols: Vec<Vec<f64>> = (0..6)
+        .map(|j| rows.iter().zip(w).map(|(r, &wi)| [1.0, r.x, r.y, r.x * r.x, r.x * r.y, r.y * r.y][j] * wi.sqrt()).collect())
+        .collect();
+    let mut b: Vec<f64> = rows.iter().zip(w).map(|(r, &wi)| r.z * wi.sqrt()).collect();
+    let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+    let mut rr = [[0.0f64; 6]; 6];
+    let mut qtb = [0.0f64; 6];
+    for j in 0..6 {
+        let norm = dot(&cols[j], &cols[j]).sqrt();
+        rr[j][j] = norm;
+        cols[j].iter_mut().for_each(|v| *v /= norm);
+        for k in j + 1..6 {
+            let d = dot(&cols[j], &cols[k]);
+            rr[j][k] = d;
+            let qj = cols[j].clone();
+            cols[k].iter_mut().zip(&qj).for_each(|(v, q)| *v -= d * q);
+        }
+        qtb[j] = dot(&cols[j], &b);
+        let qj = cols[j].clone();
+        b.iter_mut().zip(&qj).for_each(|(v, q)| *v -= qtb[j] * q);
+    }
+    let mut k = [0.0f64; 6];
+    for j in (0..6).rev() {
+        let s: f64 = (j + 1..6).map(|m| rr[j][m] * k[m]).sum();
+        k[j] = (qtb[j] - s) / rr[j][j];
+    }
+    k
+}
+
+/// The checker's own base fit (plan 3.3 steps 1-4, written from the plan's text, in world units): the capsule by brute
+/// force over every mesh triangle (no BVH, no welded graph), each pass's quadric by `qr_quadric`, three Tukey rounds with
+/// the scale `max(1.4826 x weighted median |r|, 1e-6 diag)` (weights `area x geo . z`), the refit in the frame of the
+/// first pass's normal at the axis. The second pass's capsule (ascending ids), frame, quadric (world units), O*,
+/// `sigma_h`, RMS / r_f, inlier share and disc share.
+struct OwnFit {
+    near: Vec<TriId>,
+    frame: [DVec3; 3],
+    k: [f64; 6],
+    o_star: DVec3,
+    sigma_h: f64,
+    rms: f64,
+    inlier_share: f64,
+    disc_share: f64,
+}
+
+/// One pass of `own_base_fit`: (capsule ids, rows `(x, y, h)`, base weights, final weights, quadric).
+type OwnPass = (Vec<TriId>, Vec<DVec3>, Vec<f64>, Vec<f64>, [f64; 6]);
+
+fn own_eval(k: &[f64; 6], x: f64, y: f64) -> f64 {
+    k[0] + k[1] * x + k[2] * y + k[3] * x * x + k[4] * x * y + k[5] * y * y
+}
+
+fn own_wmed(v: &mut [(f64, f64)]) -> f64 {
+    v.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let total: f64 = v.iter().map(|e| e.1).sum();
+    let mut acc = 0.0;
+    for e in v.iter() {
+        acc += e.1;
+        if acc >= 0.5 * total {
+            return e.0;
+        }
+    }
+    v.last().map_or(0.0, |e| e.0)
+}
+
+fn own_pass(mesh: &MeshData, origin: DVec3, frame: [DVec3; 3], r_f: f64, len: f64) -> Option<OwnPass> {
+    let diag = mesh.diag() as f64;
+    let [x, y, z] = frame;
+    let (mut near, mut rows, mut bw) = (Vec::new(), Vec::new(), Vec::new());
+    for t in 0..mesh.tri_count() {
+        let q = mesh.tri_positions(t).map(|v| v.as_dvec3());
+        let n = (q[1] - q[0]).cross(q[2] - q[0]);
+        if n.length() == 0.0 {
+            continue;
+        }
+        let c = (q[0] + q[1] + q[2]) / 3.0 - origin;
+        let along = c.dot(z);
+        if (c - z * along).length() > r_f || along.abs() > len {
+            continue;
+        }
+        near.push(t);
+        let geo = n.normalize();
+        if geo.dot(z) > 0.0 {
+            rows.push(DVec3::new(c.dot(x), c.dot(y), c.dot(z)));
+            bw.push(0.5 * n.length() * geo.dot(z));
+        }
+    }
+    if rows.len() < 6 {
+        return None;
+    }
+    let mut w = bw.clone();
+    let mut k = qr_quadric(&rows, &w);
+    for _ in 0..3 {
+        let mut dev: Vec<(f64, f64)> = rows.iter().zip(&bw).map(|(r, &b)| ((r.z - own_eval(&k, r.x, r.y)).abs(), b)).collect();
+        let s = (1.4826 * own_wmed(&mut dev)).max(1e-6 * diag);
+        w = rows
+            .iter()
+            .zip(&bw)
+            .map(|(r, &b)| {
+                let u = (r.z - own_eval(&k, r.x, r.y)) / (crate::wrap_param::TUKEY_C * s);
+                if u.abs() < 1.0 { b * (1.0 - u * u).powi(2) } else { 0.0 }
+            })
+            .collect();
+        k = qr_quadric(&rows, &w);
+    }
+    Some((near, rows, bw, w, k))
+}
+
+fn own_base_fit(mesh: &MeshData, origin: DVec3, axes: [DVec3; 3], r_f: f64, len: f64) -> Option<OwnFit> {
+    let diag = mesh.diag() as f64;
+    let [right, up, out] = axes;
+    let (_, _, _, _, k1) = own_pass(mesh, origin, [right, up, out], r_f, len)?;
+    let z2 = (out - right * k1[1] - up * k1[2]).normalize();
+    let x2 = (right - z2 * right.dot(z2)).normalize();
+    let frame = [x2, z2.cross(x2), z2];
+    let (near, rows, bw, w, k) = own_pass(mesh, origin, frame, r_f, len)?;
+    let total: f64 = bw.iter().sum();
+    let inl: f64 = bw.iter().zip(&w).filter(|e| *e.1 > 0.0).map(|e| *e.0).sum();
+    let res: Vec<f64> = rows.iter().map(|r| r.z - own_eval(&k, r.x, r.y)).collect();
+    let mut dev: Vec<(f64, f64)> = res.iter().zip(&bw).zip(&w).filter(|e| *e.1 > 0.0).map(|((r, b), _)| (r.abs(), *b)).collect();
+    Some(OwnFit {
+        near,
+        frame,
+        k,
+        o_star: origin + z2 * k[0],
+        sigma_h: (1.4826 * own_wmed(&mut dev)).max(1e-4 * diag),
+        rms: (res.iter().zip(&bw).map(|(r, b)| b * r * r).sum::<f64>() / total).sqrt() / r_f,
+        inlier_share: inl / total,
+        disc_share: inl / (std::f64::consts::PI * r_f * r_f),
+    })
+}
+
+/// Checker of S2 (plan S2's checker list: "derives the normal equations independently and compares the fit on three
+/// random quadrics"). Three seeded random quadric height fields, each turned into a random frame, a steady stamp on the
+/// surface with its frame along the true normal and tilted 5 degrees: the base fit equals the checker's own fit
+/// (`own_base_fit`: brute-force capsule, QR solves, Tukey rounds and the refit written from plan 3.3): the same capsule,
+/// frame (1e-12), quadric (1e-9 relative, world units), O*, `sigma_h`, RMS and shares. With the frame along the normal
+/// its normal lies within 0.1 degree of the true normal at the origin (the plan's limit on the sphere; a quadric graph
+/// seen from its tangent frame has cubic terms the fitted quadric cannot follow: up to 0.074 degree here) and O* within
+/// 1e-3 r_f of the origin.
+#[test]
+fn steady_base_fit_matches_an_independent_solve() {
+    let mut rng = crate::testutil::XorShift::new(0x5eed_5202);
+    let mut uni = |lo: f64, hi: f64| lo + (hi - lo) * rng.next_f32() as f64;
+    for case in 0..3 {
+        let c = [uni(-0.1, 0.1), uni(-0.3, 0.3), uni(-0.3, 0.3), uni(-0.4, 0.4), uni(-0.4, 0.4), uni(-0.4, 0.4)];
+        let axis = DVec3::new(uni(-1.0, 1.0), uni(-1.0, 1.0), uni(-1.0, 1.0)).normalize();
+        let rot = glam::DQuat::from_axis_angle(axis, uni(0.0, std::f64::consts::PI));
+        let model = Model::new(quadric_field(c, 120, rot), 64);
+        let (x0, y0) = (uni(-0.3, 0.3), uni(-0.3, 0.3));
+        let h0 = c[0] + c[1] * x0 + c[2] * y0 + c[3] * x0 * x0 + c[4] * x0 * y0 + c[5] * y0 * y0;
+        let (hx, hy) = (c[1] + 2.0 * c[3] * x0 + c[4] * y0, c[2] + c[4] * x0 + 2.0 * c[5] * y0);
+        let origin = rot * DVec3::new(x0, y0, h0);
+        let normal = rot * DVec3::new(-hx, -hy, 1.0).normalize();
+        let side = normal.cross(rot * DVec3::Y).normalize();
+        for tilt in [0.0f64, 5.0] {
+            let out = (normal * tilt.to_radians().cos() + side * tilt.to_radians().sin()).normalize();
+            let p = steady(wrapped(origin.as_vec3(), out.as_vec3(), (rot * DVec3::Y).as_vec3(), Vec2::splat(0.25)));
+            let f = fit_of(&model, &p, [0.3, 0.3]);
+            assert!(f.ok, "quadric {case}, tilt {tilt}: {}", f.why);
+            let (right, up, out) = p.axes();
+            let own = own_base_fit(&model.mesh, p.origin.as_dvec3(), [right.as_dvec3(), up.as_dvec3(), out.as_dvec3()], f.r_f, f.len).expect("the own fit");
+            // The build keeps its quadric in units of r_f: back to world units.
+            let r_f = f.r_f;
+            let k_world = [f.k[0] * r_f, f.k[1], f.k[2], f.k[3] / r_f, f.k[4] / r_f, f.k[5] / r_f];
+            let scale = k_world.iter().chain(&own.k).fold(1.0f64, |m, v| m.max(v.abs()));
+            let diff = k_world.iter().zip(&own.k).map(|(a, b)| (a - b).abs()).fold(0.0f64, f64::max) / scale;
+            let frame_diff = f.frame.iter().zip(&own.frame).map(|(a, b)| (*a - *b).length()).fold(0.0f64, f64::max);
+            let ids: Vec<TriId> = f.near.iter().map(|n| n.t).collect();
+            let n_off = deg(f.nbar(), normal);
+            let o_off = f.o_star.distance(origin) / r_f;
+            println!(
+                "quadric {case} {c:.3?}, tilt {tilt}: capsule {} / {} tris (own), fit tris {}, k {k_world:.6?} against the own fit {:.6?} (max diff {diff:.2e}), frame diff {frame_diff:.1e}, sigma_h {:.4e} / {:.4e}, rms {:.4e} / {:.4e}, inlier {:.6} / {:.6}, disc {:.6} / {:.6}; nbar {n_off:.4} deg off the true normal, O* {o_off:.2e} r_f off the origin",
+                ids.len(),
+                own.near.len(),
+                f.fit_tris,
+                own.k,
+                f.sigma_h,
+                own.sigma_h,
+                f.rms,
+                own.rms,
+                f.inlier_share,
+                own.inlier_share,
+                f.disc_share,
+                own.disc_share
+            );
+            assert_eq!(ids, own.near, "quadric {case}, tilt {tilt}: another capsule");
+            assert!(frame_diff <= 1e-12, "quadric {case}, tilt {tilt}: another frame ({frame_diff})");
+            assert!(diff <= 1e-9, "quadric {case}, tilt {tilt}: the fit differs from the own fit by {diff}");
+            assert!(f.o_star.distance(own.o_star) <= 1e-9 * r_f, "quadric {case}, tilt {tilt}: O*");
+            let rel = |a: f64, b: f64| (a - b).abs() / a.abs().max(b.abs()).max(1e-300);
+            assert!(rel(f.sigma_h, own.sigma_h) <= 1e-9 && rel(f.rms, own.rms) <= 1e-9, "quadric {case}, tilt {tilt}: sigma_h or rms");
+            assert!(rel(f.inlier_share, own.inlier_share) <= 1e-9 && rel(f.disc_share, own.disc_share) <= 1e-9, "quadric {case}, tilt {tilt}: shares");
+            if tilt == 0.0 {
+                assert!(n_off <= 0.1, "quadric {case}: nbar {n_off} degrees off the true normal");
+                assert!(o_off <= 1e-3, "quadric {case}: O* {o_off} r_f off the surface point");
+            }
+        }
+    }
+}
+
+/// The dome triangle (not the rod) nearest `o` by plan 3.4 step 3's rule (nearest; ties within `ANCHOR_TIE x diag`:
+/// facing `out` most, then the lowest id) and its closest point: the steady anchor the build should take.
+fn dome_anchor(mesh: &MeshData, o: DVec3, out: DVec3, r: f32) -> (TriId, DVec3) {
+    let tie = 1e-4 * mesh.diag() as f64;
+    let mut all: Vec<(TriId, f64, DVec3)> = Vec::new();
+    for t in 0..mesh.tri_count() {
+        if on_rod(mesh, t, r) {
+            continue;
+        }
+        let [a, b, c] = mesh.tri_positions(t).map(|v| v.as_dvec3());
+        let q = base::closest_point(o, a, b, c);
+        all.push((t, q.distance(o), q));
+    }
+    let best = all.iter().map(|e| e.1).fold(f64::INFINITY, f64::min);
+    let facing = |t: TriId| {
+        let [a, b, c] = mesh.tri_positions(t).map(|v| v.as_dvec3());
+        (b - a).cross(c - a).normalize_or_zero().dot(out).abs()
+    };
+    let mut pick: Option<(f64, TriId, DVec3)> = None;
+    for (t, d, q) in all {
+        if d > best + tie {
+            continue;
+        }
+        let f = facing(t);
+        if pick.is_none_or(|(pf, pt, _)| f > pf || (f == pf && t < pt)) {
+            pick = Some((f, t, q));
+        }
+    }
+    let (_, t, q) = pick.expect("a dome triangle");
+    (t, q)
+}
+
+/// Checker of S2: the hole offset (plan 3.4 step 4) is applied with the right sign and size. On `SeparateInHole` (the
+/// rod standing in a hole of the dome) with the centre on the rod's side (O* lies in the hole, 0.1 hw off the axis; as
+/// placed and through the probe), Jump small gaps off, the build is case D, the anchor A is the hole's rim point
+/// nearest O* on the dome, `anchor_shift` is `|A - O*|`, and A's stamp-local position is `A - O*` in the stamp's frame:
+/// the picture's centre lies on the axis, not on the rim. Before this test only `steady_hole_under_the_centre`
+/// (ignored) read the offset's direction; this one does not depend on the quality of the layout round the hole.
+/// (Jump on is not asserted: the spine jumps onto the separate rod and closes round it, so the offset is not applied,
+/// plan 3.4 step 4; the rod is S3's projected island, plan 3.5 item 8, check-S2.md.)
+#[test]
+fn steady_hole_offset_moves_the_picture_centre_onto_the_axis() {
+    let src = ring_src();
+    let (r, h) = (0.04f32, 0.3f32);
+    let model = Model::new(samples::dome_antenna_with(Antenna::SeparateInHole, r, h), 256);
+    let mut checked = 0;
+    let jump = false;
+    for (what, p) in s2_placements(&model, Antenna::SeparateInHole, r, h, jump) {
+        if what != "side" && what != "side, probe" {
+            continue;
+        }
+        let p = steady(p);
+        let w = model.param(&src, &p).expect("a parameterization");
+        let f = fit_of(&model, &p, testkit::reach(&w));
+        let (right, up, out) = p.axes();
+        let (t, a) = dome_anchor(&model.mesh, f.o_star, out.as_dvec3(), r);
+        let want = DVec2::new((a - f.o_star).dot(right.as_dvec3()), (a - f.o_star).dot(up.as_dvec3()));
+        let [p0, p1, p2] = model.mesh.tri_positions(t).map(|v| v.as_dvec3());
+        let (v0, v1, v2) = (p1 - p0, p2 - p0, a - p0);
+        let (d00, d01, d11, d20, d21) = (v0.dot(v0), v0.dot(v1), v1.dot(v1), v2.dot(v0), v2.dot(v1));
+        let den = d00 * d11 - d01 * d01;
+        let (bv, bw) = ((d11 * d20 - d01 * d21) / den, (d00 * d21 - d01 * d20) / den);
+        let got = w.local_of(t, [(1.0 - bv - bw) as f32, bv as f32, bw as f32]).map(|v| v.as_dvec2());
+        let info = w.steady_info();
+        println!(
+            "SeparateInHole, Jump {jump}, {what}: case {:?}, anchor_shift {:.5}, A on tri {t} {:.4} from O*, A's local position {got:?} against A - O* in the stamp's frame {want:?}",
+            w.steady_case(),
+            info.anchor_shift,
+            a.distance(f.o_star)
+        );
+        assert_eq!(w.steady_case(), Some(SteadyCase::D), "Jump {jump}, {what}");
+        assert!(
+            (info.anchor_shift as f64 - want.length()).abs() <= 0.05 * want.length(),
+            "Jump {jump}, {what}: anchor_shift {} against |A - O*| {}",
+            info.anchor_shift,
+            want.length()
+        );
+        let got = got.unwrap_or_else(|| panic!("Jump {jump}, {what}: the anchor triangle {t} is not laid"));
+        assert!(got.distance(want) <= 0.1 * want.length(), "Jump {jump}, {what}: A lies at {got:?} in the picture, not at A - O* = {want:?}");
+        checked += 1;
+    }
+    assert_eq!(checked, 2);
+}
+
+/// A copy of `raw` with every triangle of the rod (as `on_rod` tells it) changed by `edit`.
+fn with_rod(raw: &RawMesh, r: f32, edit: impl Fn(&mut crate::mesh::RawTriangle)) -> RawMesh {
+    let foot = (1.0 - r * r).sqrt();
+    let rod = |t: &crate::mesh::RawTriangle| {
+        let top = t.positions.iter().map(|q| q.y).fold(f32::NEG_INFINITY, f32::max);
+        t.positions.iter().all(|q| Vec2::new(q.x, q.z).length() <= r * (1.0 + 1e-4)) && (top > 1.0 + 1e-4 || top < foot - 0.004)
+    };
+    let mut out = raw.clone();
+    for t in &mut out.triangles {
+        if rod(t) {
+            edit(t);
+        }
+    }
+    out
+}
+
+/// Checker of S2 (plan S2's checker list: "tries to break the case decision"): the separate rod's tip and side
+/// placements with the origin as placed and 1e-7 above the surface, on the rod in a second material, the rod without
+/// UVs (NO_UV triangles in the capsule) and every triangle doubled (unwelded duplicate faces); and two featureless
+/// placements (the flat grid, the Sphere sample) with the picture exactly on a reach-bucket boundary and one float step
+/// either side, the origin as placed and 1e-7 above. Jump small gaps off. The separate rod keeps case D and lays at
+/// least 0.95 of the dome coverage of the same mesh with its rod hidden; the featureless placements stay case A or B
+/// and bit-equal to the flag off; no panic.
+#[test]
+fn steady_case_decision_survives_odd_inputs() {
+    let src = ring_src();
+    let (r, h) = (0.04f32, 0.3f32);
+    let sep = samples::dome_antenna_with(Antenna::Separate, r, h);
+    let two_materials = {
+        let mut raw = with_rod(&sep, r, |t| t.material = 1);
+        let mut m = raw.materials[0].clone();
+        m.name = "Rod".to_owned();
+        raw.materials.push(m);
+        raw
+    };
+    let no_uv = with_rod(&sep, r, |t| t.uvs = None);
+    let doubled = RawMesh { triangles: sep.triangles.iter().flat_map(|t| [t.clone(), t.clone()]).collect(), materials: sep.materials.clone() };
+    let plain = Model::new(sep.clone(), 256);
+    let base_cases = s2_placements(&plain, Antenna::Separate, r, h, false);
+    let mut runs = 0;
+    for (name, raw) in [("separate rod", sep.clone()), ("rod in a second material", two_materials), ("rod without UVs", no_uv), ("every face doubled", doubled)] {
+        let model = Model::new(raw, 256);
+        // The same mesh with its rod hidden: the reference (a doubled dome is laid worse than a single one by the
+        // legacy layout too, 0.87 against 1.00 at the tip: not the case decision's doing).
+        let alone = {
+            let hide = TriMask::from_fn(model.mesh.tri_count(), |t| on_rod(&model.mesh, t, r));
+            Model { mesh: model.mesh.clone(), bvh: model.bvh.with_hidden(Some(std::sync::Arc::new(hide))), maps: model.maps.clone() }
+        };
+        for (what, p) in &base_cases {
+            if *what != "tip" && *what != "side" {
+                continue;
+            }
+            let lift = Projector { origin: p.origin + p.axes().2 * 1e-7, ..*p };
+            assert_ne!(lift.origin, p.origin, "1e-7 is lost in the origin's rounding");
+            for (how, q) in [("as placed", *p), ("1e-7 above", lift)] {
+                let q = steady(q);
+                let w = model.param(&src, &q).expect("a parameterization");
+                let cov = dome_coverage(&model.mesh, &w, q.half_size, r);
+                let w0 = alone.param(&src, &at_o_star(&model, &q, testkit::reach(&w))).expect("the dome alone");
+                let cov0 = dome_coverage(&alone.mesh, &w0, q.half_size, r);
+                println!("{name}, {what}, {how}: case {:?}, {:?}, dome coverage {cov:.4} (the same mesh's dome alone {cov0:.4})", w.steady_case(), w.steady_info());
+                assert_eq!(w.steady_case(), Some(SteadyCase::D), "{name}, {what}, {how}");
+                assert!(w.steady_info().steady_anchor, "{name}, {what}, {how}");
+                assert!(cov >= 0.95 * cov0 && cov0 > 0.5, "{name}, {what}, {how}: dome coverage {cov} against {cov0}");
+                runs += 1;
+            }
+        }
+    }
+    let ball_dir = Vec3::new(0.3, 0.5, 0.8).normalize();
+    for (name, raw, at, n) in [
+        ("flat grid", samples::bumpy_plate(16, 0.0), Vec3::new(0.05, -0.02, 0.0), Vec3::Z),
+        ("uv_sphere(64, 32)", samples::uv_sphere(64, 32, 1.0), ball_dir, ball_dir),
+    ] {
+        let model = Model::new(raw, 256);
+        let diag = model.mesh.diag() as f64;
+        // hw such that the picture's along extent (hw plus one source texel) is the bucket value diag x 1.25^-6.
+        let edge = (diag * 1.25f64.powi(-6) / (1.0 + 2.0 / src.size()[0] as f64)) as f32;
+        for hw in [edge, f32::from_bits(edge.to_bits() - 1), f32::from_bits(edge.to_bits() + 1)] {
+            for lift in [0.0f32, 1e-7] {
+                let p = wrapped(at + n * lift, n, Vec3::Y, Vec2::new(hw, 0.5 * hw));
+                let (legacy, st) = (model.param(&src, &p).expect("legacy"), model.param(&src, &steady(p)).expect("steady"));
+                println!("{name}, hw {hw:e}, lift {lift:e}: reach {:?}, case {:?}, {:?}", testkit::reach(&st), st.steady_case(), st.steady_info());
+                assert!(matches!(st.steady_case(), Some(SteadyCase::A | SteadyCase::B)), "{name}, hw {hw}, lift {lift}");
+                assert_eq!(layout_print(&st), layout_print(&legacy), "{name}, hw {hw}, lift {lift}");
+                runs += 1;
+            }
+        }
+    }
+    assert_eq!(runs, 16 + 12);
+}
+
+/// Checker of S2 (plan S2's checker list: "a 3,000,000-triangle limit case is not run but the query radius is compared
+/// with the legacy collect radius (the count must not exceed 2 x)"). A dense plane (`rough_field(300, 0)`: 180,000
+/// triangles of side 1) under a square picture (half 10 x 10), an 8 : 1 one (40 x 5) and two 40 : 1 text lines (80 x 2,
+/// 200 x 5),
+/// the stamp's axis across the plane and lying in it (an old stamp's edge-on frame: the capsule runs along the
+/// surface), Jump small gaps off and on: the triangles the base fit's sphere queries return (both passes, every query
+/// counted) are at most 2 x the legacy collect's candidates of the same placement, and the gathered capsule is the
+/// brute-force one. (Before the check's fix a capsule longer than 64 r_f took one sphere round it: 4.43 x on the text
+/// line across the plane.)
+#[test]
+fn steady_capsule_query_stays_within_twice_the_legacy_collect() {
+    let src = cells();
+    let model = Model::new(rough_field(300, 0.0, 1), 64);
+    let mut worst = 0.0f64;
+    // The last one is a 40 : 1 line whose capsule is several quads wide, so the brute-force comparison sees a sphere
+    // too small for it.
+    for half in [Vec2::new(10.0, 10.0), Vec2::new(40.0, 5.0), Vec2::new(80.0, 2.0), Vec2::new(200.0, 5.0)] {
+        for (axis, n, up) in [("across the plane", Vec3::Z, Vec3::Y), ("in the plane", Vec3::X, Vec3::Z)] {
+            for jump in [false, true] {
+                let p = Projector { wrap: WrapOptions { jump_gaps: jump, overlap: false }, ..wrapped(Vec3::new(0.3, 0.2, 0.0), n, up, half) };
+                let _ = base::capsule_hits::take();
+                let legacy = model.param(&src, &p).map(|w| w.stats().tris);
+                let candidates = crate::wrap_param::phase_times::last_candidates();
+                assert_eq!(base::capsule_hits::take(), 0, "a legacy build queried the capsule");
+                let st = model.param(&src, &steady(p));
+                let hits = base::capsule_hits::take();
+                let ratio = hits as f64 / candidates.max(1) as f64;
+                worst = worst.max(ratio);
+                println!(
+                    "half {half}, axis {axis}, Jump {jump}: legacy candidates {candidates} (laid {legacy:?}), capsule query hits {hits} ({ratio:.2} x), case {:?}",
+                    st.as_ref().and_then(|w| w.steady_case())
+                );
+                assert!(candidates > 0, "half {half}, {axis}: no legacy collect");
+                assert!(ratio <= 2.0, "half {half}, axis {axis}, Jump {jump}: the capsule's queries return {hits} triangles, {ratio:.2} x the legacy collect's {candidates}");
+                // The gathered capsule is the brute-force one (the long capsule's wider spheres miss nothing).
+                let f = fit_of(&model, &steady(p), testkit::reach(st.as_ref().expect("a steady parameterization")));
+                if !f.near.is_empty() {
+                    let own = own_pass(&model.mesh, f.origin, f.frame, f.r_f, f.len).expect("the own capsule").0;
+                    assert_eq!(f.near.iter().map(|n| n.t).collect::<Vec<_>>(), own, "half {half}, axis {axis}: another capsule");
+                }
+            }
+        }
+    }
+    println!("worst capsule query / legacy collect: {worst:.2} x");
+}
+
+/// A flat grid of `n x n` quads from `(x0, y0)` with side `size` at height `z`, facing +Z, UVs in `uv` (u0, u1, v0, v1).
+fn flat_grid_at(x0: f32, y0: f32, size: f32, n: u32, z: f32, uv: [f32; 4]) -> Vec<crate::mesh::RawTriangle> {
+    let mut out = Vec::new();
+    let d = size / n as f32;
+    for j in 0..n {
+        for i in 0..n {
+            let (xa, xb, ya, yb) = (x0 + d * i as f32, x0 + d * (i + 1) as f32, y0 + d * j as f32, y0 + d * (j + 1) as f32);
+            let (ua, ub) = (uv[0] + (uv[1] - uv[0]) * i as f32 / n as f32, uv[0] + (uv[1] - uv[0]) * (i + 1) as f32 / n as f32);
+            let (va, vb) = (uv[2] + (uv[3] - uv[2]) * j as f32 / n as f32, uv[2] + (uv[3] - uv[2]) * (j + 1) as f32 / n as f32);
+            pl_quad(&mut out, [Vec3::new(xa, ya, z), Vec3::new(xb, ya, z), Vec3::new(xb, yb, z), Vec3::new(xa, yb, z)], [ua, ub, va, vb]);
+        }
+    }
+    out
+}
+
+/// Checker of S2 (check-S2.md finding 2): a picture centred on a separate raised plate (a decal panel 4 x 4 picture
+/// sizes, 0.7 - 7 % of the picture's half size in front of a body, its own part, not welded; 12 x 12, 7 x 7, 2 x 2
+/// quads and a single quad) stays on the plate. With a fine plate both layers lie in the base fit's capsule and are
+/// inliers of the fit between them, and before the fix the base was grown from the triangle nearest the axis, which lay
+/// on the hidden body behind the plate for 4 to 8 of 16 centres; with a one-quad plate the fit sees only the body.
+/// Either way Lg (on the plate) was off the base on another part: case D laid the whole picture on the body behind the
+/// plate (Jump small gaps off: none of it on the plate). Now Lg is the seed when it is an unflagged inlier, and case D
+/// needs Lg's part to lie inside the capsule (a small part, decision D6): case B, the legacy layout bit for bit, every
+/// picture point on the plate (Jump off), for every centre, gap and tessellation, Jump off and on.
+#[test]
+fn steady_a_raised_plate_keeps_its_picture() {
+    let src = ring_src();
+    let mut builds = 0;
+    for (gap, plate_n, body_n) in [(0.02f32, 12u32, 40u32), (0.005, 12, 40), (0.02, 7, 40), (0.05, 12, 33), (0.02, 1, 40), (0.02, 2, 40)] {
+        let mut tris = flat_grid_at(-2.0, -2.0, 4.0, body_n, 0.0, [0.01, 0.49, 0.01, 0.99]);
+        tris.extend(flat_grid_at(-0.6, -0.6, 1.2, plate_n, gap, [0.51, 0.99, 0.01, 0.99]));
+        let model = Model::new(pl_textured("Body", tris), 256);
+        for jump in [false, true] {
+            for (ox, oy) in [(0.0f32, 0.0f32), (0.013, 0.007), (0.05, 0.031), (0.11, -0.04), (-0.2, 0.17), (0.031, -0.093), (0.07, 0.07), (-0.033, 0.021)] {
+                let p = Projector { wrap: WrapOptions { jump_gaps: jump, overlap: false }, ..wrapped(Vec3::new(ox, oy, gap), Vec3::Z, Vec3::Y, Vec2::splat(0.3)) };
+                let legacy = model.param(&src, &p).expect("legacy");
+                let st = model.param(&src, &steady(p)).expect("steady");
+                let on_plate = (0..256)
+                    .filter(|k| {
+                        let q = Vec2::new(-0.3 + (2 * (k % 16) + 1) as f32 * 0.3 / 16.0, -0.3 + (2 * (k / 16) + 1) as f32 * 0.3 / 16.0);
+                        st.surface_of(&model.mesh, q).is_some_and(|sp| sp.position.z > 0.5 * gap)
+                    })
+                    .count();
+                let what = format!("gap {gap}, plate {plate_n}, Jump {jump}, centre ({ox}, {oy})");
+                assert!(matches!(st.steady_case(), Some(SteadyCase::A | SteadyCase::B)), "{what}: case {:?}", st.steady_case());
+                // The base is grown from the plate the centre lies on (the legacy anchor), not from the hidden body
+                // behind it, wherever the plate's triangles are in the capsule (S3 presses islands of that base).
+                let lg = cast(&model, &Ray::new(Vec3::new(ox, oy, 1.0), Vec3::NEG_Z)).expect("the plate").tri;
+                let an = base::analyse(&model.mesh, &model.bvh, &WrapMesh::build(&model.mesh), &steady(p), testkit::reach(&st), Some(lg));
+                if let (Some(feat), true) = (an.features.as_ref(), plate_n >= 7) {
+                    let seed = feat.seed.expect("a seed");
+                    assert!(an.fit.near[seed].t == lg && feat.base[seed], "{what}: the base's seed {} is not the plate's triangle {lg}", an.fit.near[seed].t);
+                }
+                assert!(!an.lg_part_inside, "{what}: the plate is taken for a small part inside the capsule");
+                assert_eq!(layout_print(&st), layout_print(&legacy), "{what}: the steady layout differs from the legacy one");
+                if !jump {
+                    assert_eq!(on_plate, 256, "{what}: {on_plate} of 256 picture points on the plate");
+                }
+                builds += 1;
+            }
+        }
+    }
+    assert_eq!(builds, 96);
+}
+
+/// Checker of S2 (plan S2's checker list: "confirms case B is entered on the 17-model sweep wherever no island exists
+/// and that those models' metrics equal the flag-off run"). The sweep's own steady and legacy runs place different
+/// stamps (the footprint probe, S1, gives the steady stamp another normal), so this rebuilds each steady step (10)
+/// placement from its logged bits with the flag on and off: per placement the case, `SteadyInfo` and whether the layout
+/// is the legacy one. Env `WTE_S2_SWEEP`: a file of lines `model|origin;rotation;half (f32 bits)|jump|flip_x|flip_y|steady`.
+/// `cargo test -p wte_core --lib measure_check_s2_sweep17 -- --ignored --nocapture`.
+#[test]
+#[ignore = "S2 check measurement (needs the sweep's models)"]
+fn measure_check_s2_sweep17() {
+    use crate::doc_build::TextureChoice;
+    let Ok(list) = std::env::var("WTE_S2_SWEEP") else {
+        eprintln!("WTE_S2_SWEEP not set, skipped");
+        return;
+    };
+    let src = cells();
+    let mut loaded: Option<(String, crate::document::Document, WrapMesh)> = None;
+    for line in std::fs::read_to_string(list).expect("the list").lines().filter(|l| !l.trim().is_empty()) {
+        let f: Vec<&str> = line.split('|').collect();
+        let path = f[0];
+        if loaded.as_ref().is_none_or(|l| l.0 != path) {
+            let model = crate::import::import_from_path(std::path::Path::new(path), &Default::default(), &crate::progress::NoProgress).expect("the model");
+            let n = model.mesh.sets.len();
+            let doc = crate::document::Document::from_import(model, vec![TextureChoice::Detected; n], &crate::progress::NoProgress).expect("a document");
+            let graph = WrapMesh::build(&doc.mesh);
+            loaded = Some((path.to_owned(), doc, graph));
+        }
+        let (_, doc, graph) = loaded.as_ref().unwrap();
+        let g: Vec<Vec<f32>> = f[1].split(';').map(|g| g.split(',').map(|v| f32::from_bits(v.trim().parse::<u32>().unwrap())).collect()).collect();
+        let mut p = wrapped(Vec3::ZERO, Vec3::Y, Vec3::X, Vec2::ONE);
+        p.origin = Vec3::new(g[0][0], g[0][1], g[0][2]);
+        p.rotation = glam::Quat::from_xyzw(g[1][0], g[1][1], g[1][2], g[1][3]);
+        p.half_size = Vec2::new(g[2][0], g[2][1]);
+        p.wrap = WrapOptions { jump_gaps: f[2] == "true", overlap: false };
+        p.flip_x = f[3] == "true";
+        p.flip_y = f[4] == "true";
+        let maps = doc.texel_maps();
+        let on = crate::wrap_param::wrap_param_in(&doc.mesh, &doc.bvh, graph, &maps, src.size(), &steady(p));
+        let off = crate::wrap_param::wrap_param_in(&doc.mesh, &doc.bvh, graph, &maps, src.size(), &Projector { steady: false, ..p });
+        let (a, b) = (on.as_ref().map(layout_print), off.as_ref().map(layout_print));
+        let aspect = p.half_size.y.abs() / p.half_size.x.abs();
+        println!(
+            "{} Jump {}: case {:?}, {:?}, aspect {aspect:.3}, layout {} the flag-off one",
+            std::path::Path::new(path).file_name().unwrap().to_string_lossy(),
+            f[2],
+            on.as_ref().and_then(|w| w.steady_case()),
+            on.as_ref().map(|w| w.steady_info()),
+            if a == b { "EQUALS" } else { "differs from" }
+        );
+    }
+}
+
+/// Checker of S2 (check-S2.md finding 2, the sweep's `tiles300`: 90,000 separate quads with gaps): a picture over a
+/// floor of separate tiles (24 x 24 tiles of 0.09 with gaps of 0.01, each its own part), centred on a tile and in a
+/// gap, Jump small gaps off and on, stays case B with the legacy layout. With the builder's seed rule the triangle
+/// nearest the axis could lie on a neighbouring tile: case D grew the layout from that tile and moved it by a "hole
+/// offset" through the gap (`tiles300`, Jump on: covered 0.852 against the legacy 0.937, `anchor_shift` 0.148; here
+/// the centre (0.095, 0.03), Jump off, was case D).
+#[test]
+fn steady_separate_tiles_keep_the_legacy_layout() {
+    let src = ring_src();
+    let mut tris = Vec::new();
+    for j in 0..24 {
+        for i in 0..24 {
+            let (x0, y0) = (-1.2 + 0.1 * i as f32, -1.2 + 0.1 * j as f32);
+            let (u0, v0) = (0.01 + 0.04 * i as f32, 0.01 + 0.04 * j as f32);
+            tris.extend(flat_grid_at(x0, y0, 0.09, 2, 0.0, [u0, u0 + 0.035, v0, v0 + 0.035]));
+        }
+    }
+    let model = Model::new(pl_textured("Tiles", tris), 256);
+    let mut builds = 0;
+    for jump in [false, true] {
+        for (ox, oy) in [(0.045f32, 0.045f32), (0.095, 0.03), (0.0, 0.0), (-0.004, 0.071), (0.013, -0.097), (0.33, 0.21), (-0.27, -0.13), (0.049, 0.051)] {
+            let p = Projector { wrap: WrapOptions { jump_gaps: jump, overlap: false }, ..wrapped(Vec3::new(ox, oy, 0.0), Vec3::Z, Vec3::Y, Vec2::new(0.3, 0.2)) };
+            let legacy = model.param(&src, &p).expect("legacy");
+            let st = model.param(&src, &steady(p)).expect("steady");
+            let what = format!("Jump {jump}, centre ({ox}, {oy})");
+            println!("tiles, {what}: case {:?}, {:?}", st.steady_case(), st.steady_info());
+            assert!(matches!(st.steady_case(), Some(SteadyCase::A | SteadyCase::B)), "{what}: case {:?}", st.steady_case());
+            assert_eq!(layout_print(&st), layout_print(&legacy), "{what}: the steady layout differs from the legacy one");
+            builds += 1;
+        }
+    }
+    assert_eq!(builds, 16);
 }

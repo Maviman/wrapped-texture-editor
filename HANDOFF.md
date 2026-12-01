@@ -383,7 +383,12 @@ with an antenna). Decisions D1-D12 in section 6; design `docs/notes/wraplock/`; 
   12-iteration relaxation (ring centre 0.80 hw off the axis on the tip); with the hole filled for S5 (test knob) the side
   placements meet every limit, and with the relaxation converged too the tip comes to 0.022 / 0.030 hw (limit 0.02).
   The "dome-only" reference of the ring tests is the same model with the antenna hidden (the `None` model has another
-  diagonal, so another reach bucket). `docs/notes/wraplock/build-S2.md`.
+  diagonal, so another reach bucket). `docs/notes/wraplock/build-S2.md`. **Checked** (`check-S2.md`, pass after
+  fixes): a steady picture centred on a separate decal plate or panel in front of a body went onto the body behind it
+  (case D) for some centres: Lg is now the seed when it is an unflagged inlier, and case D needs Lg's part to lie inside
+  the base fit's capsule (a small part, D6); a long text line's capsule queried one sphere round it (4.4 x the legacy
+  collect): now at most 65 spheres. The hole case goes to S3 (main session's decision, `steady_hole_under_the_centre`
+  stays ignored); with Jump on a separate antenna is still case D and the spine jumps onto it (S3's projected island).
 
 ### 5.1 Round 8 (branch `round8-wip`) — failed its gate, kept for a round 9
 
@@ -492,7 +497,8 @@ shares texels with its mirror half); ABeautifulGame's blobs on other pieces come
    Photoshop CC 2019 (plan 13.7 A1-A8) is unverified until those tests; S1 (GrabCut) / S2 (live PNG copy, watch folder)
    are not built; the gate has not run. Open minors are in `docs/notes/sticker/check-P*.md`.
 
-8. **Steady wrap (branch `stickers`, 5.5):** S2 partial (the hole case, build-S2.md); S3-S6 and the gate to come; the
+8. **Steady wrap (branch `stickers`, 5.5):** S2 partial (the hole case, build-S2.md; checked: check-S2.md, the hole case
+   goes to S3 with the converged relaxation the user chose); S3-S6 and the gate to come; the
    S3 go / no-go is with the main session
    (e0.md section 4); S5 (free solve) is not built without the user's OK; hand tests 26-29 come with S6. S1 leftovers:
    the probe's dead band holds bit for bit only for views within about 20 degrees of the surface normal (at 45 degrees

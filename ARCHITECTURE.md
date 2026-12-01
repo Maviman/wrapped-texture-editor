@@ -524,7 +524,7 @@ A4 = `app-panels`, A5 = `app-dialogs`, A6 = `app-selftest`.
 | `wrap_tests.rs` | round 6 A | the acceptance tests WA1-WA12, WA15-WA19 of the round-6 plan and (round 8) WA4 / WA4b, WA20-WA27, WA29 (round 9) WA31-WA34, WA36, WA37 and `r8_quality_survey` (test-only module) |
 | `wrap_stable_tests.rs` | stable (w1, w2) | the regression tests of the wrap correctness fixes after round 9 (`w1_*`, `w2_*`; a child module of `wrap_tests.rs`, test-only) |
 | `footprint.rs` | steady wrap S1 | the footprint probe (5.12, STEADY_WRAP_PLAN 3.2): `FootprintProbe`, `PROBE_*`, `Document::footprint_probe` |
-| `wrap_base.rs` | steady wrap S2 | child module `wrap_param::base`: the base fit (`BaseFit`, `base_fit`), the islands' detection (`Features`, `features`), the steady anchor (`nearest_anchor`), the `BASE_*` / `ISLAND_*` / `BLUR_*` / `TUKEY_C` constants (6.5a "Steady wrap", STEADY_WRAP_PLAN 3.3-3.5) |
+| `wrap_base.rs` | steady wrap S2 | child module `wrap_param::base`: the base fit (`BaseFit`, `base_fit`), the islands' detection (`Features`, `features`), whether the legacy anchor's part is small (`part_inside_capsule`), the steady anchor (`nearest_anchor`), the `BASE_*` / `ISLAND_*` / `BLUR_*` / `TUKEY_C` constants (6.5a "Steady wrap", STEADY_WRAP_PLAN 3.3-3.5) |
 | `wrap_steady_tests.rs` | steady wrap E0, S1, S2 | the steady wrap tests and their harness (`steady_*`, ignored `measure_e0_*` / `measure_s1_*` / `measure_s2*`, `perf_steady_*`; test-only, 9.1) |
 | `doc_stamps.rs` | C4; round 6 A; stickers P3a | stamp/text commands on `Document`, source mip cache, `stamp_at`; round 6: the wrap dispatch of `bake_and_apply`, `ensure_wrap_param`, `stamp_wrap_*`, `stamp_ink_area`; P3a: sticker sources, the styled picture path of every bake (`bake_picture`, `derived_job_picture`), the bake placement at every bake / wrap call site, `job_inputs_current` |
 | `text/mod.rs` | S | `TextSpec` (with `fx: TextFx`), `FontRef`, `TextAlign`, `Outline`, `TextLayout`, `PlacedGlyph`; round 4: `TextFx`, `Gap`, `Warp`, `WarpStyle`, `TextPath`, `PathShape`, `TextFrame`, `RasterQuality`, `TextRaster`, the limits (`GAP_MIN_EM` ... `MAX_STYLED_PIXELS`), `TextSpec::new`/`sanitize_fx`/`floats`/`floats_mut`/`differs_only_in_spacing` (complete + tests) |
@@ -4917,7 +4917,9 @@ layout). f64, serial, ascending triangle id.
 - **Base fit (3.3, `base_fit`).** `r_f = BASE_RADIUS min(reach)`, `L = BASE_HALF_LEN max(reach)` (bucketed). The capsule:
   every visible triangle the welded graph keeps whose centroid lies within `r_f` of the axis (through `origin` along
   `out`) and within `L` along it, gathered with a row of spheres of radius 1.5 r_f, 2 r_f apart along the axis (the
-  same set as one sphere round it). Fit set `geo . z > 0` (weight `area x geo . z`), feature set `geo . z > -0.2`.
+  same set as one sphere round it); a capsule longer than 64 r_f (a picture about 29 times longer than wide) takes 65
+  spheres `2 s` apart, `s = L / 64`, radius `1.5 sqrt((r_f^2 + s^2) / 2)` (check-S2: one sphere round a long text
+  line's capsule returned 4.4 times the legacy collect's candidates). Fit set `geo . z > 0` (weight `area x geo . z`), feature set `geo . z > -0.2`.
   Weighted least squares of `h = a + b x + c y + d x^2 + e x y + f y^2` over the fit set's centroids, built in units of
   `r_f` (scale-invariant regularity test), then three Tukey rounds (`TUKEY_C`, scale `max(1.4826 weighted median |r|,
   1e-6 diag)`). Pass 2 in the frame of the fitted normal at the axis (`z' = normalize(z - b x - c y)`, `x'` = `right`
@@ -4930,15 +4932,19 @@ layout). f64, serial, ascending triangle id.
   `max(ISLAND_SIGMA sigma_h, ISLAND_MIN_H r_f)` off the fit. Slope flag: area-weighted normals summed per grid cell
   (`BLUR_CELL r_f`, sorted keys), the blurred normal of a triangle = the 27 cells round its centroid over their area;
   flagged when its length is at least `BLUR_MIN` and the triangle's normal is more than `ISLAND_SLOPE_DEG` from it. Seed:
-  the unflagged inlier nearest the axis (ties: nearer the fit, then the lower id); base: the unflagged feature triangles
-  joined to it over welded edges. The other feature triangles' components (welded edges) with a flagged triangle are
+  Lg (the legacy anchor triangle) when it is itself an unflagged inlier (check-S2: of two parallel layers in the capsule,
+  a decal plate and the body behind it, the base is the one the centre lies on), else the unflagged inlier nearest the
+  axis (ties: nearer the fit, then the lower id); base: the unflagged feature triangles joined to it over welded edges. The other feature triangles' components (welded edges) with a flagged triangle are
   islands when every border edge is shared with exactly one base triangle, the border edges make one closed loop, the
   component is a manifold disc (`V - E + F = 1`) and the rim encloses at most `ISLAND_MAX_AREA x 4 reach[0] reach[1]`;
   else `refused`. (Separate parts, 3.5 item 8, are S3's.)
 - **Cases (3.4, `steady_case_of`).** Lg = the legacy anchor (the legacy collect runs first). A: `!base_ok`. C: an island
-  accepted (S2: laid as B). B: Lg on the base, or on the seed's part within the legacy patch, or no seed. D: otherwise
-  (Lg on another welded part). A and B keep the legacy collect and anchor: bit for bit the legacy layout outside the
-  near-square band (`steady_equals_legacy_without_a_feature`).
+  accepted (S2: laid as B). B: Lg on the base, or on the seed's part within the legacy patch, or no seed, or Lg's welded
+  part runs out of the capsule (`part_inside_capsule`: a vertex farther than `r_f` from the axis or `L` along it;
+  check-S2, decision D6: a separate panel or decal plate larger than the picture is no small raised part). D: otherwise
+  (Lg on another welded part that lies inside the capsule: a separate antenna). A and B keep the legacy collect and
+  anchor: bit for bit the legacy layout outside the near-square band (`steady_equals_legacy_without_a_feature`,
+  `steady_a_raised_plate_keeps_its_picture`).
 - **Case D (3.4 steps 1-4).** `collect_grown` with `GrowSeed { centre: O*, tri: seed }`: the reach sphere and the
   anchor's offset count from O*, the growth (and with Jump the part closure) starts at the seed. Spine anchor: of the
   patch triangles of the seed's part, the nearest to O* (ties within `ANCHOR_TIE diag`: facing `out` most, lowest id) and
@@ -11125,7 +11131,17 @@ probe: case B; dome coverage and the rings against the dome alone, the same mode
 coverage, no ring sample on the dome), `steady_plain_hole_is_legacy`, `steady_near_square_keeps_the_spine_axis`,
 `steady_reuse_equals_fresh_within_the_bucket` (w1's pattern on the separate rod and the hole fixture: 5 sizes reused,
 bakes / stats / `SteadyInfo` equal a fresh build's), `steady_serial_equals_parallel` (1 and 8 threads, Preview and Full,
-every S2 fixture), `steady_never_sees_a_hidden_object`, `steady_old_side_normal_falls_back`; ignored:
+every S2 fixture), `steady_never_sees_a_hidden_object`, `steady_old_side_normal_falls_back`; the S2 checker's
+`steady_base_fit_matches_an_independent_solve` (three random quadric fields: capsule, frame, quadric, O*, `sigma_h`, RMS
+and shares equal the checker's own fit written from plan 3.3, brute-force capsule and QR solves),
+`steady_hole_offset_moves_the_picture_centre_onto_the_axis` (the offset's sign and size on the hole fixture, Jump off),
+`steady_case_decision_survives_odd_inputs` (a second material, no UVs, doubled faces, 1e-7 off the surface, a reach-
+bucket boundary), `steady_capsule_query_stays_within_twice_the_legacy_collect` (a dense plane, square, 8 : 1 and
+40 : 1 pictures, the axis across and along the plane: the capsule's queries return at most 2 x the legacy collect's
+candidates and the brute-force capsule), `steady_a_raised_plate_keeps_its_picture` (a separate decal plate in front of
+a body: case B, the legacy layout, the picture on the plate), `steady_separate_tiles_keep_the_legacy_layout` (a floor
+of separate tiles: case B, the legacy layout); ignored `measure_check_s2_sweep17` (the sweep's step (10) placements
+rebuilt with the flag on and off);
 `steady_hole_under_the_centre` (S2 partial: misses its limits, build-S2.md), `measure_s2`, `measure_s2_hole`,
 `perf_steady_overhead_within_10_percent`, `perf_steady_parameterizations_within_200_ms` (WA7's and check:A's meshes,
 4.2).

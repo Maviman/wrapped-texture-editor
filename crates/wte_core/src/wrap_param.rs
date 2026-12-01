@@ -2414,17 +2414,18 @@ fn wrap_param_from(
         radius += 4.0 * GAP_JUMP * diag;
     }
     let collect_started = Instant::now();
-    // Steady wrap (STEADY_WRAP_PLAN 3.3-3.5 items 1-4): the base surface and its islands, before any patch exists. The
-    // test-only sphere path never builds a steady layout (plan 3.4 step 1).
-    let analysis = match source {
-        Source::Graph(g) if p.steady => Some(base::analyse(mesh, bvh, g, p, reach.reach)),
-        _ => None,
-    };
     let Collected { patch, anchor_l, limited } = match source {
         Source::Graph(g) => collect_grown(mesh, bvh, g, p, radius, opts.jump_gaps, None),
         #[cfg(test)]
         Source::Sphere => collect_sphere(mesh, bvh, p, radius),
     }?;
+    // Steady wrap (STEADY_WRAP_PLAN 3.3-3.5 items 1-4): the base surface and its islands, from the legacy anchor Lg on
+    // (check-S2: Lg is the seed when it is an unflagged inlier). The test-only sphere path never builds a steady layout
+    // (plan 3.4 step 1).
+    let analysis = match source {
+        Source::Graph(g) if p.steady => Some(base::analyse(mesh, bvh, g, p, reach.reach, Some(patch.tris[anchor_l as usize]))),
+        _ => None,
+    };
     let (right, _, out) = p.axes();
     let (right, out) = (dvec(right), dvec(out));
     // Steady wrap (3.4): the case, and in case D the patch grown from the base, the steady anchor and the hole offset.
@@ -3074,8 +3075,10 @@ fn collect_grown(mesh: &MeshData, bvh: &Bvh, g: &WrapMesh, p: &Projector, radius
 /// Steady wrap (STEADY_WRAP_PLAN 3.4): the case of a steady build from its analysis and the legacy collect (`patch`
 /// and its anchor `anchor_l`, the legacy anchor triangle Lg). A: no usable base fit. C: an island accepted. B: Lg on
 /// the base, or on the seed's welded part (a refused island, a ledge: the same part within the legacy patch), or no
-/// seed at all. D: Lg on another welded part than the seed's (a separate antenna, a rod standing in a hole; with Jump
-/// small gaps off the seed is then not in the legacy patch at all).
+/// seed at all, or Lg's welded part runs out of the capsule (check-S2: a separate panel or decal plate larger than the
+/// picture is no small raised part, plan decision D6). D: Lg on another welded part than the seed's that lies inside
+/// the capsule (a separate antenna, a rod standing in a hole; with Jump small gaps off the seed is then not in the
+/// legacy patch at all).
 fn steady_case_of(an: &base::Analysis, patch: &Patch, anchor_l: u32) -> SteadyCase {
     let Some(feat) = an.features.as_ref().filter(|_| an.fit.ok) else { return SteadyCase::A };
     if !feat.islands.is_empty() {
@@ -3089,6 +3092,7 @@ fn steady_case_of(an: &base::Analysis, patch: &Patch, anchor_l: u32) -> SteadyCa
     let part = |l: usize| patch.part[patch.tv[l][0] as usize];
     match patch.tris.binary_search(&an.fit.near[seed].t) {
         Ok(l) if part(l) == part(anchor_l as usize) => SteadyCase::B,
+        _ if !an.lg_part_inside => SteadyCase::B,
         _ => SteadyCase::D,
     }
 }

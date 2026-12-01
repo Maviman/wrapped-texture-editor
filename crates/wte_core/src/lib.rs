@@ -76,6 +76,8 @@ mod doc_sticker_cutout_tests;
 mod doc_sticker_layout_tests;
 #[cfg(test)]
 mod wrap_tests;
+#[cfg(test)]
+mod wrap_steady_tests;
 
 #[doc(hidden)]
 pub mod testutil;

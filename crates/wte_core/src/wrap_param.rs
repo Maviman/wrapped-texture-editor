@@ -2360,6 +2360,13 @@ fn wrap_param_from(
     }?;
     phase_times::set_candidates(patch.tris.len());
     phase_times::add(0, collect_started.elapsed().as_micros() as u64);
+    // Steady wrap (STEADY_WRAP_PLAN, E0 spike): the test-only patch hook (`patch_hook`); nothing runs without one.
+    #[cfg(test)]
+    let (patch, anchor_l, hook_point) = {
+        let mut patch = patch;
+        let over = patch_hook::run(&mut patch, mesh, p, anchor_l);
+        (patch, over.map_or(anchor_l, |o| o.0), over.map(|o| o.1))
+    };
     let (right, _, out) = p.axes();
     let (right, out) = (dvec(right), dvec(out));
     let tri = patch.tris[anchor_l as usize];
@@ -2385,6 +2392,8 @@ fn wrap_param_from(
     let (dir3, e) = if reach.spine_y { (up_n, DVec2::Y) } else { (right_n, DVec2::X) };
     let d = (dir3 - nu * dir3.dot(nu)).normalize_or_zero();
     let anchor = Anchor { tri: anchor_l, point: dvec(point), d, nu, e };
+    #[cfg(test)]
+    let anchor = Anchor { point: hook_point.unwrap_or(anchor.point), ..anchor };
 
     let mut jumper = if opts.jump_gaps { Jumper::new(mesh, bvh, &patch) } else { None };
     // Round 8: every layout decision that a footprint bounds uses the bucketed reach (the picture's half extents with
@@ -3868,6 +3877,121 @@ impl WrapParam {
             }
         }
         lines
+    }
+}
+
+/// Steady wrap (STEADY_WRAP_PLAN, E0 spike): a test-only hook run once per parameterization on the calling thread,
+/// right after the collect, with the patch. The spike re-embeds a raised part through it (moves `Patch.pos` of its
+/// vertices onto the base surface and refreshes `geo`, `min_edge` and `max_edge`) and may name the spine's anchor
+/// triangle and point on the moved positions. No hook installed (the default): nothing runs and nothing changes
+/// (`the_spike_hook_is_inert_by_default`).
+#[cfg(test)]
+pub(crate) mod patch_hook {
+    use std::cell::{Cell, RefCell};
+
+    use super::*;
+
+    /// A hook: what it may change of a patch; `Some((local anchor triangle, anchor point))` replaces the anchor.
+    pub(crate) type Hook = Box<dyn Fn(&mut PatchEdit<'_>) -> Option<(u32, DVec3)>>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+        static RUNS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// Installs `hook` for the calling thread's parameterizations (replacing any other).
+    pub(crate) fn install(hook: Hook) {
+        HOOK.with(|h| *h.borrow_mut() = Some(hook));
+    }
+
+    /// Removes the calling thread's hook.
+    pub(crate) fn clear() {
+        HOOK.with(|h| *h.borrow_mut() = None);
+    }
+
+    /// How often a hook ran on this thread, then reset.
+    pub(crate) fn take_runs() -> u64 {
+        RUNS.with(|c| c.replace(0))
+    }
+
+    /// The patch as a hook sees it.
+    pub(crate) struct PatchEdit<'a> {
+        patch: &'a mut Patch,
+        pub(crate) mesh: &'a MeshData,
+        pub(crate) p: &'a Projector,
+        /// The collect's anchor triangle (local).
+        pub(crate) anchor: u32,
+    }
+
+    impl PatchEdit<'_> {
+        pub(crate) fn tris(&self) -> &[TriId] {
+            &self.patch.tris
+        }
+        pub(crate) fn tv(&self) -> &[[u32; 3]] {
+            &self.patch.tv
+        }
+        pub(crate) fn pos(&self) -> &[DVec3] {
+            &self.patch.pos
+        }
+        pub(crate) fn geo(&self) -> &[DVec3] {
+            &self.patch.geo
+        }
+        pub(crate) fn rank(&self) -> &[u32] {
+            &self.patch.rank
+        }
+        pub(crate) fn vtris(&self, v: u32) -> &[u32] {
+            self.patch.vtris(v)
+        }
+        pub(crate) fn min_edge(&self) -> &[f64] {
+            &self.patch.min_edge
+        }
+        pub(crate) fn max_edge(&self) -> &[f64] {
+            &self.patch.max_edge
+        }
+
+        /// Moves vertex `v` to `to`, then refreshes `geo` of every triangle touching it and `min_edge` / `max_edge`
+        /// of every vertex of those triangles (as `Patch::from_graph` computes them). Nothing else of the patch is
+        /// touched.
+        pub(crate) fn move_vertex(&mut self, v: u32, to: DVec3) {
+            let patch = &mut *self.patch;
+            patch.pos[v as usize] = to;
+            let tris: Vec<u32> = patch.vtris(v).to_vec();
+            let mut verts: Vec<u32> = Vec::new();
+            for &t in &tris {
+                patch.geo[t as usize] = tri_geo(patch.tv[t as usize].map(|w| patch.pos[w as usize]));
+                verts.extend(patch.tv[t as usize]);
+            }
+            verts.sort_unstable();
+            verts.dedup();
+            for w in verts {
+                let (mut lo, mut hi) = (f64::INFINITY, 0.0f64);
+                for &t in patch.vtris(w) {
+                    let c = patch.tv[t as usize];
+                    for k in 0..3 {
+                        let [a, b] = edge_of(c, k);
+                        if a != w && b != w {
+                            continue;
+                        }
+                        let l3 = patch.pos[a as usize].distance(patch.pos[b as usize]);
+                        if l3 > 0.0 {
+                            lo = lo.min(l3);
+                            hi = hi.max(l3);
+                        }
+                    }
+                }
+                patch.min_edge[w as usize] = lo;
+                patch.max_edge[w as usize] = hi;
+            }
+        }
+    }
+
+    pub(super) fn run(patch: &mut Patch, mesh: &MeshData, p: &Projector, anchor: u32) -> Option<(u32, DVec3)> {
+        HOOK.with(|h| {
+            let hook = h.borrow();
+            let hook = hook.as_ref()?;
+            RUNS.with(|c| c.set(c.get() + 1));
+            hook(&mut PatchEdit { patch, mesh, p, anchor })
+        })
     }
 }
 

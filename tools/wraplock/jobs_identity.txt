@@ -1,0 +1,30 @@
+# STEADY_WRAP_PLAN 5 S6 (b) identity sweep: the lines of tools/sticker/jobs_identity.txt plus stamp, text,
+# workflow_path and fuzz_path with WTE_STAMP_MODE=wrap. Baseline: the E0 exe (target/wraplock/bin/wte_e0.exe) ->
+# target/wraplock/baseline/identity/. Later packages: the legacy run sets WTE_WRAP_LAYOUT=centre for the whole sweep.
+# sh tools/objtabs/sweep.sh EXE OUTDIR tools/wraplock/jobs_identity.txt ; python -E -P tools/sticker/compare_baseline.py BASE NEW
+# Format: scenario|model|tag|size|env (see tools/objtabs/sweep.sh; env = space-separated KEY=VALUE for that job only).
+smoke|-|
+default|-|
+paint3d|-|
+paint2d|-|
+stamp|-|
+text|-|
+preview|-|
+export|-|
+export_run|-|
+roundtrip|-|
+undo|-|
+layers|-|
+workflow_path|@SAMPLES@/ABeautifulGame.glb|
+wrap_surface|-|
+text_warp|-|
+export_flow|-|
+export_checks|-|
+side_tabs|-|
+objects|-|
+pen|-|
+companion|-|
+stamp|-|wrap||WTE_STAMP_MODE=wrap
+text|-|wrap||WTE_STAMP_MODE=wrap
+workflow_path|@SAMPLES@/ABeautifulGame.glb|wrap||WTE_STAMP_MODE=wrap
+fuzz_path|@SAMPLES@/BoxTextured.glb|wrap||WTE_STAMP_MODE=wrap

@@ -1822,3 +1822,31 @@ fn k4_a_v3_project_of_the_p0_exe_loads_as_before() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+// ------------------------------------------------------------------------------------------------------------------
+// Steady wrap (STEADY_WRAP_PLAN 5 E0): the manifest the E0 code writes when it re-saves the frozen format-3 fixture
+// (loaded and saved unchanged, images copied), hashed. S1's `steady_old_files_open_off` asserts that the code with the
+// steady flag writes the same bytes (a file without the key re-saves as before).
+// ------------------------------------------------------------------------------------------------------------------
+
+/// FNV-1a of `manifest.json` of the v3 fixture re-saved by the E0 code (the code before the steady flag).
+const E0_V3_RESAVE_MANIFEST: u64 = 0x57e2_a934_6e79_1a49;
+
+/// The v3 fixture loaded and saved again (`copied.wtep`, PNG reuse on): its manifest's hash.
+fn v3_resave_manifest_hash(dir: &Path, name: &str) -> u64 {
+    let report = project::load(&fixture("v3_roundtrip.wtep"), &NoProgress).unwrap();
+    let out = dir.join(name);
+    project::save(&report.document.snapshot(), &out, &save_options(), &NoProgress).unwrap();
+    fnv(&read_zip_entry(&out, "manifest.json"))
+}
+
+#[test]
+fn e0_the_v3_fixture_resaves_to_the_recorded_manifest() {
+    let dir = temp_dir("e0_v3_resave");
+    let a = v3_resave_manifest_hash(&dir, "a.wtep");
+    let b = v3_resave_manifest_hash(&dir, "b.wtep");
+    println!("v3 re-save manifest hash {a:#018x}");
+    assert_eq!(a, b, "two re-saves write the same manifest");
+    assert_eq!(a, E0_V3_RESAVE_MANIFEST, "the manifest of the re-saved v3 fixture");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

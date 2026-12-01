@@ -1,0 +1,24 @@
+# STEADY_WRAP_PLAN 5 S6 (c) 17-model wrap sweep (the stable gate's: docs/reports/STABLE_GATE_REPORT.md section 5,
+# docs/notes/stable/fix_wrap_2.md): wrap_surface with a model PATH runs its step 10 with Jump small gaps off and on.
+# Baseline: the E0 exe -> target/wraplock/baseline/sweep17/. One process at a time, WTE_FRAME_LOG=1.
+# Model paths of this machine (2026-11-30): the samples junction, the main tree's test-assets/shapes (high_poly_sphere.obj
+# is git-ignored and regenerated there) and round 9's synthetic models (target/round9/verify_code/models of the r9 worktree).
+# sh tools/objtabs/sweep.sh EXE OUTDIR tools/wraplock/jobs_sweep17.txt
+# Format: scenario|model|tag|size|env (see tools/objtabs/sweep.sh).
+wrap_surface|@SAMPLES@/WaterBottle.glb|WaterBottle||WTE_FRAME_LOG=1
+wrap_surface|@SAMPLES@/Avocado.glb|Avocado||WTE_FRAME_LOG=1
+wrap_surface|@SAMPLES@/DamagedHelmet.glb|DamagedHelmet||WTE_FRAME_LOG=1
+wrap_surface|@SAMPLES@/Lantern.glb|Lantern||WTE_FRAME_LOG=1
+wrap_surface|@SAMPLES@/ABeautifulGame.glb|ABeautifulGame||WTE_FRAME_LOG=1
+wrap_surface|G:/software_projects/texture_wrapper_ap/test-assets/shapes/ngons_tiling.obj|ngons_tiling||WTE_FRAME_LOG=1
+wrap_surface|G:/software_projects/texture_wrapper_ap/test-assets/shapes/torus_knot.obj|torus_knot||WTE_FRAME_LOG=1
+wrap_surface|G:/software_projects/texture_wrapper_ap/test-assets/shapes/mobius.obj|mobius||WTE_FRAME_LOG=1
+wrap_surface|G:/software_projects/texture_wrapper_ap/test-assets/shapes/klein_bottle.obj|klein_bottle||WTE_FRAME_LOG=1
+wrap_surface|G:/software_projects/texture_wrapper_ap/test-assets/shapes/nonmanifold.obj|nonmanifold||WTE_FRAME_LOG=1
+wrap_surface|G:/software_projects/texture_wrapper_ap/test-assets/shapes/many_islands.obj|many_islands||WTE_FRAME_LOG=1
+wrap_surface|G:/software_projects/texture_wrapper_ap/test-assets/shapes/flat_annulus.obj|flat_annulus||WTE_FRAME_LOG=1
+wrap_surface|G:/software_projects/texture_wrapper_ap/test-assets/shapes/high_poly_sphere.obj|high_poly_sphere||WTE_FRAME_LOG=1
+wrap_surface|G:/software_projects/texture_wrapper_ap_r9/target/round9/verify_code/models/noisy400.obj|noisy400||WTE_FRAME_LOG=1
+wrap_surface|G:/software_projects/texture_wrapper_ap_r9/target/round9/verify_code/models/tiles300.obj|tiles300||WTE_FRAME_LOG=1
+wrap_surface|G:/software_projects/texture_wrapper_ap_r9/target/round9/verify_code/models/parts200.obj|parts200||WTE_FRAME_LOG=1
+wrap_surface|G:/software_projects/texture_wrapper_ap_r9/target/round9/verify_code/models/trim_strip.obj|trim_strip||WTE_FRAME_LOG=1

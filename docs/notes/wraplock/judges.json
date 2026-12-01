@@ -1,0 +1,145 @@
+[
+ {
+  "scores": [
+   {
+    "design": "minimal",
+    "fixes_angle": 6,
+    "fixes_centre": 4,
+    "keeps_guarantees": 8,
+    "speed": 9,
+    "risk": 7,
+    "total": 6.3,
+    "fatal_flaws": [
+     "The frame probe aims along the hit normal (3.2: 'first with D = -hit.normal'), and the wrap probe aims along the stored out (3.3). The user's own case breaks this. From an oblique view, dragging the gizmo onto a thin antenna mostly hits the antenna's SIDE, which has a horizontal normal. The 85 probe rays then run sideways, N is unreliable, and out can be stored sideways. The wrap probe along that out finds no feature, so the stamp falls back to the legacy layout, anchored on the antenna side: the polar-unrolled, slotted circle the user is complaining about. The planned test 'anchors on the side' would expose it.",
+     "Feature detection samples fixed rings. A thin antenna between the outer-ring rays (ring 0.5 spacing ~0.09 against an antenna diameter of 0.08 in the example), or one past the 0.5 ring, is not seen. During a drag the layout then flips between 'dome with a hole' and legacy (flap plus cut), so it changes shape suddenly."
+    ],
+    "notes": "Angle: the camera-up reference plus a theta0 lock is path-independent, continuous and matches placement and hover, so the centre angle stays put on a faceted ball. The J5 far-half swing is only levelled on average; on an 8x6 ball (~17 deg deficit per vertex) the picture's ends still flap by several degrees. Centre: when the probe works (cursor on the tip, out about vertical) the result is good. The masked hole plus offset anchor keep the dome as the dome, and probing by rays ignores connectivity, so an unwelded antenna is handled. The ray-direction issue makes the user's typical aim fail. The D sign in 3.1/3.3 is self-contradictory (rays start at O + D*L with D = -out, i.e. below the surface) and needs fixing. It is the cheapest and least invasive design, and steady=false is bit-identical."
+   },
+   {
+    "design": "projection",
+    "fixes_angle": 8,
+    "fixes_centre": 8,
+    "keeps_guarantees": 6,
+    "speed": 5,
+    "risk": 5,
+    "total": 6.9,
+    "fatal_flaws": [],
+    "notes": "Angle: up = u0 - f(u0.n)/(f.n) keeps the picture's up exactly fixed on screen. The 19 VIEW rays with outlier rejection give a continuous normal on a flat-shaded ball and reject the antenna's side normals (J6). F3 and F4 remove the J5 swing when the base fit is ok; a low-poly ball fits a quadric easily. On very rough surfaces or edges the fit fails and only the drag lock remains. Centre: the capsule query ignores connectivity, so a welded or unwelded antenna is handled. Re-embedding moves island vertices onto the fitted surface, so the dome is laid as the dome alone and the 64-point ring stays round. Weak point: when the centre hits the antenna side, origin becomes the cursor ray's cut with the base plane. At a 45 deg view and a mid-height hit that lands behind the antenna by about z*tan(view), up to ~0.4 of the picture radius, so the circle is not concentric unless the user aims at the base (on screen it is still under the cursor, WYSIWYG). The risk of P4 is somewhat overstated: Patch already owns pos, and wrap_relax reads no mesh positions. Costs: F3 adds up to two re-traces, F4 drops the pinned centre line, and it is the largest package set (7)."
+   },
+   {
+    "design": "footprint",
+    "fixes_angle": 8,
+    "fixes_centre": 7,
+    "keeps_guarantees": 8,
+    "speed": 5,
+    "risk": 5,
+    "total": 6.9,
+    "fatal_flaws": [
+     "Part R step 1 picks the base part from a sphere of 0.35*m around origin. With the centre on the tip of a tall UNWELDED antenna (H = 0.3, m = 0.35, so the sphere radius is 0.12), the sphere never reaches the dome. The base part is then the antenna alone and the patch is antenna-only, as today. This is fixable with a capsule or cylinder along N_s (as in the projection design), but as written EV4 would fail for kit-bashed models."
+    ],
+    "notes": "Angle: T (screen lock with a perspective-correct ray) plus F gives the most principled fix for a jagged mesh. F is a free ARAP that keeps the exact-region pins, so developable surfaces stay exact. Its smooth-window angle fit makes the laid picture's angle continuous as the centre crosses facets and vertices, which removes J5 and the kink at the centre. T is gated on the even flag and text defaults even off, so text still rotates on drag. Centre: for a welded antenna, the smoothed-normal flags (sides flagged, tip pulled in by the flood) give one island, and the drop along -N_s puts the centre on the antenna axis even when the cursor hits the side. That is better than the projection design's cursor-ray-to-plane for a rod-like feature. Risk: a 'virtual fan' of cap triangles does not fit Patch.tris (Vec<TriId> of mesh triangles), so it touches owner and bake paths; the E0 spike is meant to prove it first. Speed: 1.2-2x relax time, and a fallback pays for two solves. The ABeautifulGame Final (512 ms against a 1.0 s line) has little room."
+   }
+  ],
+  "best": "projection",
+  "graft": [
+   "From footprint: replace F3 gauge + F4 projection seed with Part F (free ARAP keeping the exact-region pins from the anchor triangle, plus the smooth-window shortest-arc angle fit and the flip/strain guard). That is one mechanism instead of two, it keeps developable exactness literally, and the angle is continuous across facets and vertices.",
+   "From footprint: when the centre hit is an outlier (antenna side), drop the origin along -N_s onto the base surface instead of cutting the cursor ray with the inlier plane. Aiming anywhere on a rod then centres the circle on its axis.",
+   "From footprint: package E0 first. It adds the dome+antenna and faceted-ball builders, baseline J1-J6 numbers, and a timing spike for the free solve as a go/no-go, before the large re-embedding package.",
+   "From minimal: one 'Steady wrap' option for both the angle lock and the feature handling, off for old stamps and on for new ones, with the drag lock (S1/P1) shipped first because it alone removes most of the self-rotation.",
+   "From minimal: make each new test prove it can see the fault. The legacy path must exceed the limit (moved_to twist > 8 deg; legacy ring roundness > 0.2), and add the 'four drags round a loop return within 0.1 deg' test.",
+   "From minimal: post-relax levelling (whole-layout rotation by the weighted mean facet angle, clamped) as the cheap fallback when the free-solve guard trips or the base fit fails on very rough meshes, so the user still gets a level picture there.",
+   "From footprint: the smoothed-normal relief flag (60 deg from the blurred normal, cube edge and corner not flagged) as a second island test next to the height-residual test, so a tall thin antenna is caught even when sigma_h is inflated by surrounding roughness."
+  ],
+  "verified_claims": [
+   "moved_to turns the frame by from_rotation_arc(old out, new normal) (stamp_bake.rs:200-211 at ef3fab4)",
+   "Body drag calls start.moved_to(hit.position, hit.normal) with the ray through cursor+grab (transform.rs:358-367)",
+   "The wrap turns the frame a second time, from out onto the anchor triangle's geometric normal nu, and takes the spine direction d from right_n or up_n (wrap_param.rs:2364-2387)",
+   "Every strip seed is pinned at its exact strip position in ARAP (wrap_relax.rs:382-394), so the centre line is pinned",
+   "collect_grown grows a sphere around p.origin, and anchor ties are broken by the facing of the geometric normal against out, then the lowest id (wrap_param.rs:2722-2760)",
+   "Patch owns its own pos array (wrap_param.rs:442-471); wrap_relax.rs reads no mesh positions directly, so re-embedding island vertices in Patch.pos is feasible. The remaining mesh.tri_positions readers in wrap_param.rs are 8 sites (anchor, growth, hidden/owner checks).",
+   "Patch.tris is Vec<TriId> of real mesh triangles, so footprint's virtual cap fan needs a new kind of non-mesh triangle (its own 'unverified' risk is real)"
+  ],
+  "refuted_claims": [
+   "Minimal: that the steady path handles anchors 'on the side' of the antenna. Its own frame rule probes along -hit.normal, which is horizontal on the antenna side, and the wrap probe uses that stored out, so the feature is not found and the stamp falls back to the legacy layout.",
+   "Footprint: that Part R stops an unwelded antenna from capturing the patch. The 0.35*m sphere around an origin on a tall antenna's tip (0.12 vs H = 0.3 in its own EV3 numbers) never reaches the dome.",
+   "Projection: that the position accessor 'touches every reader of triangle positions in the wrap'. Overstated, because spine, front and relax already read Patch.pos. Only the ~8 mesh.tri_positions sites in wrap_param.rs (anchor, growth, hidden/owner) read the mesh directly.",
+   "Projection: the implied claim that an outlier centre lands where the user aims. Cutting the cursor ray with the base plane puts the centre behind the antenna by about hit height * tan(view angle), not on its axis."
+  ]
+ },
+ {
+  "scores": [
+   {
+    "design": "minimal",
+    "fixes_angle": 7,
+    "fixes_centre": 6,
+    "keeps_guarantees": 7,
+    "speed": 9,
+    "risk": 7,
+    "total": 7.3,
+    "fatal_flaws": [],
+    "notes": "Best base. The drag rule (camera-up reference plus a fixed theta0, the same reference as placement and hover in stamp_place.rs:319-321) removes J1 and J2 with no path dependence. Levelling is a rigid rotation after the relax: cheap and exactness-preserving. It damps J5 but does not remove it. Defects to fix before building. (1) The 3.1 ray spec has a sign error: with D = -out, the rays start at O - out*L, below the surface, and on shells or thin parts they hit inner faces first. (2) The welded-antenna mask cuts a hole in the laid set. S5 fills a hole only when its loop is at most HOLE_FILL = 8 times the longest edge (wrap_relax.rs:39-41, 1350-1355), so on a finely meshed dome the hole gets an S5 seam from the feature to the boundary, and `seams == 0` fails. Masked holes must be force-filled, or the island re-embedded instead (graft from projection). (3) The probe uses the raw hw/hh. serves_with reuses a parameterization for any size in the same reach bucket (wrap_param.rs:3739-3758), so the probe must use the bucketed reach, or w1_reuse_equals_fresh_within_the_bucket breaks once the flag is on. (4) The required_reader rule `mode == Wrap && steady` contradicts save.rs:136-138, under which options kept on a Project stamp count too. stamp_place.rs:325 also copies the tool's wrap options onto Project stamps. So steady-on-by-default makes every new projected stamp `wrap != default`, and plain projected projects would need reader >= 3. The flag should be set only for Wrap, or the default inverted with a v1-v3 load migration. Only tall features in the inner half are handled. Gentle or wide irregular centres stay legacy. Cost: about 170 short rays per drag frame and 85 per parameterization, which is negligible."
+   },
+   {
+    "design": "projection",
+    "fixes_angle": 8,
+    "fixes_centre": 8,
+    "keeps_guarantees": 6,
+    "speed": 5,
+    "risk": 5,
+    "total": 6.4,
+    "fatal_flaws": [],
+    "notes": "Strongest answer to ask B. Island re-embedding keeps disc topology: no hole, no S5 cut, and the spine starts at O* on the base surface. It is also less risky than the design says. Patch already holds its own `pos: Vec<DVec3>` (wrap_param.rs:447), while the owner grid and the bake both use the real mesh corners (OwnerTri.p3 at wrap_relax.rs:1914-1915; the fragment point at wrap_bake.rs:113-115). So overwriting patch.pos for island vertices is a local change, and the feared owner drops on island fragments are unlikely. The roughly 8 mesh.tri_positions reads in wrap_param.rs, the anchor's closest point among them, need checking. The F1b capsule query does not exist in bvh.rs, which has only raycast at :502 and query_sphere_dist at :527, so it is new code. The drag lock is ungated: old wrapped stamps get it too. That is acceptable, breaks no unit test (no app test asserts drag == moved_to) and changes only the identity-sweep drag outputs. It uses a constant camera forward, so under perspective the screen angle is preserved only approximately. Main costs and risks: F3 re-traces the spine and front up to twice, can oscillate when the spine changes sides of a vertex, and adds time on lines already over their round-9 limits. F4 drops the strip pins, which changes 6.5a step 7, has unknown ARAP convergence and is discontinuous at the edge of the cap. r_f is computed from the raw half size, so it has the same reuse-within-bucket problem. The quadric height-field fit fails on edges and tubes, which then fall back to Centre."
+   },
+   {
+    "design": "footprint",
+    "fixes_angle": 8,
+    "fixes_centre": 7,
+    "keeps_guarantees": 6,
+    "speed": 4,
+    "risk": 5,
+    "total": 6,
+    "fatal_flaws": [],
+    "notes": "Part T is the most exact screen lock: it uses the current ray direction, so it also holds under perspective. The base-part choice handles an unwelded antenna well. The math checks out: a cube edge gives 45 degrees and a corner 54.7 degrees. Part R's virtual cap triangles break the Patch invariant 'Mesh triangle of each local triangle, ascending' (wrap_param.rs:443-444), which storage and the bake rely on. That is riskier than projection's approach of overwriting vertex positions, which keeps every triangle real. The 60-degree slope test misses tapered or gentle raised centres, which the user explicitly mentions ('irregular'). Part F frees the strip pins. It expects 1.2-2x relax time plus a second solve on fallback, on top of round-9 timing lines that are already over their limits (ABeautifulGame param is 512 ms against a 1.0 s Final). It also bows the text baseline. m and rho_a come from the raw half size, which breaks reuse equals fresh within a bucket. The 'Real hole: unchanged, cut behind it' claim is only half true, because small holes are filled for S5 (HOLE_FILL). Good process ideas: E0 measures J1-J6 before building, the WTE_WRAP_LAYOUT=centre knob keeps the identity sweep, and T + R can ship without F."
+   }
+  ],
+  "best": "minimal",
+  "graft": [
+   "Replace minimal's mask + offset spine + projected fill for welded features with projection's island re-embedding: overwrite Patch.pos (and geo, min_edge, max_edge) for island vertices so they lie on the fitted base surface. Topology stays a disc, there is no S5 hole cut, the spine starts at the base point, and the owner grid and bake still use the real mesh corners. At minimum, force-fill masked holes for S5.",
+   "Compute every probe, fit and window size from the bucketed reach, not from the raw half_size. This applies to minimal's base_probe hw/hh, projection's r_f and footprint's m and rho_a. Otherwise reuse within a bucket stops equalling a fresh build (w1_reuse_equals_fresh_within_the_bucket, WA11, WA27).",
+   "Fix minimal's probe ray direction: start above the surface along +out and cast inward. Projection's alternative is a BVH sphere query plus a height-field fit, which avoids rays entirely.",
+   "Use footprint's smooth radial window, w = area*(1-(d/rho)^2)^2 around the centre, for minimal's levelling angle, so the angle stays continuous as triangles enter or leave the picture rectangle.",
+   "Use projection's or footprint's robust outlier rejection (median/MAD, or a 60-degree cut) of view-ray normals for the per-frame drag normal. If the user chooses an exact on-screen angle, use footprint's oblique projection along the current ray v (perspective-correct) instead of camera-up plus theta0.",
+   "Use footprint's base-part rule for unwelded antennas: grow from the welded part with the largest facing area near the origin.",
+   "Set the new flag on only when the stamp's mode is Wrap, or invert the default and migrate v1-v3 files to legacy on load. Otherwise stamp_place.rs:325 copies the flag onto every new Project stamp and required_reader rises for plain projected projects.",
+   "Add footprint's WTE_WRAP_LAYOUT=centre env knob, so the identity sweep stays comparable, and its E0 package to measure the J1-J6 sizes on faceted ball, rough_field and dome+antenna fixtures before building.",
+   "Adopt projection's packaging order: ship the drag lock (minimal S1) first, because it delivers most of ask A on its own."
+  ],
+  "verified_claims": [
+   "moved_to turns the frame by the shortest arc from the stored out to the new normal (stamp_bake.rs:200-213), and dragged calls start.moved_to(hit.position, hit.normal) on every body-drag frame (transform.rs:358-372).",
+   "wrap_param_from turns the frame a second time, from out onto the anchor triangle's flat geometric normal nu (wrap_param.rs:2364-2387). The anchor point is the closest point on the real mesh triangle (mesh.tri_positions, :2366-2367).",
+   "WrapOptions is two bools deriving Eq and Default (stamp.rs:59-68), and serves_with compares p.wrap, so a new WrapOptions field joins the reuse key automatically (wrap_param.rs:3739-3758). Origin and rotation must be bit-equal, and only the bucketed reach and stop are compared.",
+   "required_reader returns 4 for stickers and 3 for any wrap use (save.rs:141-157). Its doc comment explicitly counts options kept on a Project stamp.",
+   "The manifest writes wrap_gaps and wrap_overlap only when true, and the WA13 test checks this (manifest.rs:359-362, 501-502, 848-870).",
+   "Strip seeds are pinned in relax (wrap_relax.rs:382-394), and a strip component starts from Fermi (wrap_relax.rs:506-516).",
+   "The wrapped() test helper builds from_surface with WrapOptions::default (wrap_tests.rs:56-60), so options that default off leave the existing WA tests bit-identical.",
+   "The stamp tool places with camera up as the hint and copies the tool's mode and wrap options onto every placed stamp, Project ones included (stamp_place.rs:319-325).",
+   "The gizmo test requires the wrapped outline's centroid within 0.25 of the frame width from the flat frame's centre (gizmo.rs:350-351).",
+   "No app unit test asserts that a body drag equals moved_to; moved_to is called directly only in the gizmo.rs:354 and view/mod.rs:1138 tests. A changed drag rule therefore shifts only identity-sweep outputs.",
+   "The owner test compares real mesh positions on both sides (OwnerTri.p3 = mesh corners, wrap_relax.rs:1914-1915; keeps at :2599-2606; fragment point from job.p3 at wrap_bake.rs:113-115).",
+   "Patch carries its own welded positions (wrap_param.rs:447) separate from the mesh.",
+   "Smoothed-normal angles in footprint Part R are correct: 45 degrees at a cube edge, acos(1/sqrt 3) = 54.7 degrees at a corner.",
+   "w1_reuse_equals_fresh_within_the_bucket requires a reused parameterization for a scaled size to equal a fresh one (wrap_stable_tests.rs:234-259)."
+  ],
+  "refuted_claims": [
+   "Minimal 3.2: the fallback reference s*(F - N(F.N)) is not 'the limit of t/|t|'. Near N parallel to camera up, t's direction depends on the direction of approach, so the pole is a true discontinuity. It does lie on the silhouette.",
+   "Minimal 3.1: with D = -out the rays start at O - out*L, below the surface, and run outward, so they hit inner or back faces first on shells and thin parts. The spec's sign is inverted.",
+   "Minimal 4 / S4: 'required_reader returns 4 when mode == Wrap && steady' is inconsistent with the existing rule that options kept on a Project stamp need the newer reader (save.rs:136-138). With the tool default on, stamp_place.rs:325 makes every new projected stamp `wrap != default`, so plain projected projects rise to reader >= 3.",
+   "Minimal, projection and footprint all compute decisions from the raw half size (base_probe hw/hh; r_f = 0.9*min(hw,hh); m and rho_a). serves_with reuses a parameterization across a reach bucket, so the claim that the guarantees are kept is false for reuse equals fresh unless the bucketed reach is used.",
+   "Projection P4: 'the position accessor touches every reader of triangle positions in the wrap' is overstated. Patch already has its own pos vector (wrap_param.rs:447). The owner and bake paths use real mesh corners, so the 'owner may drop island fragments' risk is largely unfounded; only the roughly 8 mesh.tri_positions reads in wrap_param.rs need review.",
+   "Projection F1b: there is no BVH capsule query. bvh.rs offers only raycast (:502) and query_sphere_dist (:527).",
+   "Footprint Part R: virtual cap triangles cannot simply be added to Patch. Patch.tris is documented as 'Mesh triangle of each local triangle, ascending' (wrap_param.rs:443-444), and storage and the bake depend on that mapping. This is more than the stated 'unverified' risk.",
+   "Footprint 5: 'Real hole: unchanged, including today's cut behind it' is not always true. Holes whose loop is at most HOLE_FILL = 8 times the longest edge are filled for S5 and not cut (wrap_relax.rs:39-41, 1350-1355).",
+   "Minimal 6: the `seams == 0` expectation for the masked welded antenna will likely fail. The masked hole is a laid-set hole, and on a finely meshed dome it exceeds HOLE_FILL, so S5 cuts it to the boundary."
+  ]
+ }
+]

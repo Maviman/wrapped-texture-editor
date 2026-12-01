@@ -1149,7 +1149,8 @@ pub fn bumpy_sphere(subdiv: u32, bumps: u32, slope_deg: f32) -> RawMesh {
 /// Round 8 (wrap quality): a closed, pawn-like surface of revolution about +Y (base disk of radius 0.5 at y = 0, a
 /// stem, a collar and a round head up to y = 1.34), 48 segments round, profile steps of at most 0.04. Outward
 /// winding, poles as triangle fans. One UV island: `u` round (seam column duplicated on the +X side), `v` along the
-/// profile from the top. No explicit normals. One material "Piece" referencing texture 0.
+/// profile from the top. No explicit normals. One material "Piece" referencing texture 0. Built with `lathe` (steady wrap
+/// E0; the same mesh bit for bit as before, `lathe_piece_is_unchanged`).
 pub fn lathe_piece() -> RawMesh {
     let seg = 48u32;
     // Profile (r, y) from the bottom pole to the top pole.
@@ -1171,6 +1172,21 @@ pub fn lathe_piece() -> RawMesh {
             let t = s as f32 / steps as f32;
             profile.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
         }
+    }
+    lathe(&profile, seg, "Piece")
+}
+
+/// Steady wrap (STEADY_WRAP_PLAN, E0): a surface of revolution about +Y from `profile`, `(r, y)` points from its
+/// bottom to its top, `seg` segments round (at least 3). A point with `r == 0` is a pole (a triangle fan); a profile
+/// that ends with `r > 0` leaves an open rim there. Outward winding when the profile runs upwards on the outside. One
+/// UV island: `u = 0.02 + 0.96 i / seg` round (the seam column duplicated on the +X side), `v` along the profile's arc
+/// length from 0.02 at its top to 0.98 at its bottom. No explicit normals. One material `material_name` referencing
+/// texture 0. Fewer than two profile points give no triangle.
+pub fn lathe(profile: &[(f32, f32)], seg: u32, material_name: &str) -> RawMesh {
+    let seg = seg.max(3);
+    let materials = vec![material(material_name, [0.8, 0.8, 0.8, 1.0], Some(0))];
+    if profile.len() < 2 {
+        return RawMesh { triangles: Vec::new(), materials };
     }
     let mut arc = vec![0.0f32; profile.len()];
     for k in 1..profile.len() {
@@ -1216,7 +1232,183 @@ pub fn lathe_piece() -> RawMesh {
             }
         }
     }
-    RawMesh { triangles, materials: vec![material("Piece", [0.8, 0.8, 0.8, 1.0], Some(0))] }
+    RawMesh { triangles, materials }
+}
+
+/// Steady wrap (E0): `raw` flat-shaded: every triangle's normals set to its face normal (from its winding), as a
+/// flat-shaded glTF export has them. A degenerate triangle (no face normal) keeps its normals.
+pub fn faceted(raw: &RawMesh) -> RawMesh {
+    let mut out = raw.clone();
+    for t in &mut out.triangles {
+        let [a, b, c] = t.positions;
+        let n = (b - a).cross(c - a).normalize_or_zero();
+        if n != Vec3::ZERO && n.is_finite() {
+            t.normals = Some([n; 3]);
+        }
+    }
+    out
+}
+
+/// Steady wrap (E0): the raised part of `dome_antenna`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Antenna {
+    /// The dome alone (the control).
+    None,
+    /// A rod grown out of the dome: one surface (the dome's profile runs in to the rod's radius, up its side and over
+    /// its top to the pole).
+    Welded,
+    /// A closed rod (its own part) standing in the whole dome, its bottom 0.005 inside it; no shared vertex.
+    Separate,
+    /// The same rod standing in a hole of the dome (the dome open at the rod's radius + 0.01).
+    SeparateInHole,
+}
+
+/// The dome's profile rings, from its rim at 60 degrees from +Y to the pole: polar angles `60 k / N` degrees, `k = N..0`,
+/// with `N` the smallest count whose arc steps are at most 0.04. Every variant of `dome_antenna_with` takes its dome
+/// points from this list, so the dome's vertices beyond the rod are the same bits in all of them.
+fn dome_rings() -> Vec<(f32, f32)> {
+    let span = PI / 3.0;
+    let n = (span / 0.04).ceil() as u32;
+    (0..=n).rev().map(|k| {
+        let theta = span * k as f32 / n as f32;
+        (theta.sin(), theta.cos())
+    }).collect()
+}
+
+/// Points from `a` to `b` (both included, `a` only when `first`) in steps of at most `step`.
+fn profile_line(out: &mut Vec<(f32, f32)>, a: (f32, f32), b: (f32, f32), step: f32, first: bool) {
+    let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+    let steps = (len / step).ceil().max(1.0) as u32;
+    if first {
+        out.push(a);
+    }
+    for s in 1..=steps {
+        let t = s as f32 / steps as f32;
+        out.push(if s == steps { b } else { (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t) });
+    }
+}
+
+/// Moves every UV of `raw` from the island box `0..1` into `[u0, u1] x [v0, v1]`.
+fn squeeze_uvs(raw: &mut RawMesh, box_: [f32; 4]) {
+    let [u0, u1, v0, v1] = box_;
+    for t in &mut raw.triangles {
+        if let Some(uvs) = t.uvs.as_mut() {
+            for q in uvs.iter_mut() {
+                *q = Vec2::new(u0 + (u1 - u0) * q.x, v0 + (v1 - v0) * q.y);
+            }
+        }
+    }
+}
+
+/// `dome_antenna_with(kind, 0.04, 0.3)`.
+pub fn dome_antenna(kind: Antenna) -> RawMesh {
+    dome_antenna_with(kind, 0.04, 0.3)
+}
+
+/// Steady wrap (E0): a dome with a rod on its top, the fixture of the "circle on a dome with an antenna" request. The
+/// dome: a spherical cap of radius 1 about +Y from its open rim at 60 degrees to the pole (`dome_rings`, 48 segments).
+/// The rod: radius `r`, standing `h` above the dome (from the dome's height at radius `r`), side rings every 0.05,
+/// flat top. `kind` says how the rod is joined (`Antenna`). One UV island per part (the dome in `u` 0..0.7 when the
+/// rod is a separate part, the rod in `u` 0.72..1.0), `lathe`'s mapping inside it; no explicit normals; one material
+/// "Dome" referencing texture 0. `r` is clamped to 0.001..0.5, `h` to at least 0.001.
+pub fn dome_antenna_with(kind: Antenna, r: f32, h: f32) -> RawMesh {
+    let (r, h) = (r.clamp(0.001, 0.5), h.max(0.001));
+    let seg = 48u32;
+    let rings = dome_rings();
+    let step = (PI / 3.0) / (rings.len() - 1) as f32;
+    let foot = (1.0 - r * r).sqrt();
+    // The dome's rings outside `radius` (with a margin of a quarter step, so no sliver ring is left next to it).
+    let dome_to = |radius: f32| -> Vec<(f32, f32)> { rings.iter().copied().filter(|q| q.0 > radius + 0.25 * step).collect() };
+    let rod = |bottom: f32| -> RawMesh {
+        let mut profile = Vec::new();
+        profile_line(&mut profile, (0.0, bottom), (r, bottom), 0.04, true);
+        profile_line(&mut profile, (r, bottom), (r, foot + h), 0.05, false);
+        profile_line(&mut profile, (r, foot + h), (0.0, foot + h), 0.04, false);
+        lathe(&profile, seg, "Dome")
+    };
+    match kind {
+        Antenna::None => lathe(&rings, seg, "Dome"),
+        Antenna::Welded => {
+            let mut profile = dome_to(r);
+            let last = *profile.last().unwrap_or(&rings[0]);
+            profile_line(&mut profile, last, (r, foot), 0.04, false);
+            profile_line(&mut profile, (r, foot), (r, foot + h), 0.05, false);
+            profile_line(&mut profile, (r, foot + h), (0.0, foot + h), 0.04, false);
+            lathe(&profile, seg, "Dome")
+        }
+        Antenna::Separate | Antenna::SeparateInHole => {
+            let mut dome = if kind == Antenna::Separate {
+                lathe(&rings, seg, "Dome")
+            } else {
+                let hole = r + 0.01;
+                let mut profile = dome_to(hole);
+                let last = *profile.last().unwrap_or(&rings[0]);
+                profile_line(&mut profile, last, (hole, (1.0 - hole * hole).sqrt()), 0.04, false);
+                lathe(&profile, seg, "Dome")
+            };
+            squeeze_uvs(&mut dome, [0.0, 0.7, 0.0, 1.0]);
+            let mut part = rod(foot - 0.005);
+            squeeze_uvs(&mut part, [0.72, 1.0, 0.0, 1.0]);
+            dome.triangles.extend(part.triangles);
+            dome
+        }
+    }
+}
+
+/// Steady wrap (E0): an opaque upward arrow (towards row 0) on a transparent square picture: a shaft and a head,
+/// anti-aliased edges, red; for the scenario and the ink tests.
+pub fn arrow_picture(size: u32) -> PixelBuf {
+    let mut img = PixelBuf::new(size, size);
+    if size == 0 {
+        return img;
+    }
+    let s = size as f32;
+    let coverage = |sd_px: f32| (0.5 - sd_px).clamp(0.0, 1.0);
+    let half_plane = |p: Vec2, a: Vec2, b: Vec2| -> f32 { (p - a).perp_dot((b - a).normalize_or_zero()) };
+    for y in 0..size {
+        for x in 0..size {
+            let p = Vec2::new((x as f32 + 0.5) / s, (y as f32 + 0.5) / s);
+            let shaft = {
+                let q = (p - Vec2::new(0.5, 0.62)).abs() - Vec2::new(0.07, 0.26);
+                q.max(Vec2::ZERO).length() + q.x.max(q.y).min(0.0)
+            };
+            let (apex, left, right) = (Vec2::new(0.5, 0.08), Vec2::new(0.24, 0.4), Vec2::new(0.76, 0.4));
+            let head = half_plane(p, apex, right).max(half_plane(p, right, left)).max(half_plane(p, left, apex));
+            let a = coverage(shaft.min(head) * s);
+            if a > 0.0 {
+                img.set(x, y, [225, 60, 50, (a * 255.0 + 0.5) as u8]);
+            }
+        }
+    }
+    img
+}
+
+/// Steady wrap (E0): a blue annulus between 0.6 and 0.8 of the half size round the centre of a transparent square
+/// picture, with a tick at its top (from 0.8 to 0.95 of the half size, towards row 0) so a turn is seen; anti-aliased.
+pub fn ring_picture(size: u32) -> PixelBuf {
+    let mut img = PixelBuf::new(size, size);
+    if size == 0 {
+        return img;
+    }
+    let s = size as f32;
+    let coverage = |sd_px: f32| (0.5 - sd_px).clamp(0.0, 1.0);
+    for y in 0..size {
+        for x in 0..size {
+            // Picture coordinates in half sizes, y up.
+            let p = Vec2::new(2.0 * (x as f32 + 0.5) / s - 1.0, 1.0 - 2.0 * (y as f32 + 0.5) / s);
+            let r = p.length();
+            let ring = (r - 0.7).abs() - 0.1;
+            let tick = {
+                let q = (p - Vec2::new(0.0, 0.875)).abs() - Vec2::new(0.04, 0.075);
+                q.max(Vec2::ZERO).length() + q.x.max(q.y).min(0.0)
+            };
+            let a = coverage(ring.min(tick) * 0.5 * s);
+            if a > 0.0 {
+                img.set(x, y, [40, 110, 220, (a * 255.0 + 0.5) as u8]);
+            }
+        }
+    }
+    img
 }
 
 /// Round 8 (Jump small gaps bounded): `n x n` separate closed cubes of side 0.5, one unit apart (centres at

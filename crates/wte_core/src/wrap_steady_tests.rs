@@ -5458,3 +5458,524 @@ fn measure_s3_rebuild() {
         );
     }
 }
+
+// ======================================================================================================================
+// check-S3 (the S3 checker, docs/notes/wraplock/check-S3.md): attempts to break the islands, the anchor off the islands
+// and the converged relaxation, as the plan's S3 checker paragraph asks.
+// ======================================================================================================================
+
+/// A flat grid plate (`n x n` quads over -1..1, facing +Z) whose vertex at `(x, y)` is lifted by `lift(x, y)`; the
+/// triangles whose centroid fails `keep` are left out.
+fn lifted_plate(n: u32, lift: impl Fn(f32, f32) -> f32, keep: impl Fn(Vec3) -> bool) -> RawMesh {
+    let at = |i: u32, j: u32| {
+        let (x, y) = (-1.0 + 2.0 * i as f32 / n as f32, -1.0 + 2.0 * j as f32 / n as f32);
+        Vec3::new(x, y, lift(x, y))
+    };
+    let uv = |i: u32, j: u32| Vec2::new(0.02 + 0.96 * i as f32 / n as f32, 0.98 - 0.96 * j as f32 / n as f32);
+    let mut tris = Vec::new();
+    for j in 0..n {
+        for i in 0..n {
+            pl_quad_uv(&mut tris, [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)], [uv(i, j), uv(i + 1, j), uv(i + 1, j + 1), uv(i, j + 1)]);
+        }
+    }
+    tris.retain(|t| keep((t.positions[0] + t.positions[1] + t.positions[2]) / 3.0));
+    pl_textured("Plate", tris)
+}
+
+/// A plateau of radius `rim` and height `h` centred at `(cx, cy)` (a lift for `lifted_plate`).
+fn plateau(cx: f32, cy: f32, rim: f32, h: f32) -> impl Fn(f32, f32) -> f32 {
+    move |x, y| if Vec2::new(x - cx, y - cy).length() <= rim { h } else { 0.0 }
+}
+
+/// The base (unlifted) picture points of `w` on the plate `z = 0` against the identity map of the plane: the largest
+/// distance between the surface point of picture point `q` and `origin + q` over a 21 x 21 grid inside `0.9 half`
+/// (points on a lifted triangle or off the surface are skipped), and how many were measured.
+fn plane_identity_error(mesh: &MeshData, w: &WrapParam, origin: Vec3, half: Vec2) -> (f32, usize) {
+    let (mut worst, mut n) = (0.0f32, 0usize);
+    for j in 0..21 {
+        for i in 0..21 {
+            let q = Vec2::new(-0.9 + 1.8 * i as f32 / 20.0, -0.9 + 1.8 * j as f32 / 20.0) * half;
+            let Some(sp) = w.surface_of(mesh, q) else { continue };
+            if mesh.tri_positions(sp.tri).iter().any(|p| p.z.abs() > 1e-5) {
+                continue;
+            }
+            worst = worst.max(sp.position.truncate().distance(origin.truncate() + q));
+            n += 1;
+        }
+    }
+    (worst, n)
+}
+
+/// check-S3: two welded plateaus under one picture (on a plane): both are pressed, no pressed triangle is stored folded,
+/// and the plane round them is laid exactly as the plane (the identity map within 1e-4 of the picture's half size),
+/// which the legacy layout (the plateaus' walls unrolled into the picture) is not. The centre between the plateaus and
+/// on one plateau's top; serial and parallel builds agree.
+#[test]
+fn check_s3_two_islands_under_one_picture() {
+    let src = cells();
+    let (h, rim) = (0.1f32, 0.05f32);
+    let a = plateau(-0.1, 0.0, rim, h);
+    let b = plateau(0.1, 0.0, rim, h);
+    let model = Model::new(lifted_plate(96, |x, y| a(x, y) + b(x, y), |_| true), 256);
+    let half = Vec2::splat(0.35);
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+    for (what, at) in [("between", Vec3::ZERO), ("on a plateau", Vec3::new(0.1, 0.0, h))] {
+        let p = steady(wrapped(at, Vec3::Z, Vec3::Y, half));
+        let w = model.param(&src, &p).expect("steady");
+        let info = w.steady_info();
+        let (err, n) = plane_identity_error(&model.mesh, &w, Vec3::new(at.x, at.y, 0.0), half);
+        let legacy = model.param(&src, &Projector { steady: false, ..p }).expect("legacy");
+        let (lerr, ln) = plane_identity_error(&model.mesh, &legacy, Vec3::new(at.x, at.y, 0.0), half);
+        let (mut pos, mut neg) = (0usize, 0usize);
+        for ((_, corners), pressed) in testkit::layers(&w).into_iter().zip(testkit::pressed(&w)) {
+            for (k, c) in corners.iter().enumerate() {
+                if pressed.get(k).copied().unwrap_or(false) {
+                    let q = c.map(Vec2::from);
+                    let s = (q[1] - q[0]).perp_dot(q[2] - q[0]);
+                    pos += usize::from(s > 0.0);
+                    neg += usize::from(s < 0.0);
+                }
+            }
+        }
+        println!(
+            "two plateaus, {what}: case {:?}, {info:?}, relaxed {}; plane identity error {err:.2e} ({n} points), legacy {lerr:.4} ({ln}); pressed {pos} / {neg}",
+            w.steady_case(),
+            w.stats().relaxed
+        );
+        assert_eq!(w.steady_case(), Some(SteadyCase::C), "{what}");
+        assert_eq!(info.islands, 2, "{what}: {info:?}");
+        // The anchor off the islands (the main session's decision): on the plateau's top the anchor lies on its rim.
+        let want_shift = if at.z > 0.0 { rim } else { 0.0 };
+        assert!((info.anchor_shift - want_shift).abs() <= 0.1 * rim, "{what}: anchor_shift {} against {want_shift}", info.anchor_shift);
+        assert!(pos.min(neg) == 0 && pos.max(neg) > 0, "{what}: pressed {pos} / {neg}");
+        assert!(n > 200 && err <= 1e-4 * half.x, "{what}: the plane round the plateaus is not laid as the plane: {err} ({n})");
+        assert!(lerr >= 10.0 * 1e-4 * half.x, "{what}: the legacy layout is as exact ({lerr}): the fixture shows nothing");
+        let serial = pool.install(|| model.param(&src, &p)).expect("serial");
+        assert_eq!(steady_fingerprint(&serial), steady_fingerprint(&w), "{what}: serial and parallel differ");
+    }
+}
+
+/// check-S3: islands that must be refused and leave the legacy collect and anchor (relaxed the same way): a plateau
+/// half outside the base fit's capsule (on the picture's border), a plateau cut by the plate's edge (its rim on a mesh
+/// boundary), a non-manifold fin (a wall standing on plate edges that two plate triangles share), and a mushroom (a rod
+/// with an overhanging cap: its underside leaves the feature set). No panic; `islands == 0`; no `pressed` flag.
+#[test]
+fn check_s3_refused_islands_keep_the_legacy_layout() {
+    let src = cells();
+    let half = Vec2::splat(0.35);
+    let mut cases: Vec<(&str, RawMesh, Projector)> = Vec::new();
+    let border = plateau(0.35, 0.0, 0.06, 0.1);
+    cases.push(("a plateau on the picture's border", lifted_plate(96, border, |_| true), wrapped(Vec3::ZERO, Vec3::Z, Vec3::Y, half)));
+    let cut = plateau(0.1, 0.0, 0.06, 0.1);
+    cases.push(("a plateau cut by the plate's edge", lifted_plate(96, cut, |c| c.x < 0.1), wrapped(Vec3::new(-0.05, 0.0, 0.0), Vec3::Z, Vec3::Y, half)));
+    // A fin: 8 quads standing on the plate's grid line y = 0 from x = -0.08 to 0.08 (non-manifold edges).
+    let mut fin = lifted_plate(100, |_, _| 0.0, |_| true);
+    for k in 0..8 {
+        let (x0, x1) = (-0.08 + 0.02 * k as f32, -0.06 + 0.02 * k as f32);
+        let (u0, u1) = (0.3 + 0.02 * k as f32, 0.32 + 0.02 * k as f32);
+        pl_quad_uv(
+            &mut fin.triangles,
+            [Vec3::new(x0, 0.0, 0.0), Vec3::new(x1, 0.0, 0.0), Vec3::new(x1, 0.0, 0.1), Vec3::new(x0, 0.0, 0.1)],
+            [Vec2::new(u0, 0.99), Vec2::new(u1, 0.99), Vec2::new(u1, 0.985), Vec2::new(u0, 0.985)],
+        );
+    }
+    cases.push(("a non-manifold fin", fin, wrapped(Vec3::new(0.0, -0.01, 0.0), Vec3::Z, Vec3::Y, half)));
+    let mut profile: Vec<(f32, f32)> = Vec::new();
+    for k in 0..=39 {
+        profile.push((2.0 - (2.0 - 0.02) * k as f32 / 39.0, 0.0));
+    }
+    // A low mushroom (stem r 0.02 up to 0.06, cap r 0.05, top at 0.08), so that the base fit takes it (a tall one is
+    // refused by the fit's RMS rule already: case A).
+    for (r, y) in [(0.02f32, 0.03f32), (0.02, 0.06), (0.035, 0.06), (0.05, 0.06), (0.05, 0.08), (0.025, 0.08), (0.0, 0.08)] {
+        profile.push((r, y));
+    }
+    let mushroom = samples::lathe(&profile, 48, "Mushroom");
+    cases.push(("a mushroom, the centre on its cap", mushroom.clone(), wrapped(Vec3::new(0.0, 0.08, 0.0), Vec3::Y, Vec3::NEG_Z, half)));
+    cases.push(("a mushroom, the centre beside it", mushroom, wrapped(Vec3::new(0.1, 0.0, 0.0), Vec3::Y, Vec3::NEG_Z, half)));
+    for (what, raw, p) in cases {
+        let model = Model::new(raw, 256);
+        let p = steady(p);
+        let w = model.param(&src, &p).expect("steady");
+        let info = w.steady_info();
+        println!("{what}: case {:?}, {info:?}, relaxed {}, seams {}", w.steady_case(), w.stats().relaxed, w.stats().seams);
+        assert_eq!(info.islands, 0, "{what}");
+        assert!(testkit::pressed(&w).iter().all(|l| l.is_empty()), "{what}: pressed flags without an island");
+        assert!(matches!(w.steady_case(), Some(SteadyCase::A | SteadyCase::B)), "{what}: {:?}", w.steady_case());
+        let legacy = converged_legacy(&model, &src, &p).expect("legacy");
+        assert_eq!(layout_print(&w), layout_print(&legacy), "{what}: not the legacy collect and anchor");
+    }
+}
+
+/// check-S3: a field of 100 rivets (10 x 10 single raised vertices, 0.04 apart, inside the base fit's capsule) under one picture: every rivet is
+/// pressed, the plate is laid as the plane, and the steady build costs at most 2.5 x the legacy one (the decision's
+/// cap; best of three each, interleaved).
+#[test]
+fn check_s3_a_hundred_rivets() {
+    let src = cells();
+    let lift = |x: f32, y: f32| {
+        let on = |v: f32| {
+            let k = ((v + 0.18) / 0.04).round();
+            (0.0..=9.0).contains(&k) && (v - (-0.18 + 0.04 * k)).abs() < 1e-4
+        };
+        if on(x) && on(y) { 0.012 } else { 0.0 }
+    };
+    let model = Model::new(lifted_plate(200, lift, |_| true), 256);
+    let half = Vec2::splat(0.35);
+    let p = steady(wrapped(Vec3::ZERO, Vec3::Z, Vec3::Y, half));
+    let (mut best_s, mut best_l) = (f64::INFINITY, f64::INFINITY);
+    let mut w = None;
+    for _ in 0..3 {
+        let t = Instant::now();
+        w = model.param(&src, &p);
+        best_s = best_s.min(t.elapsed().as_secs_f64() * 1e3);
+        let t = Instant::now();
+        let _ = model.param(&src, &Projector { steady: false, ..p });
+        best_l = best_l.min(t.elapsed().as_secs_f64() * 1e3);
+    }
+    let w = w.expect("steady");
+    let info = w.steady_info();
+    let (err, n) = plane_identity_error(&model.mesh, &w, Vec3::ZERO, half);
+    println!(
+        "100 rivets: case {:?}, {info:?}, relaxed {}; steady {best_s:.1} ms, legacy {best_l:.1} ms ({:.2} x); plane identity error {err:.2e} ({n} points)",
+        w.steady_case(),
+        w.stats().relaxed,
+        best_s / best_l
+    );
+    assert_eq!(info.islands, 100, "{info:?}");
+    assert!(n > 200 && err <= 1e-4 * half.x, "plane identity error {err} ({n})");
+    assert!(best_s <= 2.5 * best_l + 5.0, "steady {best_s} ms against legacy {best_l} ms");
+}
+
+/// check-S3: a plateau under a picture scaled in 120 small steps (half 0.2 .. 0.6, the centre on the plateau): the
+/// island's acceptance (and the case) changes only where the reach bucket changes, never inside one (no flicker while
+/// a picture is scaled), and it is pressed at some size.
+#[test]
+fn check_s3_islands_change_only_with_the_reach_bucket() {
+    let src = cells();
+    let h = 0.1f32;
+    let model = Model::new(lifted_plate(96, plateau(0.0, 0.0, 0.12, h), |_| true), 256);
+    let mut seen: Vec<([u64; 2], u32, Option<SteadyCase>)> = Vec::new();
+    for k in 0..=120 {
+        let s = 0.2 + 0.4 * k as f32 / 120.0;
+        let p = steady(wrapped(Vec3::new(0.0, 0.0, h), Vec3::Z, Vec3::Y, Vec2::splat(s)));
+        let w = model.param(&src, &p).expect("steady");
+        let r = testkit::reach(&w);
+        seen.push(([r[0].to_bits(), r[1].to_bits()], w.steady_info().islands, w.steady_case()));
+    }
+    let mut buckets: std::collections::BTreeMap<[u64; 2], (u32, Option<SteadyCase>)> = std::collections::BTreeMap::new();
+    for (r, islands, case) in &seen {
+        let e = buckets.entry(*r).or_insert((*islands, *case));
+        assert_eq!(*e, (*islands, *case), "the island flickers inside one reach bucket {:?}", r.map(f64::from_bits));
+    }
+    let answers: Vec<u32> = seen.iter().map(|e| e.1).collect();
+    println!("{} sizes, {} reach buckets, islands per size {answers:?}", seen.len(), buckets.len());
+    assert!(answers.contains(&1), "the plateau is never pressed");
+}
+
+/// check-S3: the rod object hidden between a Preview and its Final (ARCHITECTURE 6.5a first paragraph: the job's cache
+/// rule): the Final is built without the rod (no island) and bakes as a fresh document with the rod hidden; shown
+/// again, the rod is a projected island again.
+#[test]
+fn check_s3_hiding_the_rod_between_a_preview_and_its_final() {
+    use crate::document::Commit;
+    use crate::history::testkit::doc_state;
+    use crate::stamp::{Placement, StampSource};
+    let (raw, objects, _) = dome_and_rod_objects();
+    let (r, h) = (0.04f32, 0.3f32);
+    let model = Model::new(raw.clone(), 64);
+    let p = s3_placements(&model, Antenna::Separate, r, h, true).into_iter().find(|e| e.0 == "tip").expect("the tip").1;
+    let make = |hidden: bool, p: Projector| {
+        let mut doc = crate::testutil::doc_from_raw_objects(raw.clone(), &objects, 64);
+        if hidden {
+            doc.set_hidden_objects(&[false, true]).unwrap();
+        }
+        let blob = doc.add_image_blob("cells.png", crate::wrap_tests::png_of(&samples::cells_picture(64, 32))).unwrap();
+        let id = doc.add_stamp("Cells", StampSource::Image { blob }, Placement::Projected(p), crate::ids::TextureSetId(0)).unwrap();
+        (doc, id)
+    };
+    let (mut doc, id) = make(false, p);
+    assert_eq!(doc.stamp_wrap_steady(id).expect("info").islands, 1, "the shown rod is a projected island");
+    let moved = Projector { half_size: p.half_size * 1.01, ..p };
+    doc.set_stamp_placement(id, Placement::Projected(moved), Commit::Preview).unwrap();
+    assert_eq!(doc.stamp_wrap_steady(id).expect("info").islands, 1);
+    doc.set_hidden_objects(&[false, true]).unwrap();
+    doc.set_stamp_placement(id, Placement::Projected(moved), Commit::Final).unwrap();
+    let info = doc.stamp_wrap_steady(id).expect("info");
+    println!("after hiding the rod between the Preview and the Final: {info:?}");
+    assert_eq!(info.islands, 0, "the Final saw the hidden rod");
+    let (mut fresh, _) = make(true, moved);
+    assert!(doc_state(&mut doc).sets == doc_state(&mut fresh).sets, "the Final bakes otherwise than a fresh document with the rod hidden");
+    doc.set_hidden_objects(&[false, false]).unwrap();
+    doc.set_stamp_placement(id, Placement::Projected(p), Commit::Final).unwrap();
+    assert_eq!(doc.stamp_wrap_steady(id).expect("info").islands, 1, "shown again: the rod is an island again");
+}
+
+/// check-S3: a separate rod floating above the dome (its lowest point 0.9 x and 1.1 x the jump gap above the dome's
+/// top) with Jump small gaps on and the centre on its tip. At 0.9 x the gap the rod is a projected island (case C, one
+/// island, the dome covered as by the same stamp with Jump off). At 1.1 x the seeded patch does not reach the rod: the
+/// build is decided again without the island, case D as with Jump off (the steady anchor on the dome, the rod counted
+/// as refused, the dome covered at least 0.95 x as much as with Jump off). Before check-S3's fix it was case B: the
+/// legacy layout from the rod's tip (the picture round the rod, the dome bare: coverage 0).
+#[test]
+fn check_s3_a_rod_near_the_jump_gap() {
+    let src = ring_src();
+    let (r, h) = (0.04f32, 0.3f32);
+    let half = Vec2::splat(0.35);
+    let base = samples::dome_antenna_with(Antenna::Separate, r, h);
+    let diag = Model::new(base.clone(), 64).mesh.diag();
+    let foot = (1.0f32 - r * r).sqrt();
+    // The rod's triangles (sides, top and the bottom inside the dome), as `dome_and_rod_objects` finds them.
+    let on_rod_raw = |t: &crate::mesh::RawTriangle| {
+        let top = t.positions.iter().map(|q| q.y).fold(f32::NEG_INFINITY, f32::max);
+        t.positions.iter().all(|q| Vec2::new(q.x, q.z).length() <= r * 1.0001) && (top > 1.0 + 1e-4 || top < foot - 0.004)
+    };
+    let low = base.triangles.iter().filter(|t| on_rod_raw(t)).flat_map(|t| t.positions).map(|q| q.y).fold(f32::INFINITY, f32::min);
+    let tip = base.triangles.iter().filter(|t| on_rod_raw(t)).flat_map(|t| t.positions).map(|q| q.y).fold(f32::NEG_INFINITY, f32::max);
+    for factor in [0.9f32, 1.1] {
+        let lift = 1.0 + factor * crate::wrap_param::GAP_JUMP as f32 * diag - low;
+        let mut raw = base.clone();
+        for t in &mut raw.triangles {
+            if on_rod_raw(t) {
+                for q in &mut t.positions {
+                    q.y += lift;
+                }
+            }
+        }
+        let model = Model::new(raw, 256);
+        let at = wrapped(Vec3::new(0.0, tip + lift, 0.0), Vec3::Y, Vec3::NEG_Z, half);
+        let p = steady(Projector { wrap: WrapOptions { jump_gaps: true, overlap: false }, ..at });
+        let w = model.param(&src, &p).expect("steady");
+        let off = model.param(&src, &steady(at)).expect("steady, Jump off");
+        let info = w.steady_info();
+        let on_rod_lifted = |mesh: &MeshData, t: TriId| {
+            let p = mesh.tri_positions(t);
+            p.iter().all(|q| Vec2::new(q.x, q.z).length() <= r * 1.0001) && p.iter().map(|q| q.y).fold(f32::NEG_INFINITY, f32::max) > 1.0 + 1e-4
+        };
+        let cover = |w: &WrapParam| {
+            let mut n = 0;
+            for j in 0..32 {
+                for i in 0..32 {
+                    let q = Vec2::new(-half.x + (2 * i + 1) as f32 * half.x / 32.0, -half.y + (2 * j + 1) as f32 * half.y / 32.0);
+                    n += usize::from(w.surface_of(&model.mesh, q).is_some_and(|sp| !on_rod_lifted(&model.mesh, sp.tri)));
+                }
+            }
+            n as f64 / 1024.0
+        };
+        let (cov, cov_off) = (cover(&w), cover(&off));
+        println!(
+            "rod {factor} x the gap above the dome (lift {lift:.4}): case {:?}, {info:?}, seams {}; dome coverage {cov:.4} (Jump off: case {:?}, {cov_off:.4})",
+            w.steady_case(),
+            w.stats().seams,
+            off.steady_case()
+        );
+        assert_eq!(off.steady_case(), Some(SteadyCase::D), "{factor}: Jump off");
+        if factor < 1.0 {
+            assert_eq!((w.steady_case(), info.islands), (Some(SteadyCase::C), 1), "{factor}");
+        } else {
+            assert_eq!(w.steady_case(), Some(SteadyCase::D), "{factor}: the rod out of reach");
+            assert!(info.steady_anchor && info.islands == 0 && info.refused >= 1, "{factor}: {info:?}");
+        }
+        assert!(cov >= 0.95 * cov_off, "{factor}: dome coverage {cov} against {cov_off} with Jump off");
+    }
+}
+
+/// check-S3 (look at it): the welded rod and the separate rod with Jump on (r 0.04, h 0.3), the cells picture centred on
+/// the tip, steady and legacy, baked Full at 1024 and 4096 texels a side, written to `target/wraplock/check-s3/`.
+#[test]
+#[ignore = "check-S3 pictures (look at them)"]
+fn check_s3_rod_pictures() {
+    let src = cells();
+    let (r, h) = (0.04f32, 0.3f32);
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/wraplock/check-s3");
+    std::fs::create_dir_all(&dir).unwrap();
+    for side in [1024u32, 4096] {
+        for (kind, jump) in [(Antenna::Welded, false), (Antenna::Separate, true)] {
+            let model = Model::new(samples::dome_antenna_with(kind, r, h), side);
+            let (p, _, _) = ring_placement(&model, kind, r, h, Aim::Tip, jump).expect("the tip");
+            for steady_on in [true, false] {
+                let q = if steady_on { steady(p) } else { p };
+                let w = model.param(&src, &q).expect("a parameterization");
+                let image = model.bake(&w, &src, &q, BakeQuality::Full).remove(0);
+                let name = format!("{kind:?}_{side}_{}.png", if steady_on { "steady" } else { "legacy" });
+                std::fs::write(dir.join(&name), &*crate::wrap_tests::png_of(&image)).unwrap();
+                println!("{name}: case {:?}, {:?}", w.steady_case(), w.steady_info());
+            }
+        }
+    }
+}
+
+
+/// check-S3 (build-S3.md Deviation 4: the hole offset keeps the reuse key's reach and stop, one collect): the largest
+/// island D6 lets in (a plateau whose rim encloses 19 % of the picture's bucketed footprint) with the picture's centre
+/// on the plateau's top, 0, 0.25 and 0.5 of the plateau's radius off its middle (farther off, the plateau runs out of
+/// the base fit's capsule): the plateau is pressed, the anchor lies on the plateau's rim (`anchor_shift` = the distance
+/// to the rim within 10 %), and the whole picture is still laid: every one of the 21 x 21 picture points inside 0.9 of
+/// the half size that is not on the plateau lands on the plane exactly where the plane's identity map puts it (within
+/// 1e-4 of the half size), none is off the surface.
+#[test]
+fn check_s3_a_big_island_keeps_the_picture_whole() {
+    let src = cells();
+    let half = Vec2::splat(0.5);
+    let h = 0.1f32;
+    let probe = Model::new(plane_with_bump(0.25, h, true, 96), 256);
+    let reach = testkit::reach(&probe.param(&src, &steady(wrapped(Vec3::new(0.0, h, 0.0), Vec3::Y, Vec3::NEG_Z, half))).expect("steady"));
+    let poly = 48.0 * (std::f64::consts::TAU / 96.0).sin();
+    let rim = (0.19 * 4.0 * reach[0] * reach[1] / poly).sqrt() as f32;
+    // `plane_with_bump` faces +Y; the plane's identity map is checked in its (x, -z) frame (right +X, up -Z).
+    let model = Model::new(plane_with_bump(rim, h, true, 96), 256);
+    for k in [0.0f32, 0.25, 0.5] {
+        let at = Vec3::new(k * rim, h, 0.0);
+        let p = steady(wrapped(at, Vec3::Y, Vec3::NEG_Z, half));
+        let w = model.param(&src, &p).expect("steady");
+        let info = w.steady_info();
+        let (mut worst, mut n, mut none) = (0.0f32, 0usize, 0usize);
+        for j in 0..21 {
+            for i in 0..21 {
+                let q = Vec2::new(-0.9 + 1.8 * i as f32 / 20.0, -0.9 + 1.8 * j as f32 / 20.0) * half;
+                let Some(sp) = w.surface_of(&model.mesh, q) else {
+                    none += 1;
+                    continue;
+                };
+                if model.mesh.tri_positions(sp.tri).iter().any(|v| v.y.abs() > 1e-5) {
+                    continue;
+                }
+                let want = Vec3::new(at.x + q.x, 0.0, -q.y);
+                worst = worst.max(sp.position.distance(want));
+                n += 1;
+            }
+        }
+        let to_rim = rim - k * rim;
+        println!("a 19 % plateau (rim {rim:.4}), the centre {k} of its radius off: case {:?}, {info:?}, relaxed {}; {n} plane points, worst {worst:.2e}, {none} off the surface (distance to the rim {to_rim:.4})", w.steady_case(), w.stats().relaxed);
+        assert_eq!((w.steady_case(), info.islands), (Some(SteadyCase::C), 1), "{k}");
+        assert!((info.anchor_shift - to_rim).abs() <= 0.1 * rim, "{k}: anchor_shift {} against {to_rim}", info.anchor_shift);
+        assert_eq!(none, 0, "{k}: picture points off the surface");
+        assert!(n > 200 && worst <= 1e-4 * half.x, "{k}: the plane is not laid as the plane ({worst}, {n} points)");
+    }
+}
+
+/// check-S3 (plan 3.5 item 5; mutation M12 of check-S3.md: without `Patch::refresh_around` every other test stayed
+/// green): after the pressing the patch's derived data match its positions: every triangle's `geo` is the normal of its
+/// corners as `tri_geo` computes it, every vertex's `min_edge` / `max_edge` are the shortest and longest edge at it, and
+/// vertices were moved (the welded rod pressed: case C). Read by a test hook after the collect and the pressing.
+#[test]
+fn check_s3_a_pressed_patch_keeps_its_invariants() {
+    let src = ring_src();
+    let (r, h) = (0.04f32, 0.3f32);
+    // (patches seen, triangles with a stale geo, vertices with stale edge lengths, vertices moved off the mesh)
+    let report = std::sync::Arc::new(std::sync::Mutex::new([0usize; 4]));
+    let rep = report.clone();
+    patch_hook::install(Box::new(move |e: &mut PatchEdit<'_>| {
+        let (pos, tv) = (e.pos(), e.tv());
+        let geo = |p: [DVec3; 3]| {
+            let [a, b, d] = p;
+            let g = (b - a).cross(d - a);
+            let len = g.length();
+            let scale = (b - a).length_squared().max((d - a).length_squared()).max((d - b).length_squared());
+            if len > 1e-12 * scale && len.is_finite() { g / len } else { DVec3::ZERO }
+        };
+        let mut out = [1usize, 0, 0, 0];
+        let mut real = vec![None::<DVec3>; pos.len()];
+        for (t, c) in tv.iter().enumerate() {
+            if e.geo()[t] != geo(c.map(|v| pos[v as usize])) {
+                out[1] += 1;
+            }
+            let m = e.mesh.tri_positions(e.tris()[t]);
+            for k in 0..3 {
+                real[c[k] as usize] = Some(m[k].as_dvec3());
+            }
+        }
+        for v in 0..pos.len() as u32 {
+            let (mut lo, mut hi) = (f64::INFINITY, 0.0f64);
+            for &t in e.vtris(v) {
+                let c = tv[t as usize];
+                for k in 0..3 {
+                    let (a, b) = (c[k], c[(k + 1) % 3]);
+                    if a != v && b != v {
+                        continue;
+                    }
+                    let l3 = pos[a as usize].distance(pos[b as usize]);
+                    if l3 > 0.0 {
+                        lo = lo.min(l3);
+                        hi = hi.max(l3);
+                    }
+                }
+            }
+            if e.min_edge()[v as usize] != lo || e.max_edge()[v as usize] != hi {
+                out[2] += 1;
+            }
+            if real[v as usize].is_some_and(|q| q.distance(pos[v as usize]) > 1e-6) {
+                out[3] += 1;
+            }
+        }
+        let mut s = rep.lock().unwrap();
+        for k in 0..4 {
+            s[k] += out[k];
+        }
+        None
+    }));
+    let model = Model::new(samples::dome_antenna_with(Antenna::Welded, r, h), 256);
+    let mut cases = 0;
+    for (what, p) in s3_placements(&model, Antenna::Welded, r, h, false) {
+        let w = model.param(&src, &p).expect("steady");
+        println!("{what}: case {:?}, {:?}", w.steady_case(), w.steady_info());
+        cases += usize::from(w.steady_case() == Some(SteadyCase::C));
+    }
+    patch_hook::clear();
+    let s = *report.lock().unwrap();
+    println!("patches {}, stale geo {}, stale edge lengths {}, vertices moved {}", s[0], s[1], s[2], s[3]);
+    assert!(cases >= 2 && s[3] > 0, "nothing pressed ({cases} case C builds, {} vertices moved)", s[3]);
+    assert_eq!((s[1], s[2]), (0, 0), "the pressed patch's geo / edge lengths do not match its positions");
+}
+
+/// check-S3 (the main session's decision "anchor off the island"; mutation M3 of check-S3.md: with the anchor allowed on
+/// a pressed triangle every other test stayed green): with the centre on the welded rod's tip (O* on the axis) the anchor
+/// is the base triangle nearest O*, on the rod's foot ring, so the hole-style offset is the rod's radius (within 10 %);
+/// beside the rod (the centre on the dome) there is no offset.
+#[test]
+fn check_s3_the_anchor_is_off_the_island() {
+    let src = ring_src();
+    let h = 0.3f32;
+    for r in [0.04f32, 0.012] {
+        let model = Model::new(samples::dome_antenna_with(Antenna::Welded, r, h), 256);
+        for (what, p) in s3_placements(&model, Antenna::Welded, r, h, false) {
+            if what != "tip" && what != "beside" {
+                continue;
+            }
+            let w = model.param(&src, &p).expect("steady");
+            let info = w.steady_info();
+            println!("r {r}, {what}: case {:?}, {info:?}", w.steady_case());
+            assert_eq!((w.steady_case(), info.islands), (Some(SteadyCase::C), 1), "r {r}, {what}");
+            if what == "tip" {
+                assert!((info.anchor_shift - r).abs() <= 0.1 * r, "r {r}: anchor_shift {} against the rod's radius", info.anchor_shift);
+            } else {
+                assert_eq!(info.anchor_shift, 0.0, "r {r}, beside");
+            }
+        }
+    }
+}
+
+/// check-S3 (hard rule 2: legacy builds bake exactly as before; mutation M11 of check-S3.md: a legacy build relaxed to
+/// convergence turned only one unit test red, through its old-path check): the layouts of legacy builds of the S3 dome
+/// fixtures are frozen (`layout_print`; the same four values on ef2d378, before S3, and on eb5bbdd, S3): the
+/// plain dome's pole (relaxed), the welded rod's tip (relaxed, seams), the separate rod's tip with Jump small gaps on and
+/// the rod in a hole with Jump off.
+#[test]
+fn check_s3_legacy_layouts_are_frozen() {
+    let src = ring_src();
+    let (r, h) = (0.04f32, 0.3f32);
+    let mut prints: Vec<(String, u64)> = Vec::new();
+    let none = Model::new(samples::dome_antenna_with(Antenna::None, r, h), 256);
+    let w = none.param(&src, &wrapped(Vec3::Y, Vec3::Y, Vec3::NEG_Z, Vec2::splat(0.35))).expect("legacy");
+    prints.push(("dome pole".to_owned(), layout_print(&w)));
+    for (kind, jump) in [(Antenna::Welded, false), (Antenna::Separate, true), (Antenna::SeparateInHole, false)] {
+        let model = Model::new(samples::dome_antenna_with(kind, r, h), 256);
+        let (p, _, _) = ring_placement(&model, kind, r, h, Aim::Tip, jump).expect("the tip");
+        let w = model.param(&src, &Projector { steady: false, ..p }).expect("legacy");
+        prints.push((format!("{kind:?} tip, Jump {jump}"), layout_print(&w)));
+    }
+    println!("{prints:#x?}");
+    let frozen: [u64; 4] = [0x3268_4b0e_8e33_d6f9, 0x6a10_560b_2b7c_aa96, 0xcaac_9573_e478_d094, 0x72c8_4340_5b7f_7f9e];
+    for ((what, got), want) in prints.iter().zip(frozen) {
+        assert_eq!(*got, want, "{what}: the legacy layout changed");
+    }
+}

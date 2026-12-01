@@ -859,7 +859,11 @@ pub(super) fn press(patch: &mut Patch, fit: &BaseFit, feat: &Features, parts: &[
     }
     for part in parts {
         let local: Vec<u32> = part.tris.iter().filter_map(|t| patch.tris.binary_search(t).ok().map(|l| l as u32)).collect();
-        let Some(&first) = local.first() else { continue };
+        // check-S3: a part the seeded patch does not reach (beyond the jump gap) stays real geometry: refused.
+        let Some(&first) = local.first() else {
+            out.refused += 1;
+            continue;
+        };
         for &t in &local {
             out.pressed[t as usize] = true;
         }

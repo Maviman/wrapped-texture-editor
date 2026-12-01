@@ -212,7 +212,7 @@ pub enum SteadyCase {
     /// A usable base fit, no island accepted, the legacy anchor on the base (or on the base's welded part): the legacy
     /// collect and anchor, bit for bit.
     B,
-    /// An island accepted: S3 presses it; until then the build is laid as case B.
+    /// An island accepted: S3 presses it (when it presses nothing the case is decided again without islands: B or D).
     C,
     /// No island accepted, the legacy anchor on another welded part than the base's (a separate antenna, the tip of a
     /// rod standing in a hole): the layout grows from the base (the steady anchor, with the hole offset).
@@ -2489,8 +2489,8 @@ fn wrap_param_from(
     let (right, _, out) = p.axes();
     let (right, out) = (dvec(right), dvec(out));
     // Steady wrap (3.4): the case, and in cases C and D the patch grown from the base, the islands pressed (C, S3), the
-    // steady anchor off the islands and the hole offset. `key_stop` stays the reuse key's stop; the layout below uses
-    // the reach and stop grown by a hole offset.
+    // steady anchor off the islands and the hole offset. `key_stop` is the reuse key's stop (S3: the hole offset no
+    // longer grows the reach or the stop; only the relaxation's picture rectangle grows by it, `grow`).
     let key_stop = stop;
     let mut steady_info = SteadyInfo::default();
     let mut steady_case = None;
@@ -2512,9 +2512,9 @@ fn wrap_param_from(
                     let grow_seed = GrowSeed { centre: o_star.as_vec3(), tri: seed_t };
                     // One try within `radius`: the seeded collect, its islands pressed (case C), the anchor (the base
                     // triangle nearest O*, never a pressed one) and its offset from O* in the turned frame.
-                    let attempt = |radius: f64| -> Option<(Collected, base::Pressing, u32, DVec3, DVec2)> {
+                    let attempt = |radius: f64, press: bool| -> Option<(Collected, base::Pressing, u32, DVec3, DVec2)> {
                         let mut c = collect_grown(mesh, bvh, g, p, radius, opts.jump_gaps, Some(grow_seed))?;
-                        let pressing = if case == SteadyCase::C { base::press(&mut c.patch, &an.fit, feat, &an.projected) } else { base::Pressing::default() };
+                        let pressing = if press { base::press(&mut c.patch, &an.fit, feat, &an.projected) } else { base::Pressing::default() };
                         let l = c.patch.tris.binary_search(&seed_t).ok()?;
                         let part = c.patch.part[c.patch.tv[l][0] as usize];
                         let (t, a) = base::nearest_anchor(&c.patch, part, o_star, out, ANCHOR_TIE * diag, &pressing.pressed)?;
@@ -2524,13 +2524,19 @@ fn wrap_param_from(
                         let shift = DVec2::new((a - o_star).dot(right_n), (a - o_star).dot(up_n));
                         Some((c, pressing, t, a, shift))
                     };
-                    match attempt(radius) {
-                        // Case C whose islands were all refused while pressing: case B (plan 3.5 item 5).
-                        Some((_, first, ..)) if case == SteadyCase::C && !first.any() => {
-                            steady_case = Some(SteadyCase::B);
-                            steady_info.refused += first.refused;
-                            (patch, anchor_l, limited)
-                        }
+                    let mut tried = attempt(radius, case == SteadyCase::C);
+                    // Case C that pressed nothing (its welded islands refused while pressing, plan 3.5 item 5, or its
+                    // separate parts out of the seeded patch's reach, e.g. beyond the jump gap): the case decided
+                    // without islands. check-S3: always case B before, which laid a separate rod just beyond the gap,
+                    // with the centre on it, by the legacy layout (the picture round the rod, the dome bare), where the
+                    // same stamp with Jump small gaps off is case D (the picture on the dome, D7).
+                    if case == SteadyCase::C && tried.as_ref().is_some_and(|t| !t.1.any()) {
+                        steady_info.refused += tried.as_ref().map_or(0, |t| t.1.refused);
+                        let without = steady_case_without_islands(an, &patch, anchor_l);
+                        steady_case = Some(without);
+                        tried = if without == SteadyCase::D { attempt(radius, false) } else { None };
+                    }
+                    match tried {
                         Some((c, first, t, a, shift)) => {
                             steady_info.steady_anchor = true;
                             // 3.4 step 4: the axis runs through a hole of the base or through a pressed island: the
@@ -2554,7 +2560,7 @@ fn wrap_param_from(
                             pressing = first;
                             (c.patch, t, c.limited)
                         }
-                        // The base cannot be grown from (no seed in reach): the legacy layout.
+                        // The base cannot be grown from (no seed in reach), or case B after C: the legacy layout.
                         None => (patch, anchor_l, limited),
                     }
                 }
@@ -3188,6 +3194,13 @@ fn steady_case_of(an: &base::Analysis, patch: &Patch, anchor_l: u32) -> SteadyCa
     if !feat.islands.is_empty() || !an.projected.is_empty() {
         return SteadyCase::C;
     }
+    steady_case_without_islands(an, patch, anchor_l)
+}
+
+/// `steady_case_of` as if no island had been accepted (check-S3: the case of a case C build that pressed nothing): A
+/// without a usable fit, else B or D by the legacy anchor's part.
+fn steady_case_without_islands(an: &base::Analysis, patch: &Patch, anchor_l: u32) -> SteadyCase {
+    let Some(feat) = an.features.as_ref().filter(|_| an.fit.ok) else { return SteadyCase::A };
     let Some(seed) = feat.seed else { return SteadyCase::B };
     let lg = patch.tris[anchor_l as usize];
     if an.fit.near.binary_search_by_key(&lg, |n| n.t).is_ok_and(|i| feat.base[i]) {

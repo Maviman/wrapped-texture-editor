@@ -4989,7 +4989,10 @@ layout). f64, serial, ascending triangle id.
   boundary flags and ranks are not. (build-S3.md: the plan's mean-value weights of the real 3D triangles make the map
   conformal, so a tube of height h and radius r went into an annulus of ratio about e^(-h / r), and the S1 closure rule
   cut the picture in that fan.) A projected part is never a jump target (`Jumper::blocking`, and entered from the start
-  in every layout). When no island is pressed the build is case B. The anchor: as case D, but never a pressed triangle
+  in every layout). When no island is pressed (all refused while pressing, or the seeded patch does not reach a
+  separate part, e.g. beyond the jump gap: refused) the case is decided again without islands (check-S3): B, or D when
+  the legacy anchor lies on another welded part inside the capsule (then D's layout). The anchor: as case D, but never a
+  pressed triangle
   ("anchor off the island", main session 2026-11-30), with the same hole-style offset, so the picture's centre lies on
   the axis over the pressed island.
 - **S3: the hole offset keeps the key's reach.** The reach, the stop and the candidate radius stay the reuse key's; the

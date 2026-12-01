@@ -510,7 +510,7 @@ shares texels with its mirror half); ABeautifulGame's blobs on other pieces come
    are not built; the gate has not run. Open minors are in `docs/notes/sticker/check-P*.md`.
 
 8. **Steady wrap (branch `stickers`, 5.5):** S2 partial (the hole case, build-S2.md; checked: check-S2.md); S3 built
-   (build-S3.md: islands pressed, the converged relaxation the user chose, the hole case passes; its checker to come);
+   (build-S3.md: islands pressed, the converged relaxation the user chose, the hole case passes; checked: check-S3.md);
    S4-S6 and the gate to come; S5 (free solve) is not built without the user's OK; hand tests 26-29 come with S6. S1 leftovers:
    the probe's dead band holds bit for bit only for views within about 20 degrees of the surface normal (at 45 degrees
    the probe's normal is up to 1.1 degrees off the hit's on a smooth ball; the frozen test is head-on); `Bvh::raycast`

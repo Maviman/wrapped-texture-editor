@@ -164,6 +164,28 @@ the board slab at the flush marble frame, 9 %), and "runs off the surface" says 
 again (so a long flush seam is laid along its whole length) was tried and not kept (it changed ABeautifulGame's seams);
 the chess board's cut at the marble frame is the front's stop, not a gap (6.5a).
 
+### 1.6e Steady wrap (branch `stickers`, `docs/plans/STEADY_WRAP_PLAN.md`)
+
+The user's request (2026-11-30): a wrapped sticker dragged over a jagged or low-poly model turns by itself; its angle
+should stay locked while it moves, and the wrap should not depend on where the picture's centre is (a round design on a
+dome with an antenna). Decisions: `docs/notes/wraplock/DESIGN.md` section 8 (D1-D12); measurements and frozen limits:
+`docs/notes/wraplock/e0.md`. Built in packages E0 (measure), S1 (the drag, the flag, the file, the panel), S2-S4 (the
+layout); each package adds its part here and in the sections it names.
+
+- **What** (S1): every wrapped stamp's body drag keeps the picture's angle **as seen on the screen** (D1, the screen
+  lock `Projector::moved_locked`, 6.5a is not involved); projected stamps drag exactly as before (D2). A per-stamp option
+  **Steady wrap** (`Projector::steady`, manifest key `wrap_steady`, written only when true; format stays 4;
+  `required_reader` 4 when any projected stamp has it) is on for every new wrapped stamp and off for every stamp of an
+  older file (D3). A steady stamp's drag, placement and hover take their frame from the footprint probe
+  (`Document::footprint_probe`, 5.12): a robust normal over the picture's footprint, and a cursor on a small raised part
+  (a rod) puts the centre at the part's foot (C7: the frame shows there, not under the cursor).
+- **The option**: checkbox "Steady wrap" under the selector "On the model" of the Stamp / Text tools and of a selected
+  3D stamp (8.6, 8.7); Project -> Wrap sets it to the tools' setting, Wrap -> Project keeps it. `WTE_WRAP_LAYOUT=centre`
+  turns the tools' setting off at start (identity sweeps).
+- **Not yet** (S1): the layout ignores the flag (a steady stamp bakes exactly like a legacy one; `SteadyInfo` is all
+  zero); the base surface, the islands and the levelling come with S2-S4. The Rotation number, the text curve-point
+  drag, the sticker editor and the companion protocol are untouched.
+
 ### 1.7 Round 7 (brush speed)
 
 Round 7 (`target\round7_design\ROUND7_PLAN.md`) makes 3D dabs on very heavy models cheaper and properly parallel,
@@ -492,6 +514,8 @@ A4 = `app-panels`, A5 = `app-dialogs`, A6 = `app-selftest`.
 | `wrap_relax.rs` | round 8 A | child module `wrap_param::relax`: seams S1-S5, wedges, LSCM / ARAP with the matrix-free CG, the owner grid (6.5a "Round 8") |
 | `wrap_tests.rs` | round 6 A | the acceptance tests WA1-WA12, WA15-WA19 of the round-6 plan and (round 8) WA4 / WA4b, WA20-WA27, WA29 (round 9) WA31-WA34, WA36, WA37 and `r8_quality_survey` (test-only module) |
 | `wrap_stable_tests.rs` | stable (w1, w2) | the regression tests of the wrap correctness fixes after round 9 (`w1_*`, `w2_*`; a child module of `wrap_tests.rs`, test-only) |
+| `footprint.rs` | steady wrap S1 | the footprint probe (5.12, STEADY_WRAP_PLAN 3.2): `FootprintProbe`, `PROBE_*`, `Document::footprint_probe` |
+| `wrap_steady_tests.rs` | steady wrap E0, S1 | the steady wrap tests and their harness (`steady_*`, ignored `measure_e0_*` / `measure_s1_*`; test-only, 9.1) |
 | `doc_stamps.rs` | C4; round 6 A; stickers P3a | stamp/text commands on `Document`, source mip cache, `stamp_at`; round 6: the wrap dispatch of `bake_and_apply`, `ensure_wrap_param`, `stamp_wrap_*`, `stamp_ink_area`; P3a: sticker sources, the styled picture path of every bake (`bake_picture`, `derived_job_picture`), the bake placement at every bake / wrap call site, `job_inputs_current` |
 | `text/mod.rs` | S | `TextSpec` (with `fx: TextFx`), `FontRef`, `TextAlign`, `Outline`, `TextLayout`, `PlacedGlyph`; round 4: `TextFx`, `Gap`, `Warp`, `WarpStyle`, `TextPath`, `PathShape`, `TextFrame`, `RasterQuality`, `TextRaster`, the limits (`GAP_MIN_EM` ... `MAX_STYLED_PIXELS`), `TextSpec::new`/`sanitize_fx`/`floats`/`floats_mut`/`differs_only_in_spacing` (complete + tests) |
 | `text/font_catalog.rs` | C4; round 4 T3 | `FontCatalog` (fontdb; the Windows font folders, file sizes read once, faces shared per file), `FontCache` (fontdue), bundled fonts, `FaceTraits`, `face_traits`, `FontCatalog::sample` (picker samples drawn with the styled painter's outline and coverage code) |
@@ -1704,6 +1728,9 @@ pub struct Projector {
     pub mode: SurfaceMode,            // round 6: Project (default) or Wrap; in Wrap the depth, angle, back-face and
                                       // occlusion fields are kept (for switching back) and ignored
     pub wrap: WrapOptions,            // round 6: the Wrap options, kept (and ignored) in Project mode
+    pub steady: bool,                 // steady wrap (STEADY_WRAP_PLAN 2.1): used only in Wrap, kept (and ignored) in
+                                      // Project; false in `from_surface`, in files without `wrap_steady` and for every
+                                      // stamp made before 0.4.0; part of the wrap reuse key (6.5a "Reuse")
 }
 
 /// Round 6: how a 3D stamp reaches the surface. `from_surface` gives Project.
@@ -1760,8 +1787,50 @@ impl Projector {
     pub fn rotated(&self, radians: f32) -> Projector;
     pub fn bounding_radius(&self) -> f32;
     pub fn is_finite(&self) -> bool;
+    /// Steady wrap (STEADY_WRAP_PLAN 3.1, the screen lock): the same decal at another surface point, its up kept as seen
+    /// along `view` (this frame's ray direction): `up = w - view (w . n) / (view . n)` normalised (`w` = the reference
+    /// direction in the camera plane, taken at the press), `right = up x n`, `out = n`; origin = `position`, every
+    /// other field kept; f64 inside. `up` differs from `w` by a multiple of the ray, so both show the same screen
+    /// direction under perspective too; it depends only on `w`, the ray and `n` (no drift, no pole; drags under one
+    /// camera compose; at the press point with the start normal it gives the start frame). `None` when
+    /// `|view . n| < LOCK_MIN_FACING` (edge-on) or `|up| < 1e-4`.
+    pub fn moved_locked(&self, position: Vec3, normal: Vec3, w: Vec3, view: Vec3) -> Option<Projector>;
+    /// The same with `w` the reference of the decal's right (`right = w - view (w . n) / (view . n)`, `up = n x right`):
+    /// a drag whose start frame's up points along the view ray.
+    pub fn moved_locked_right(&self, position: Vec3, normal: Vec3, w: Vec3, view: Vec3) -> Option<Projector>;
 }
+pub const LOCK_MIN_FACING: f32 = 0.1;
 impl UvPlacement { pub fn corners_px(&self) -> [Vec2; 4]; /* TL, TR, BR, BL */  pub fn is_finite(&self) -> bool; }
+
+// footprint.rs (steady wrap, STEADY_WRAP_PLAN 3.2): the footprint probe
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct FootprintProbe { pub normal: Vec3, pub origin: Vec3, pub kept: u32, pub centre_dropped: bool }
+pub const PROBE_RINGS: [(f32, u32, f32); 2] = [(0.45, 6, 0.0), (0.85, 12, 15.0)]; // radius / m, count, first angle (deg)
+pub const PROBE_MIN_KEPT: u32 = 7;  pub const PROBE_NORMAL_DEG: f32 = 15.0;
+pub const PROBE_DEPTH_FLOOR: f32 = 0.1 /* x m */;  pub const PROBE_DEAD_BAND_DEG: f32 = 0.5;
+impl Document {
+    /// `centre` = the cursor ray; `right`, `up` = the camera's two directions across it; `m` = the smaller half size of
+    /// the picture as baked. Every ray through `Document::raycast` (hidden objects passed through). `None` when the
+    /// centre ray hits nothing.
+    pub fn footprint_probe(&self, centre: &Ray, right: Vec3, up: Vec3, m: f32) -> Option<FootprintProbe>;
+}
+```
+The probe (f64, serial, fixed order): (1) 19 rays: the centre ray, then per ring `count` rays with the centre's
+direction and the origin moved by `rho m (cos a right + sin a up)`; sample = (hit position, viewer-facing normal).
+(2) Fewer than 7 hits: the centre hit itself. (3) Normal filter: `nbar` = the normalised sum of the normals; drop a
+sample more than `max(2 x median, 15)` degrees off it; `nbar` again. (4) Heights in the frame `z = nbar`, `x` = `right`
+off `z`, origin = the kept positions' mean: least squares of `h = a + b x + c y + d (x^2 + y^2)` over the kept **ring**
+samples (the centre is tested against the surface round it, never fitted with it), the plane `d = 0` when the
+paraboloid is singular; residuals of every sample; drop `|r| > max(3 x 1.4826 x median |r|, 0.1 m)`; if that dropped
+anything, (3)-(4) once more on the survivors. (5) Fewer than 7 kept or no fit: the centre hit. (6) Centre kept: normal
+`nbar`, the hit's normal when within 0.5 degrees of it (a smooth surface seen head-on behaves bit for bit as before);
+origin the hit's position. (7) Centre dropped: origin = the point of the fitted surface nearest the centre hit
+(Gauss-Newton, 64 steps, from the point straight below; straight below when it does not settle or moves farther than
+the outer ring), normal = the fitted surface's normal there: aiming anywhere on a rod puts the frame at the rod's foot
+with the base's normal (E0's two misses fixed in S1: from straight above the outer ring alone made the paraboloid
+singular and the probe fell back to the tip; from 45 degrees the mean normal of the samples, which land beside the rod,
+was 8.4 degrees off the foot's). Measured (`measure_s1_probe`): 19 rays + fit 5-10 us.
+```rust
 
 /// Projects `src` through `p` onto the surface and returns one cropped buffer per touched set (ascending set id).
 /// `maps[i]` is the texel map of set i. Sets with no coverage are omitted.
@@ -1817,6 +1886,11 @@ pub struct WrapStats { pub verts: u32, pub tris: u32, pub cut_tris: u32, pub cov
     // neighbouring part (next to a laid cell on a continued part that goes on, or with another part's surface within
     // the jump gap, and the bare cells nearest to such a cell).
     pub gaps: f32, pub at_part: f32 }
+/// Steady wrap (STEADY_WRAP_PLAN 2.1, 1.2 C2: not in `WrapStats`, which panel tests build exhaustively and the
+/// determinism fingerprints print): all zero / false for a legacy build.
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub struct SteadyInfo { pub base_ok: bool, pub steady_anchor: bool, pub islands: u32, pub island_tris: u32,
+    pub refused: u32, pub anchor_shift: f32 /* world units */, pub level_deg: f32 }
 /// Round 8 (`Document::stamp_wrap_quality`): ink area, the share of picture bins found in two places (`dup`, > 6 bins
 /// apart), the share of neighbouring bin pairs lying apart (`scatter`), the inked bins.
 pub struct WrapQuality { pub ink_area: f32, pub dup: f32, pub scatter: f32, pub bins: u32 }
@@ -1838,8 +1912,12 @@ impl WrapParam {
     pub fn stats_for(&self, p: &Projector) -> WrapStats;
     pub fn stats_for_src(&self, p: &Projector, src_size: [u32; 2]) -> WrapStats;
     /// Same mesh Arc, origin and rotation bit-equal, same spine axis and options, same bucketed reach and (round 9)
-    /// the same front stop (6.5a "Reuse").
+    /// the same front stop (6.5a "Reuse"); steady wrap: the same `Projector::steady`.
     pub fn serves(&self, mesh: &Arc<MeshData>, p: &Projector) -> bool;
+    /// Steady wrap (STEADY_WRAP_PLAN 2.1): what the steady path did (the default for a legacy build and, until S2, for
+    /// every build); the flag of the placement it was made for.
+    pub fn steady_info(&self) -> SteadyInfo;
+    pub fn steady(&self) -> bool;
     pub fn local_of(&self, tri: TriId, bary: [f32; 3]) -> Option<Vec2>;          // surface -> stamp-local (top turn)
     pub fn surface_of(&self, mesh: &MeshData, local: Vec2) -> Option<SurfacePoint>; // stamp-local -> surface (top turn)
     pub fn outline(&self, mesh: &MeshData, half_size: Vec2, samples_per_edge: usize) -> Vec<Vec<SurfacePoint>>;
@@ -2905,6 +2983,7 @@ impl Document {
     /// opening a project). None: not a wrapped stamp, unknown id, a source that cannot be prepared, no surface.
     pub fn ensure_wrap_param(&mut self, id: StampId) -> Option<WrapStats>;
     pub fn stamp_wrap_stats(&self, id: StampId) -> Option<WrapStats>;                        // from the cache
+    pub fn stamp_wrap_steady(&self, id: StampId) -> Option<SteadyInfo>;                      // steady wrap; from the cache
     pub fn stamp_wrap_outline(&self, id: StampId, samples_per_edge: usize) -> Vec<Vec<SurfacePoint>>;
     pub fn stamp_wrap_local(&self, id: StampId, tri: TriId, bary: [f32; 3]) -> Option<Vec2>;
     pub fn stamp_wrap_surface(&self, id: StampId, local: Vec2) -> Option<SurfacePoint>;
@@ -5908,7 +5987,11 @@ pub enum PlacementEntry {
                 // LoadWarning::StampFeatureUnknown { stamp, what } (forces Save As, re-bakes the stamp)
                 #[serde(default, skip_serializing_if = "String::is_empty")] mode: String,
                 #[serde(default, skip_serializing_if = "is_false")] wrap_gaps: bool,     // written only when true
-                #[serde(default, skip_serializing_if = "is_false")] wrap_overlap: bool },
+                #[serde(default, skip_serializing_if = "is_false")] wrap_overlap: bool,
+                // steady wrap (STEADY_WRAP_PLAN 2.1; format 4, no version change): Projector::steady, written only
+                // when true; absent = off (every stamp of an older file). An older stickers build ignores the key
+                // and drops the flag when it saves (no such build was released, D11).
+                #[serde(default, skip_serializing_if = "is_false")] wrap_steady: bool },
     Uv { set: TextureSetId, center_px: [f32; 2], size_px: [f32; 2], rotation: f32 /* radians, UvPlacement.rotation verbatim */,
          flip_x: bool, flip_y: bool, clip_to_islands: bool },
 }
@@ -5982,8 +6065,9 @@ manifest like any malformed field.
   document it gave before).
 - `min_reader_version` is the lowest version whose reader shows everything in the file correctly: `project::required_reader`
   gives 4 when any stamp shows a sticker or has non-default styles (an entry that is off counts: an older build would drop
-  it on its next save) or a sticker is saved (a kept tray sticker; P5: or a link), so a round-6 build refuses such a file
-  (`TooNew`); otherwise exactly what it gave before: 3 when any projected stamp is wrapped or has a Wrap option set (also a projected stamp keeping options for
+  it on its next save) or a sticker is saved (a kept tray sticker; P5: or a link), or (steady wrap, STEADY_WRAP_PLAN
+  2.1) any projected stamp has `steady` (also a Project stamp that keeps the flag for switching back), so a round-6
+  build refuses such a file (`TooNew`); otherwise exactly what it gave before: 3 when any projected stamp is wrapped or has a Wrap option set (also a projected stamp keeping options for
   switching back: an older build would drop them on its next save), else 2 when a text stamp has `!fx.is_default()` (a
   gap value counts, also one on the last character of a line), else 1. So a round-4 project without new text features
   opens in the round-3 build, and a round-6 project without wrapped stamps or options in the round-5 build (with the
@@ -6001,6 +6085,9 @@ manifest like any malformed field.
   a text stamp). It loads without a warning into the state hashes recorded on the code before P4, bakes again to the same
   pictures, and a re-save (images copied, and every image encoded again) writes the same layer PNGs, stamps and sets with
   `min_reader_version` 2. Never replace the file.
+- Steady wrap (STEADY_WRAP_PLAN S1): `wrap_steady` is a placement key of format 4 (no `FORMAT_VERSION` change, no
+  migration step); the three frozen fixtures open with every stamp's flag off and the v3 fixture re-saves to the same
+  manifest bytes as before the flag (`steady_old_files_open_off`, `E0_V3_RESAVE_MANIFEST`).
 - Stickers S2: the live PNG copies and the watched folder live in `ui_state` too (`live_copies`, `watch_folder`, written
   only while used). No version change: older builds ignore the keys; `required_reader` is unchanged.
 - objects-tabs (1.9): the names of the hidden objects live in `ui_state` (`UiState::hidden_objects`, written only when
@@ -6368,7 +6455,11 @@ pub struct StampSettings { pub source: Option<BlobId>, pub source_name: String,
                            // round 6 (R6-2): shared by the Stamp and the Text tool; #[serde(skip)]: kept for the
                            // session only, new sessions start in Project (ROUND6_PLAN 11 Q1); `WteApp::new` sets Wrap
                            // when WTE_STAMP_MODE=wrap (state::stamp_mode_from_env; logged "new 3D stamps: ...")
-                           pub mode: wte_core::SurfaceMode /* Project */, pub wrap: wte_core::WrapOptions /* off, Ends meet */ }
+                           pub mode: wte_core::SurfaceMode /* Project */, pub wrap: wte_core::WrapOptions /* off, Ends meet */,
+                           // steady wrap (STEADY_WRAP_PLAN 2.2): "Steady wrap" of new wrapped stamps, shared by the
+                           // Stamp and the Text tool; #[serde(skip)], default true; `WteApp::new` sets false when
+                           // WTE_WRAP_LAYOUT=centre (state::wrap_layout_from_env; logged "new wrapped stamps: ...")
+                           pub steady: bool }
 // Round 8 (R8-2) env rule: `AppState::async_final_bakes` (WTE_SYNC_FINAL_BAKES unset or not "1") also switches the
 // wrapped stamps' Preview bakes to jobs (`install_document`: `doc.set_defer_wrap_previews(async_final_bakes)`);
 // WTE_SYNC_FINAL_BAKES=1 keeps Finals and wrapped Previews on the UI thread (the gate's comparison mode). New AppState
@@ -7526,6 +7617,29 @@ misses or the picture has no parameterization there). *Outline of the selected s
 tools or the other view): Wrap in 3D = `wrapped_outline`; Wrap in 2D = `view::wrapped_outline_in_2d` (the outline's
 surface points through their triangle's UVs into the active set's texels; points on other sets and seam jumps break
 the line).
+
+**Steady wrap (STEADY_WRAP_PLAN 2.2, 3.1, 3.2; package S1).** *Stamp / Text*: in Wrap with `tools.stamp.steady` the new
+projector is built on the footprint probe's origin and normal instead of the hit's (`tools::steady_frame(doc, xf, ray,
+m)`, `m` = the smaller of the tool's half sizes; the probe of the cursor ray with the camera's right and up), and gets
+`steady = true`; a Project stamp never gets the flag (a plain projected project keeps its `min_reader_version`). The hover
+outline is built by the same `StampPlaceTool::projector`, so hover, click and a drag of zero length agree; a text's
+anchor shift (`anchored`) applies after the probe. With the cursor on a small raised part the outline and the stamp sit
+at the part's foot (C7). *Transform*: the body drag of a **wrapped** stamp (steady or not, D3) is screen-locked: at the
+press `TransformTool::start` takes `Drag::lock = Lock { s, from_right, m }` (`lock_of`: `v0` = the ray through the
+gizmo's centre, `w0 = a - v0 (a . f) / (v0 . f)` of the start frame's up `a`, `s = (w0 . cr, w0 . cu)` normalised; the
+right instead when the up points along the view; `m` from `Document::bake_placement`); each drag frame casts the ray at
+the cursor plus the grab offset, takes the probe's origin and normal (steady) or the hit's (not steady) and returns
+`start.moved_locked(position, normal, cr s.x + cu s.y, ray.dir)` (`moved_locked_right` with `from_right`); no hit = no
+move (as before); `None` (edge-on) = the last good frame (`d.current`); the press position itself returns the start
+placement (a click without motion is no edit). The depth auto-fit, the Previews and the one Final, Esc and the wheel are
+as before. Projected stamps: the existing lines, verbatim (`moved_to`). *Panel*: `tool_options::steady_control` draws the
+checkbox "Steady wrap" (hover `STEADY_HOVER`: "Keeps the picture's angle while you drag it and lays it around small
+raised parts instead of over them. Off: the layout of earlier versions.") directly under the mode selector:
+`tool_surface_options` (the tools; no action) and `placement_fields` of a selected 3D stamp (one `UpdateStampPlacement`
+Final per click; Project -> Wrap sets `steady` to the tools' setting in the same edit, Wrap -> Project keeps it; greyed
+out in Project with "Used in Wrap mode"; disabled with the other fields on a locked stamp). A selected steady stamp whose
+`stamp_wrap_steady` reports `islands > 0` gets the weak line "Pressed over 1 small raised part" / "Pressed over N small
+raised parts" (`tool_options::pressed_text`) after the wrap stats lines (none in S1: the layout does not press yet).
 
 **Brush / Eraser in 3D (round 4, B7)**, from step (6) of the table on:
 (6) `BrushParams.radius = size_px / 2 * doc.texel_world_size(set)`, colour = primary; the tip of the settings
@@ -9101,7 +9215,7 @@ the import scenarios write their files with `samples::to_obj` and `encode_png` i
 | `text_preview_path` (PATH) | Gate 3 (measurement, FEATURE_TEXT 8.4): opens the model like `workflow_path`; places "WTE 2026" in 3D as `text_warp` does; Arc 50 % (`Final`, timed); twenty `UpdateStampSource(.., Preview)` of the bend, one per frame, between the log steps `gate: twenty preview edits start` / `end`; one `Final` (timed) | the twenty Previews are one pending edit and add no history entry; the Final adds one entry with the last bend |
 | `final_bake_async` [PATH] | Round 5 (R5-1): Sphere (or the PATH model). With the bake wait on: an image stamp placed and dragged (composite H1), Undo. Then with `BakeWait(false)`, each next step starting while the bake runs: (a) the same drag, `Undo` in the frame after the release, `Redo`; (b) the drag, at once a second drag, `Undo`; (d) a `Final` scale and `MergeDown` of the stamp's home layer in the next frame, against the same two steps with the wait on; (c) a text stamp gets an Arc warp (`Final`) and `SaveAs(<out_stem>_fba.wtep)` in the next frame, then `OpenProject` of it; (f) a `Final` scale of the text and `RunExport` (flat PNG and per-layer PNGs) in the next frame, against the same two steps with the wait on (into `<out_stem>_fba_export_ref`); (e) a `Final` scale of the text and `DeleteStamp` in the next frame. A second image stamp, each pass against the same steps with the wait on: (g) a `Final` scale, then `SetViewMode(Preview)`, `SetTool(Brush)`, `FrameModel`, the earlier view mode and Transform at once; (i) a paint layer made active, Brush, a `Final` scale and a stroke across the model in the next frame; (k) a `Final` scale and `ShowExport` in the next frame, then `WaitIdle` with the dialog open, `CloseDialog`; (h) a `Final` scale and `RasterizeLayer` of the home layer in the next frame. A third image stamp: (j) a `Final` scale and `ConfirmPending(OpenSample(Sphere))` in the next frame; then an image stamp for the screenshot | (a), (b): composite == H1; (d): composite and paint layers equal the reference; (c): saved, not modified, no unbaked stamp; the reopened composite equals the in-memory one; (f): the files of `<out_stem>_fba_export` equal the reference byte for byte; (e): no text stamp and no text layer, nothing pending; (g): composite equals the reference; (i): two history entries (Final, stroke) and the composite equals the reference; (k) (accept_fixes item C; since fix pass 2 the export job, not the dialog, waits for a pending Final): the export dialog is open in the next frame and the UI did not settle (`FinalBakes::settle_count` unchanged); after `WaitIdle` nothing is unbaked and the dialog is still open; (h): no image stamp left, composite and paint layers equal the reference; (j): the new document has no stamp and nothing waits. In the asynchronous mode the log shows at least one `final bake: stamp N result dropped (stale)` (a), `result dropped (other document)` (j) and `final bake: settle waited T ms` (d, h); with `WTE_SYNC_FINAL_BAKES=1` the same hashes |
 | `brush_hover` | Gate 3 (measurement, FEATURE_BRUSH P11): Sphere, 3D view, Brush tool, Brush tab, Circular Size 64; 60 idle frames, 60 `Hover` frames across the model with Circular, then with Sphere + Cube, each stretch between `gate: ...` steps (read with `WTE_FRAME_LOG`) | the Brush tab is shown; the Cube cursor was drawn (`tool_probe.cursor_footprint` > 0) |
-| `wrap_surface` [PATH] | Round 6 (R6-2, ROUND6_PLAN 5.2): built-in Sphere, 3D view, the generated 512 x 256 `cells` picture (`samples::cells_picture`) as the stamp image. (1) Stamp tool 30 %, Project, click left of the centre: S, composite H0. (2) `UpdateStampPlacement(S, Projector { mode: Wrap, .. }, Final)`. (3) back to Project; `Undo`, `Undo`, `Redo` x2. (4) Wrap again; S stretched along its spine (width only) to 1.2 x the sphere's circumference: a band round the sphere (H2). (4b) Overlap (Final); `Undo`; Overlap, Project, Wrap; Ends meet. (4c) Jump small gaps (Final); `Undo`. (4d) Project (Final), 3 frames; `Undo`. (5) back to 30 % (Final); S moved onto the UV seam (the meridian of texel columns 0 and width-1 at the middle row) with its long axis across it (Final); `Undo`. (6) a body drag of a quarter of the view width. (7) Text tool in Wrap, "WRAP AROUND" at the tool's default size (6 %), placed below the centre, Arc warp bend 30 % (`UpdateStampSource`, Final). (8) `BakeWait(false)`: S to Project (Final) and `Undo` in the next frame. (9) S to Overlap + Jump small gaps (Final), S selected (`Shot("before_save")`), `SaveAs(<out_stem>_wrap.wtep)`, `OpenProject` of it. Without a PATH the screenshot shows S selected in the reopened project (the text selected first, then S; the Color section collapsed so the whole Transform options show). Named shots: `_wrapped` (after 2), `_band` (4), `_overlap` (4b), `_text` (7), `_before_save` (9). (10) with a PATH (accepted and left for the sphere at the start, opened again at the end): 3D view, the picture at 40 % in Wrap at the centre of the view (or the best `stamp_spots` hit when the centre misses), then Jump small gaps on (Final); the screenshot shows that model | (2) `stamp_ink_area` / picture area 0.93-1.07, `covered` >= 0.999, `cut_tris` 0, one entry, composite changed (H1); (3) Project = H0, then H1, H0, H0 in Project; (4) `met_itself`; of the texels whose `locate` point lies within 0.9 hh of the great circle of S's spine >= 99 % inked, smear (`cells` colour test of 4.7) <= 1 % of the opaque ones; (4b) `turns` 3, one entry; in the two overlap stretches (angle from the anchor 0.83 pi..0.97 pi on either side, inside the 0.8 pi..pi where two turns lie) >= 90 % of the opaque texels show a colour of the picture's right half (the later turn on top); `Undo` = H2; Overlap again = the Overlap state, also after Project and back (Overlap kept); Ends meet = H2; (4c) H2 byte for byte, `jumps` 0, one entry; after `Undo` off and H2; (4d) `tool_probe.wrap_controls == Some(false)` in Project, `Some(true)` after `Undo`; (5) seam score (mean largest channel difference of the composite over the texel pairs of columns 0 / width-1 opaque in S, surface points within 1.25 texel widths) <= 1.25 x the interior score + 2 levels, at least 20 pairs; after `Undo` the 30 % state; (6) the gizmo is `wrapped` without a depth box; the anchor moved >= 0.3 r along the surface, ink 0.93-1.07, one entry, still Wrap; (7) the text is wrapped with a warp, ink area > 0, `covered` >= 0.999 (`scenarios::WS_TEXT_COVERED`; steps 2 and 7 log a 32 x 16 map of the picture points without surface, `ws_holes`); (8) S wrapped, the composite of before the toggle; (9) the reopened composite equals the saved one, both stamps Wrap, S with both options, the text with none, `read_manifest`: `min_reader_version` 3, `mode` "wrap" on both and `wrap_gaps` / `wrap_overlap` only on S; (10) logs `wrap_surface (10) Jump small gaps off / on: ..., ink area, stats` (the bake times are the core's `wrap:` and the `final bake:` lines); ink area > 0 both times. Round 8 (ROUND8_PLAN 4.1): (2b) after (2): `relaxed`, `seams` 0, `stamp_wrap_quality` dup <= 1 %, scatter <= 2 % (logged with stretch, rejected, flipped, cg_iters); (6b) after (6), from `state.wrap_jobs.counters` since (6)'s Setup: asynchronous mode: the document defers wrapped Previews, the drag started >= 1 Preview job and >= 1 landed, `ui_params` unchanged (no parameterization on the UI thread by the app), nothing in flight or waiting afterwards; `WTE_SYNC_FINAL_BAKES=1`: no job used; the composite after the Final is logged in both (equal); (10) accept_fixes item B: after collapsing the Color section, `assert_side_areas_apart`: the tool area ends above the Color section, the Color section above the lower area, no tab button under either (then `assert_side_panel_layout`); it failed before the fix (the Color section reported 43 pt into the Layers area on Lantern and Avocado). (10) also logs `... quality:` ink / picture, dup, scatter, bins, the parameterization's ms, relaxed, seams per rule, stretch, rejected, jumps and the Final's "applied after" ms for Jump off and on, then one assert over both: ink / picture <= 1.3, dup <= 3 %, scatter <= 5 % (scenario count unchanged). Every assert logs its measured values as `wrap_surface (<step>) ...` |
+| `wrap_surface` [PATH] | Round 6 (R6-2, ROUND6_PLAN 5.2): built-in Sphere, 3D view, the generated 512 x 256 `cells` picture (`samples::cells_picture`) as the stamp image. (1) Stamp tool 30 %, Project, click left of the centre: S, composite H0. (2) `UpdateStampPlacement(S, Projector { mode: Wrap, .. }, Final)`. (3) back to Project; `Undo`, `Undo`, `Redo` x2. (4) Wrap again; S stretched along its spine (width only) to 1.2 x the sphere's circumference: a band round the sphere (H2). (4b) Overlap (Final); `Undo`; Overlap, Project, Wrap; Ends meet. (4c) Jump small gaps (Final); `Undo`. (4d) Project (Final), 3 frames; `Undo`. (5) back to 30 % (Final); S moved onto the UV seam (the meridian of texel columns 0 and width-1 at the middle row) with its long axis across it (Final); `Undo`. (6) a body drag of a quarter of the view width. (7) Text tool in Wrap, "WRAP AROUND" at the tool's default size (6 %), placed below the centre, Arc warp bend 30 % (`UpdateStampSource`, Final). (8) `BakeWait(false)`: S to Project (Final) and `Undo` in the next frame. (9) S to Overlap + Jump small gaps (Final), S selected (`Shot("before_save")`), `SaveAs(<out_stem>_wrap.wtep)`, `OpenProject` of it. Without a PATH the screenshot shows S selected in the reopened project (the text selected first, then S; the Color section collapsed so the whole Transform options show). Named shots: `_wrapped` (after 2), `_band` (4), `_overlap` (4b), `_text` (7), `_before_save` (9). (10) with a PATH (accepted and left for the sphere at the start, opened again at the end): 3D view, the picture at 40 % in Wrap at the centre of the view (or the best `stamp_spots` hit when the centre misses), then Jump small gaps on (Final); the screenshot shows that model | (2) `stamp_ink_area` / picture area 0.93-1.07, `covered` >= 0.999, `cut_tris` 0, one entry, composite changed (H1); (3) Project = H0, then H1, H0, H0 in Project; (4) `met_itself`; of the texels whose `locate` point lies within 0.9 hh of the great circle of S's spine >= 99 % inked, smear (`cells` colour test of 4.7) <= 1 % of the opaque ones; (4b) `turns` 3, one entry; in the two overlap stretches (angle from the anchor 0.83 pi..0.97 pi on either side, inside the 0.8 pi..pi where two turns lie) >= 90 % of the opaque texels show a colour of the picture's right half (the later turn on top); `Undo` = H2; Overlap again = the Overlap state, also after Project and back (Overlap kept); Ends meet = H2; (4c) H2 byte for byte, `jumps` 0, one entry; after `Undo` off and H2; (4d) `tool_probe.wrap_controls == Some(false)` in Project, `Some(true)` after `Undo`; (5) seam score (mean largest channel difference of the composite over the texel pairs of columns 0 / width-1 opaque in S, surface points within 1.25 texel widths) <= 1.25 x the interior score + 2 levels, at least 20 pairs; after `Undo` the 30 % state; (6) the gizmo is `wrapped` without a depth box; the anchor moved >= 0.3 r along the surface, ink 0.93-1.07, one entry, still Wrap; (7) the text is wrapped with a warp, ink area > 0, `covered` >= 0.999 (`scenarios::WS_TEXT_COVERED`; steps 2 and 7 log a 32 x 16 map of the picture points without surface, `ws_holes`); (8) S wrapped, the composite of before the toggle; (9) the reopened composite equals the saved one, both stamps Wrap, S with both options, the text with none, `read_manifest`: `min_reader_version` 3, `mode` "wrap" on both and `wrap_gaps` / `wrap_overlap` only on S (steady wrap S1: `min_reader_version` 4 and `wrap_steady` on the text when the Text tool's Steady wrap is on, the default; 3 and no key with `WTE_WRAP_LAYOUT=centre`); (10) logs `wrap_surface (10) Jump small gaps off / on: ..., ink area, stats` (the bake times are the core's `wrap:` and the `final bake:` lines); ink area > 0 both times. Round 8 (ROUND8_PLAN 4.1): (2b) after (2): `relaxed`, `seams` 0, `stamp_wrap_quality` dup <= 1 %, scatter <= 2 % (logged with stretch, rejected, flipped, cg_iters); (6b) after (6), from `state.wrap_jobs.counters` since (6)'s Setup: asynchronous mode: the document defers wrapped Previews, the drag started >= 1 Preview job and >= 1 landed, `ui_params` unchanged (no parameterization on the UI thread by the app), nothing in flight or waiting afterwards; `WTE_SYNC_FINAL_BAKES=1`: no job used; the composite after the Final is logged in both (equal); (10) accept_fixes item B: after collapsing the Color section, `assert_side_areas_apart`: the tool area ends above the Color section, the Color section above the lower area, no tab button under either (then `assert_side_panel_layout`); it failed before the fix (the Color section reported 43 pt into the Layers area on Lantern and Avocado). (10) also logs `... quality:` ink / picture, dup, scatter, bins, the parameterization's ms, relaxed, seams per rule, stretch, rejected, jumps and the Final's "applied after" ms for Jump off and on, then one assert over both: ink / picture <= 1.3, dup <= 3 %, scatter <= 5 % (scenario count unchanged). Every assert logs its measured values as `wrap_surface (<step>) ...` |
 | `export_selected` | Export-select (EXPORT_SELECT_PLAN 6.3): default content; the text layer hidden; `ScreenClick`s on the Layers rows' names: plain on Logo, Ctrl on WTE, Shift on Paint 1, Ctrl on WTE, Ctrl on Paint 1; a right-click on Logo's name and a click on `PanelHit::LayerMenuExportSelected` (`Shot("dialog")`); the dialog's options run into `<out>_export_sel`; a right-click on Paint 1 and "Export this layer..." (`LayerMenuExportThis`) into `<out>_export_one`; `RunExport` of Paint 1 + Logo with a flattened PNG only into `<out>_export_selflat` | the selection after each click ({Logo}, {Logo, WTE}, {Paint 1, Logo}, all three, {Logo, WTE}) with Logo active and neither history nor revision changed; the right-click selects nothing and the menu shows both items (a row outside the selection only "Export this layer"); the dialog has `layers == [Logo, WTE]`, per-layer PNGs only, two `PlannedKind::Layer` stamp/text files; the folders hold **exactly** (directory listing) `<name>_L02_stamp_Logo.png` + `<name>_L03_text_WTE.png` (the hidden one included), then `<name>_L01_paint_Paint 1.png`, each equal to its layer's pixels (stamp file with ink, no stroke colours; Paint 1 with both stroke colours); the flattened selection equals `flatten_layers(Paint 1, Logo)` and is transparent where only the Base shows; no history entry from any of it |
 | `export_zip` | Export-select: the `export_run` content exported loose into `<out>_export_ref`, then as `ExportPackage::Zip` into `<out>_export_zip` and `<out>_export_zip2`; `ShowExport` with the zip and the first zip's folder (`Shot("replace")`), `CloseDialog` | the toast "Exported <name>.zip (N files) to <folder>"; each zip folder holds only `<name>.zip`; the two zips are byte-identical; entries = the loose files (names in plan order, bytes); one stamp and one text entry; `verify_export` on the entries (below); the dialog's plan is the one existing zip |
 | `export_flow` [PATH] | Export-select (EXPORT_SELECT_PLAN 7), the user's workflow end to end. Without PATH a `seam_cube` written as OBJ + MTL + checker PNG, glTF, GLB and ASCII FBX (`samples::to_obj/to_gltf/to_glb/to_fbx_ascii`), each opened (`ConfirmPending(NewFromModel)`, import accepted) and run through the flow; with PATH the flow once on it. Flow: 3D view; a red brush stroke on Paint 1 (`hit_stroke`); an image stamp (Project) and the text "WTE" (`stamp_spots`); a wrapped image stamp (`tools.stamp.mode = Wrap`, `third_spot`: the solid spot farthest from the two); `ShowExportLayers([wrapped])` + the dialog's options into `<out>_<model>_one`; `SelectLayer(stamp)` + `ToggleLayerSelected(text)` (another pair of one set when they lie in different sets) + `ShowExportLayers(selection)` into `<out>_<model>_sel`; every kind as one zip into `<out>_<model>_all` (`<model>` = obj, gltf, glb, fbx or path). Long timeouts | the OBJ cube's Base is the checker its MTL references; the stroke is one history entry and changes the composite; the wrapped stamp is `Projected` with `mode == Wrap`, covers texels, no Final bake pending; `_one` holds exactly the wrapped layer's PNG (its pixels, with ink); `_sel` exactly the two PNGs (each its layer, different from each other, stamp files without the stroke colour); `_all` exactly `<name>.zip` whose entries pass `verify_export`: names = `plan_contents`, flattened = the composite, per-layer = the layers, ORA merged = composite with the exported layer count, PSD layer names = the visible layers, and the per-layer PNGs re-composited with the document's order / visibility / opacity / blend = the composite exactly; afterwards the document key (composites, layers' properties and pixels), the revision and the history are unchanged and no `.tmp-` entry is left |
@@ -10908,7 +11022,40 @@ and text layers (exactly those two files, each = `dense(layer)`).
   through every command with 0, negative, huge, NaN and infinite numbers and an `i32::MIN..i32::MAX` crop: no panic, the
   artboard within 1..=4096, undo back to the start), `k8_check_a_library_preview_is_read_from_a_file_without_its_layers`.
 
+Steady wrap (`docs/plans/STEADY_WRAP_PLAN.md`; `wrap_steady_tests.rs`, `#[cfg(test)]`, the harness of E0-S4; limits
+frozen in `docs/notes/wraplock/e0.md` section 5). E0: `lathe_piece_is_unchanged`, `faceted_normals_are_face_normals`,
+`dome_antenna_variants_are_sound`, `the_spike_hook_is_inert_by_default`; ignored measurements `measure_e0_*` (the rows
+of e0.md) and `tests/project_roundtrip.rs` `e0_the_v3_fixture_resaves_to_the_recorded_manifest`. S1:
+`steady_moved_locked_keeps_the_screen_angle` (1,000 seeded cameras, frames, normals and rays, half of them
+perspective: screen angle within 1e-4 rad, `None` below `LOCK_MIN_FACING`, the start frame back within 1e-6),
+`steady_moved_locked_right_branch`, `steady_moved_locked_drags_compose` (a pentagon of 5 drags under one perspective
+camera returns within 1e-5 rad; `moved_to` leaves >= 2e-2), `steady_moved_locked_has_no_pole` (a circle and lines round
+and through the dome's top: steps <= 1e-4 rad), `steady_probe_on_a_smooth_ball_is_the_hit` (64 head-on points, bit for
+bit), `steady_probe_averages_facets` (`faceted(uv_sphere(8, 6))`: probe step <= 0.5 x hit step),
+`steady_probe_drops_an_antenna_hit` (welded and separate rod, tip and side from 45 degrees, the tip from above and from
+30 degrees: centre dropped, normal within 4.5 degrees of the foot's, origin within 1.5 r of the foot; the old hit normal
+on the side >= 60 degrees off), `steady_probe_edge_cases` (no hit, fewer than 7 hits, a thin rod alone, a hidden rod
+equals the dome alone), `steady_probe_is_deterministic`, `steady_required_reader`, `steady_is_part_of_the_reuse_key`;
+`project::manifest::tests::steady_flag_round_trips` (the key only when true, a pre-S1 reader ignores it);
+`tests/project_roundtrip.rs` `steady_old_files_open_off`; ignored `measure_s1_probe` (the probe's numbers for
+build-S1.md).
+
 ### 9.2 `wte_app` tests
+
+Steady wrap S1 (STEADY_WRAP_PLAN 5 S1): `tools::transform::tests` `a_wrapped_drag_keeps_its_screen_angle_on_a_faceted_ball`
+(a 24-frame zigzag over `faceted(uv_sphere(8, 6))` and a drag across an edge of the Cube sample with the arrow turned 30
+degrees, steady and legacy: the frame's screen angle within 0.1 degree, one entry, no parameterization in a frame, the
+gizmo within 3 px where the centre is kept; the old rule turns >= 0.2 degree on the same rays),
+`a_projected_drag_is_unchanged` (24 frames equal `moved_to` bit for bit), `a_drag_over_an_antenna_centres_on_its_foot`
+(the cursor on the rod's tip and side: the centre within 1.5 r of the axis on the dome; the gizmo's distance from the
+cursor logged, C7), ignored `perf_steady_drag_frame` (4.2 line 1; `WTE_HIGH_POLY_SPHERE`); `tools::stamp_place::tests`
+`new_wrapped_stamps_are_steady_and_projected_ones_are_not` (image, tray sticker and text; Project never; with
+`WTE_WRAP_LAYOUT=centre` none), `hover_click_and_drag_agree` (on the rod's tip and beside it: hover outline = placed
+frame = the frame after a zero-length drag, no entry); `control_sweep::panel_tests::the_steady_checkbox` (greyed out in
+Project, one entry per click, Project -> Wrap sets it, Wrap -> Project keeps it, locked: nothing; the tools' checkbox
+queues no action); `panels::tool_options::tests::the_pressed_line_names_the_raised_parts`;
+`state::tests::wrap_layout_env_switch_and_session_only_steady`. The two round-6 panel tests of the selector are
+unchanged and green.
 
 Stickers P6b (app, besides `sticker/tests_p6b.rs` of 8.15): `control_sweep/sticker_panel_tests.rs`
 (`every_control_of_the_sticker_tab_is_laid_out_and_queues_its_action`: every control's rect and the action it queues,

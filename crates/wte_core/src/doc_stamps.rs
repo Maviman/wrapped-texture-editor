@@ -37,7 +37,7 @@ use crate::stamp_job::{
 use crate::sticker::pipeline::{STYLE_REFERENCE_EM, Styling, bake_placement_of, work_level};
 use crate::sticker::style::StyleStack;
 use crate::texel_map::SurfacePoint;
-use crate::wrap_param::{WrapMeshCell, WrapMeshWarmup, WrapParam, WrapStats, wrap_param_in};
+use crate::wrap_param::{SteadyInfo, WrapMeshCell, WrapMeshWarmup, WrapParam, WrapStats, wrap_param_in};
 use crate::text::frame::{Keep, refit_placement};
 use crate::text::layout::raster_px;
 use crate::text::{
@@ -1722,6 +1722,13 @@ impl Document {
     pub fn stamp_wrap_stats(&self, id: StampId) -> Option<WrapStats> {
         let p = self.wrapped_projector(id)?;
         self.serving_wrap_param(id).map(|w| w.stats_for(&p))
+    }
+
+    /// Steady wrap (STEADY_WRAP_PLAN 2.1): what the steady path did for wrapped stamp `id`, from the cache, as
+    /// `stamp_wrap_stats` (`None` when the cache holds no parameterization of its current placement).
+    pub fn stamp_wrap_steady(&self, id: StampId) -> Option<SteadyInfo> {
+        self.wrapped_projector(id)?;
+        self.serving_wrap_param(id).map(|w| w.steady_info())
     }
 
     /// The border of wrapped stamp `id`'s picture on the surface (`WrapParam::outline`, top turn), from the cache;

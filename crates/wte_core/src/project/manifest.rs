@@ -360,6 +360,10 @@ pub enum PlacementEntry {
         /// Round 6 (format 3): `WrapOptions::overlap`, written only when `true`.
         #[serde(default, skip_serializing_if = "is_false")]
         wrap_overlap: bool,
+        /// Steady wrap (STEADY_WRAP_PLAN 2.1; format 4, no version change): `Projector::steady`, written only when
+        /// `true` (a file without it loads with the flag off: every stamp made before 0.4.0).
+        #[serde(default, skip_serializing_if = "is_false")]
+        wrap_steady: bool,
     },
     Uv {
         set: TextureSetId,
@@ -500,6 +504,7 @@ impl From<&Placement> for PlacementEntry {
                 mode: mode_key(p.mode).to_owned(),
                 wrap_gaps: p.wrap.jump_gaps,
                 wrap_overlap: p.wrap.overlap,
+                wrap_steady: p.steady,
             },
             Placement::Uv(p) => PlacementEntry::Uv {
                 set: p.set,
@@ -533,6 +538,7 @@ impl PlacementEntry {
                 ref mode,
                 wrap_gaps,
                 wrap_overlap,
+                wrap_steady,
             } => Placement::Projected(Projector {
                 origin: Vec3::from_array(origin),
                 rotation: Quat::from_array(rotation),
@@ -547,6 +553,7 @@ impl PlacementEntry {
                 flip_y,
                 mode: mode_of_key(mode).unwrap_or_default(),
                 wrap: WrapOptions { jump_gaps: wrap_gaps, overlap: wrap_overlap },
+                steady: wrap_steady,
             }),
             PlacementEntry::Uv { set, center_px, size_px, rotation, flip_x, flip_y, clip_to_islands } => {
                 Placement::Uv(UvPlacement {
@@ -621,6 +628,7 @@ mod tests {
                 flip_y: false,
                 mode: SurfaceMode::Project,
                 wrap: WrapOptions::default(),
+                steady: false,
             }),
             tint: [255, 128, 0, 200],
             home_set: TextureSetId(1),
@@ -881,5 +889,73 @@ mod tests {
         assert_eq!(loaded.mode, SurfaceMode::Project);
         assert!(loaded.wrap.overlap && !loaded.wrap.jump_gaps);
         assert_eq!(entry.placement.unknown_features(), vec!["surface mode \"melt\"".to_owned()]);
+    }
+
+    /// Steady wrap (STEADY_WRAP_PLAN S1, `steady_flag_round_trips`, WA13's pattern): `wrap_steady` is written only when
+    /// the flag is on, loads bit for bit with every other field, a Project stamp that keeps the flag for switching back
+    /// keeps it, a placement without the key loads with the flag off, and a reader without the field (the pre-S1
+    /// `PlacementEntry`, as an older stickers build) loads the new JSON without an error and drops only the flag.
+    #[test]
+    fn steady_flag_round_trips() {
+        let base = projected_stamp();
+        let Placement::Projected(p) = base.placement else { unreachable!() };
+        let json_of = |stamp: &StampObject| serde_json::to_value(StampEntry::from(stamp)).unwrap();
+        assert!(json_of(&base)["placement"].get("wrap_steady").is_none(), "written for a plain projected stamp");
+        for (mode, steady, jump_gaps) in [
+            (SurfaceMode::Wrap, true, false),
+            (SurfaceMode::Wrap, false, true),
+            (SurfaceMode::Wrap, true, true),
+            (SurfaceMode::Project, true, false),
+            (SurfaceMode::Project, false, false),
+        ] {
+            let stamp = StampObject {
+                placement: Placement::Projected(Projector { mode, steady, wrap: WrapOptions { jump_gaps, overlap: false }, ..p }),
+                ..base.clone()
+            };
+            let v = json_of(&stamp);
+            assert_eq!(v["placement"].get("wrap_steady").is_some(), steady, "{mode:?} steady {steady}");
+            if steady {
+                assert_eq!(v["placement"]["wrap_steady"], serde_json::json!(true));
+            }
+            let back: StampEntry = serde_json::from_str(&serde_json::to_string_pretty(&v).unwrap()).unwrap();
+            assert_eq!(back.to_stamp(), stamp, "{mode:?} steady {steady}: every field back bit for bit");
+            assert!(back.placement.unknown_features().is_empty());
+            // Without the key: the flag is off and nothing else changes.
+            let mut without = v.clone();
+            without["placement"].as_object_mut().unwrap().remove("wrap_steady");
+            let old: StampEntry = serde_json::from_value(without).unwrap();
+            let Placement::Projected(q) = old.to_stamp().placement else { panic!("a projected placement") };
+            assert_eq!(q, Projector { steady: false, ..match stamp.placement { Placement::Projected(s) => s, _ => unreachable!() } });
+        }
+        // A reader without the field (the placement entry before S1): the key is ignored, no error.
+        #[derive(Deserialize)]
+        #[serde(tag = "space", rename_all = "snake_case")]
+        #[expect(dead_code, reason = "only deserialized")]
+        enum PreS1Placement {
+            Projected {
+                origin: [f32; 3],
+                rotation: [f32; 4],
+                half_size: [f32; 2],
+                depth_front: f32,
+                depth_back: f32,
+                angle_start_deg: f32,
+                angle_end_deg: f32,
+                backface_cull: bool,
+                occlusion: bool,
+                flip_x: bool,
+                flip_y: bool,
+                #[serde(default)]
+                mode: String,
+                #[serde(default)]
+                wrap_gaps: bool,
+                #[serde(default)]
+                wrap_overlap: bool,
+            },
+        }
+        let steady = StampObject { placement: Placement::Projected(Projector { mode: SurfaceMode::Wrap, steady: true, ..p }), ..base.clone() };
+        let v = json_of(&steady);
+        let old: PreS1Placement = serde_json::from_value(v["placement"].clone()).expect("an older reader loads it");
+        let PreS1Placement::Projected { mode, .. } = old;
+        assert_eq!(mode, "wrap");
     }
 }

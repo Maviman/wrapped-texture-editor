@@ -35,6 +35,7 @@ pub mod document;
 pub mod error;
 pub mod export;
 pub mod fill;
+pub mod footprint;
 pub mod history;
 pub mod ids;
 pub mod image_io;
@@ -103,6 +104,7 @@ pub use doc_stickers::{STYLE_LABEL, ShareScope, StampPicture, StickerCaches, Sti
 pub use document::*;
 pub use error::*;
 pub use fill::*;
+pub use footprint::*;
 pub use history::*;
 pub use ids::*;
 pub use image_io::*;

@@ -642,6 +642,16 @@ pub(crate) fn wrap_uv(uv: Vec2) -> Vec2 {
     Vec2::new(uv.x.rem_euclid(1.0), uv.y.rem_euclid(1.0))
 }
 
+/// Steady wrap (STEADY_WRAP_PLAN 3.2): the surface frame of a steady wrapped stamp under `ray` in a 3D view: the
+/// footprint probe's origin and normal across the picture (`m` = the smaller half size of the picture as baked; the
+/// view's camera gives the two directions across the ray). `None` when the ray hits nothing. Used by the Transform
+/// tool's body drag of a steady stamp and by the Stamp and Text tools' placement and hover in Wrap with Steady wrap.
+pub(crate) fn steady_frame(doc: &Document, xf: &ViewXform, ray: &wte_core::Ray, m: f32) -> Option<(Vec3, Vec3)> {
+    let (right, up, _) = xf.camera.basis();
+    let probe = doc.footprint_probe(ray, right, up, m)?;
+    Some((probe.origin, probe.normal))
+}
+
 #[cfg(test)]
 pub(crate) mod test_support {
     //! Headless fixtures for the tool tests: an app state with the sphere sample and the transforms of the two
@@ -653,8 +663,12 @@ pub(crate) mod test_support {
 
     /// App state with an open sample document (the session as `install_document` sets it up).
     pub(crate) fn state_with(kind: SampleKind) -> AppState {
+        state_with_doc(Document::sample(kind))
+    }
+
+    /// App state with `doc` open (steady wrap tests: models of `wte_core::samples` through `testutil::doc_from_raw`).
+    pub(crate) fn state_with_doc(doc: Document) -> AppState {
         let mut state = AppState::new(Prefs::default(), true);
-        let doc = Document::sample(kind);
         let mut camera = OrbitCamera { yaw: 0.0, pitch: 0.0, ..OrbitCamera::default() };
         camera.frame(doc.mesh.bounds);
         state.session = Some(Session {

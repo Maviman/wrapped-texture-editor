@@ -189,6 +189,7 @@ flattened, 50 % Multiply within 2/255. `tools/round3_audit/sweep.ps1` runs a job
 | `WTE_STROKE_LOG=1` | brush phase probe: one line per slow sample and a `brush stroke probe:` line per stroke |
 | `WTE_SYNC_FINAL_BAKES=1` | old behaviour: Final stamp bakes on the UI thread (round 5 moved them to a worker) |
 | `WTE_STAMP_MODE=wrap` | new stamps start in Wrap (for like-for-like timing runs) |
+| `WTE_WRAP_LAYOUT=centre` | steady wrap (`docs/plans/STEADY_WRAP_PLAN.md`): the tools' "Steady wrap" starts off, so new wrapped stamps are laid as before (the identity sweep's legacy run, plan 5 S6 (b) step 2); the drag lock is not switched off by it |
 | `WTE_COMPANION_PORT`, `WTE_COMPANION_TEST_CODE`, `WTE_COMPANION_AUTO_ALLOW=1`, `WTE_COMPANION_EXPECT_SESSIONS`, `WTE_COMPANION_ADB_SERIAL`, `WTE_COMPANION_LINGER_MS` | branch `companion`, scenario `companion_host` only (`--screenshot` runs): test port (47811), fixed pairing code, allow confirm requests at once, sessions to wait for, the one adb serial the watcher may address, ms to keep serving after the asserts (`docs/notes/companion/desktop.md`) |
 | `WTE_PEN_SUBCLASS=1` | branch `pen-input`: installs the pen window-procedure subclass in a self-test run too (it is always installed in a normal run); proves it does no harm; what it queues is dropped |
 | `WTE_OLE=1` | stickers P10a: registers WTE's own OLE drop target on the window in a self-test run too (it replaces winit's in every normal run); proves it does no harm; what a real drag queues is dropped (the scenario's `Step::Drop` still works). P10b: also installs the key subclass (Ctrl+V / Shift+Insert); a real key chord is dropped too. A self-test run never uses the Windows clipboard, with or without it (the log says "clipboard: in memory"). P11: a self-test run's drag out always goes to the recorder (the test port), never to `DoDragDrop`, with or without it |
@@ -354,6 +355,22 @@ before placing, the shared-picture question, Export Picture, the five tabs; pain
 selections and cut-out (part 3); layout, text, shapes, adjustments and the library (part 4); and the chapter "Working
 with PhotoCraft" (P9a: hand tests 1-6 and 14 of plan 8.7 with the real PhotoCraft).
 
+### 5.5 Steady wrap (branch `stickers`, `docs/plans/STEADY_WRAP_PLAN.md`)
+
+The user's request (2026-11-30): a wrapped sticker dragged over a low-poly or jagged model turns by itself; keep its
+angle locked while it moves, and make the wrap independent of where the picture's centre is (a round design on a dome
+with an antenna). Decisions D1-D12 in section 6; design `docs/notes/wraplock/`; packages E0 -> S1 -> S2 -> S3 -> S4 ->
+(S5 decision) -> S6 -> gate, each with a builder and a checker (notes `docs/notes/wraplock/build-*.md`, `check-*.md`).
+
+- **E0** (measure first, 5d19a39): baselines and frozen limits in `docs/notes/wraplock/e0.md`; the E0 exe
+  `target\wraplock\bin\wte_e0.exe` and its identity / sweep17 baselines under `target\wraplock\baseline\`. Spike
+  verdict: **no-go for S3 as planned** (main session to answer before S3).
+- **S1** (the drag, the flag, the file, the panel): every wrapped stamp's body drag is screen-locked
+  (`Projector::moved_locked`); new wrapped stamps carry `Projector::steady` (manifest `wrap_steady`, `required_reader`
+  4), placed and dragged on the footprint probe (`Document::footprint_probe`: a robust normal over the footprint, a cursor
+  on a rod puts the frame at the rod's foot); checkbox "Steady wrap" for the tools and a selected 3D stamp. The layout
+  ignores the flag until S2 (a steady stamp bakes like a legacy one). `docs/notes/wraplock/build-S1.md`.
+
 ### 5.1 Round 8 (branch `round8-wip`) — failed its gate, kept for a round 9
 
 Plan `docs/plans/ROUND8_PLAN.md` (user answers in its section 12), report `docs/reports/ROUND8_GATE_REPORT.md`,
@@ -409,6 +426,20 @@ shares texels with its mirror half); ABeautifulGame's blobs on other pieces come
   upper tab** (Tool | Color | Texture sets | Objects | Sticker; two rows when one does not fit the panel), linked texture
   paint layers built (P12), paste follows the pointer, Sticker-view keys with X for Text, S1 / S2 only if P0-P13 are
   green, version 0.4.0 but no tag / release / merge until the user's hand tests (5.4).
+- Steady wrap (2026-11-30, `docs/notes/wraplock/DESIGN.md` section 8, `docs/plans/STEADY_WRAP_PLAN.md` 0.1): the drag
+  angle is locked **to the screen** (turning the camera between drags does not turn it) (D1); only wrapped stamps get the
+  steady drag, projected ones behave exactly as before (D2); wrapped stamps of saved projects keep their look, get the
+  steady drag the next time they are moved, and have a per-stamp checkbox **"Steady wrap"** (off for them, on for every
+  new wrapped stamp; no "apply to all") (D3, D4); a small raised part under the picture shows the picture's middle
+  pressed onto it (D5), "small" is fixed (up to a fifth of the picture's area, clearly above the surface's roughness; no
+  slider) (D6); a separate antenna with Jump small gaps off: the picture goes onto the dome round it (D7); cube corners,
+  thin tubes, a picture over most of a ball keep today's layout with the steady drag (D8); the Rotation number is left
+  as it is (D9); up to about 10 % slower wrapping accepted, new reference pictures after review, a free solve (S5) only
+  if the measurements need it **and** the user says yes (D10); built on `stickers`, lands with v0.4.0, no format bump
+  (D11); text stamps the same, the text line stays straight (D12). Main session: the flag lives on `Projector`
+  (manifest key `wrap_steady`); Project -> Wrap sets Steady wrap on; a separate antenna with Jump on is pressed by
+  projection; steady pictures within 25 % of square take the x spine axis; older unreleased format-4 builds dropping
+  the flag is acceptable.
 - Brush speed (after round 7): on the old CPU-only laptop the remaining lag (Size 50 trails 0.5-0.8 s, Size 512
   keeps painting 2-4 s after release on ABeautifulGame) was accepted ("only so much you can do without a GPU").
   **The new machine has a GPU — ask the user whether a GPU brush is now wanted** before planning one.
@@ -446,6 +477,13 @@ shares texels with its mirror half); ABeautifulGame's blobs on other pieces come
    19, 21, 23, 24 or "land, tests owed"); everything said about the latest PhotoCraft (read at HEAD only) and about
    Photoshop CC 2019 (plan 13.7 A1-A8) is unverified until those tests; S1 (GrabCut) / S2 (live PNG copy, watch folder)
    are not built; the gate has not run. Open minors are in `docs/notes/sticker/check-P*.md`.
+
+8. **Steady wrap (branch `stickers`, 5.5):** S2-S6 and the gate to come; the S3 go / no-go is with the main session
+   (e0.md section 4); S5 (free solve) is not built without the user's OK; hand tests 26-29 come with S6. S1 leftovers:
+   the probe's dead band holds bit for bit only for views within about 20 degrees of the surface normal (at 45 degrees
+   the probe's normal is up to 1.1 degrees off the hit's on a smooth ball; the frozen test is head-on); `Bvh::raycast`
+   misses a ray running exactly along a shared edge (E0's smooth-ball point 12, the dome's z = 0 meridian), which the
+   tests avoid; build-S1.md lists the numbers.
 
 ## 9. Things for the new session to look over and confirm
 

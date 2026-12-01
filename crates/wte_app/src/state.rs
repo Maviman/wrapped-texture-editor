@@ -1073,10 +1073,16 @@ pub struct StampSettings {
     /// serialized.
     #[serde(skip)]
     pub styles: StyleStack,
+    /// Steady wrap (STEADY_WRAP_PLAN 2.2): new wrapped stamps and texts get `Projector::steady` (the "Steady wrap"
+    /// checkbox of the tools, shared by the Stamp and the Text tool like `mode`). Default on; session state, never
+    /// serialized; `WTE_WRAP_LAYOUT=centre` turns it off at start (`wrap_layout_from_env`, for the identity sweep).
+    #[serde(skip)]
+    pub steady: bool,
 }
 
 impl Default for StampSettings {
-    /// No source, 15% size, no rotation, no project-through, Project mode with the default Wrap options.
+    /// No source, 15% size, no rotation, no project-through, Project mode with the default Wrap options, Steady wrap
+    /// on.
     fn default() -> StampSettings {
         StampSettings {
             source: StampToolSource::None,
@@ -1087,8 +1093,16 @@ impl Default for StampSettings {
             mode: SurfaceMode::Project,
             wrap: WrapOptions::default(),
             styles: StyleStack::default(),
+            steady: true,
         }
     }
+}
+
+/// Steady wrap (STEADY_WRAP_PLAN 2.2): the tools' "Steady wrap" at start from the value of `WTE_WRAP_LAYOUT` (a
+/// measuring aid for the identity sweep): "centre" (any case, spaces ignored) gives `false` (new wrapped stamps are
+/// laid as by earlier versions), anything else or no value gives `true`.
+pub(crate) fn wrap_layout_from_env(value: Option<&str>) -> bool {
+    !matches!(value, Some(v) if v.split_whitespace().collect::<String>().eq_ignore_ascii_case("centre"))
 }
 
 /// Round 6 (R6-2): the start mode of new 3D stamps from the value of `WTE_STAMP_MODE` (a measuring aid): "wrap" (any
@@ -2047,6 +2061,26 @@ mod tests {
         assert!(json["stamp"].get("mode").is_none() && json["stamp"].get("wrap").is_none(), "{json}");
         let back = round_trip(&tools);
         assert_eq!((back.stamp.mode, back.stamp.wrap), (SurfaceMode::Project, WrapOptions::default()));
+    }
+
+    /// Steady wrap (STEADY_WRAP_PLAN 2.2): `WTE_WRAP_LAYOUT=centre` (any case, spaces ignored) turns the tools'
+    /// Steady wrap off at start, anything else leaves it on; the setting is session state (not in the preferences) and
+    /// on in a new session.
+    #[test]
+    fn wrap_layout_env_switch_and_session_only_steady() {
+        assert!(wrap_layout_from_env(None));
+        assert!(!wrap_layout_from_env(Some("centre")));
+        assert!(!wrap_layout_from_env(Some(" Centre ")));
+        assert!(!wrap_layout_from_env(Some("CEN TRE")));
+        assert!(wrap_layout_from_env(Some("center")));
+        assert!(wrap_layout_from_env(Some("steady")));
+        assert!(wrap_layout_from_env(Some("")));
+        assert!(ToolSettings::default().stamp.steady);
+        let mut tools = ToolSettings::default();
+        tools.stamp.steady = false;
+        let json = serde_json::to_value(&tools).unwrap();
+        assert!(json["stamp"].get("steady").is_none(), "{json}");
+        assert!(round_trip(&tools).stamp.steady, "a new session starts with Steady wrap on");
     }
 
     #[test]

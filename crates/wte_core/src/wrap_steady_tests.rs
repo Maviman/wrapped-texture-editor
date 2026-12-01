@@ -542,7 +542,8 @@ pub(crate) fn dome_layout_diff(mesh_a: &MeshData, a: &WrapParam, mesh_b: &MeshDa
 /// Everything of a parameterization except its build time, hashed (`sphere_check::print_of`); S1-S3 add `SteadyInfo`
 /// and `pressed` when they exist.
 pub(crate) fn steady_fingerprint(w: &WrapParam) -> u64 {
-    sphere_check::print_of(Some(w))
+    // S1: plus the steady path's diagnostics (all default until S2 / S3 fill them).
+    crate::math::fnv1a64(sphere_check::print_of(Some(w)), format!("{:?}", w.steady_info()).as_bytes())
 }
 
 #[test]
@@ -1797,3 +1798,570 @@ fn measure_e0_spike_tessellation() {
         }
     }
 }
+
+// ======================================================================================================================
+// S1 (STEADY_WRAP_PLAN 5 S1): the screen-locked drag, the footprint probe, the flag, the file, the reuse key.
+// ======================================================================================================================
+
+use crate::footprint::{FootprintProbe, probe_detail};
+use crate::stamp_bake::LOCK_MIN_FACING;
+use crate::testutil::XorShift;
+
+/// The screen direction of `d` at a point seen along the ray direction `v` by the camera `cam` (perspective too: the
+/// image-plane motion of the point moved along `d`), radians clockwise from screen up.
+pub(crate) fn screen_dir_along(d: Vec3, v: Vec3, cam: &Cam) -> f64 {
+    let (d, v, f) = (d.as_dvec3(), v.as_dvec3(), cam.forward.as_dvec3());
+    let img = d - v * (d.dot(f) / v.dot(f));
+    img.dot(cam.right.as_dvec3()).atan2(img.dot(cam.up.as_dvec3()))
+}
+
+/// The lock of a drag as `TransformTool::start` takes it (plan 3.1): the start frame's up seen along the press ray
+/// `v0`, as a direction in the camera plane; the right direction when the up points along the view (`true`).
+pub(crate) fn lock_of(p: &Projector, v0: Vec3, cam: &Cam) -> (Vec3, bool) {
+    let (right, up, _) = p.axes();
+    let f = cam.forward;
+    let on_screen = |a: Vec3| {
+        let w0 = a - v0 * (a.dot(f) / v0.dot(f));
+        Vec2::new(w0.dot(cam.right), w0.dot(cam.up))
+    };
+    let s = on_screen(up);
+    let (s, from_right) = if s.length() >= 1e-4 { (s, false) } else { (on_screen(right), true) };
+    let s = s.normalize();
+    (cam.right * s.x + cam.up * s.y, from_right)
+}
+
+/// One locked drag frame (`moved_locked` / `moved_locked_right`).
+pub(crate) fn locked(p: &Projector, at: Vec3, n: Vec3, lock: (Vec3, bool), v: Vec3) -> Option<Projector> {
+    if lock.1 { p.moved_locked_right(at, n, lock.0, v) } else { p.moved_locked(at, n, lock.0, v) }
+}
+
+fn unit_vec(rng: &mut XorShift) -> Vec3 {
+    loop {
+        let v = Vec3::new(rng.next_f32() * 2.0 - 1.0, rng.next_f32() * 2.0 - 1.0, rng.next_f32() * 2.0 - 1.0);
+        if (0.1..=1.0).contains(&v.length()) {
+            return v.normalize();
+        }
+    }
+}
+
+/// How far two frames' axes lie apart (the largest of the three chord lengths: the angle in radians for small
+/// angles; `angle_between` of nearly equal f32 vectors is not resolved below about 3e-4).
+fn frame_gap(a: &Projector, b: &Projector) -> f32 {
+    let (ar, au, ao) = a.axes();
+    let (br, bu, bo) = b.axes();
+    [ar.distance(br), au.distance(bu), ao.distance(bo)].into_iter().fold(0.0f32, f32::max)
+}
+
+/// An angle difference wrapped into (-pi, pi].
+fn wrap_rad(a: f64) -> f64 {
+    (a + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI
+}
+
+/// `steady_moved_locked_keeps_the_screen_angle` (plan S1): 1,000 seeded random cameras, start frames, normals and view
+/// rays, half of them perspective rays: the new frame shows the start frame's up (or right) at the same screen angle
+/// within 1e-4 rad; `None` below `LOCK_MIN_FACING`; at the start point with the start normal the start frame comes
+/// back within 1e-6.
+#[test]
+fn steady_moved_locked_keeps_the_screen_angle() {
+    let mut rng = XorShift::new(0x5ead_10c4);
+    let (mut nones, mut worst, mut back_worst) = (0, 0.0f64, 0.0f32);
+    for i in 0..1000 {
+        let f = unit_vec(&mut rng);
+        let cam = Cam::looking(f, if f.y.abs() > 0.9 { Vec3::X } else { Vec3::Y });
+        let perspective = i % 2 == 1;
+        let ray = |rng: &mut XorShift| -> Vec3 {
+            if perspective {
+                (cam.forward + cam.right * (rng.next_f32() - 0.5) * 1.2 + cam.up * (rng.next_f32() - 0.5) * 1.2).normalize()
+            } else {
+                cam.forward
+            }
+        };
+        let v0 = ray(&mut rng);
+        // A start normal facing the viewer, a start frame turned at random.
+        let mut n0 = unit_vec(&mut rng);
+        if n0.dot(v0) > -0.2 {
+            n0 = (n0 - v0 * (n0.dot(v0) + 0.2 + rng.next_f32() * 0.8)).normalize();
+        }
+        let pos = Vec3::new(rng.next_f32(), rng.next_f32(), rng.next_f32()) * 4.0 - 2.0;
+        let start = wrapped(pos, n0, unit_vec(&mut rng), Vec2::new(0.3, 0.2)).rotated(rng.next_f32() * 6.3);
+        let lock = lock_of(&start, v0, &cam);
+        assert!(!lock.1, "a facing frame shows its up on the screen");
+        let back = locked(&start, start.origin, start.axes().2, lock, v0).expect("the start frame");
+        back_worst = back_worst.max(frame_gap(&back, &start));
+        assert!(frame_gap(&back, &start) <= 1e-6, "case {i}: the start frame comes back ({})", frame_gap(&back, &start));
+        assert_eq!(back.origin, start.origin);
+        let want = screen_dir_along(lock.0, cam.forward, &cam);
+        for _ in 0..3 {
+            let v = ray(&mut rng);
+            let n = unit_vec(&mut rng);
+            let at = Vec3::new(rng.next_f32(), rng.next_f32(), rng.next_f32()) * 4.0 - 2.0;
+            match locked(&start, at, n, lock, v) {
+                None => {
+                    nones += 1;
+                    assert!(v.dot(n).abs() < LOCK_MIN_FACING, "case {i}: no frame at |v.n| {}", v.dot(n).abs());
+                }
+                Some(q) => {
+                    assert!(v.dot(n).abs() >= LOCK_MIN_FACING, "case {i}: a frame below LOCK_MIN_FACING");
+                    let (right, up, out) = q.axes();
+                    assert!(
+                        out.distance(n) < 1e-5 && right.dot(up).abs() < 1e-5 && right.cross(up).distance(out) < 1e-5,
+                        "case {i}: an orthonormal right-handed frame on n"
+                    );
+                    assert_eq!(
+                        (q.origin, q.half_size, q.mode, q.wrap, q.steady, q.flip_x),
+                        (at, start.half_size, start.mode, start.wrap, start.steady, start.flip_x)
+                    );
+                    let axis = if lock.1 { right } else { up };
+                    let err = wrap_rad(screen_dir_along(axis, v, &cam) - want);
+                    worst = worst.max(err.abs());
+                    assert!(err.abs() <= 1e-4, "case {i}: screen angle off by {err} rad (perspective {perspective})");
+                }
+            }
+        }
+    }
+    println!("screen angle worst {worst:.2e} rad, start frame back worst {back_worst:.2e} rad, {nones} edge-on (None)");
+    assert!(nones > 20, "the edge-on branch is exercised ({nones} None)");
+}
+
+/// The right-locked branch (plan 3.1: the start frame's up along the view ray): a frame whose up is exactly the press
+/// ray's direction projected into its surface while that ray grazes the surface gives a screen up of length zero, so
+/// the lock takes the right direction; it keeps the right direction's screen angle.
+#[test]
+fn steady_moved_locked_right_branch() {
+    let cam = Cam::looking(Vec3::NEG_Z, Vec3::Y);
+    let v0 = cam.forward;
+    // The surface contains the view direction: its up is along the view, its right across the screen.
+    let n0 = Vec3::X;
+    let up = Vec3::NEG_Z;
+    let start = Projector { rotation: glam::Quat::from_mat3(&glam::Mat3::from_cols(up.cross(n0), up, n0)).normalize(), ..wrapped(Vec3::ZERO, n0, up, Vec2::splat(0.2)) };
+    let lock = lock_of(&start, v0, &cam);
+    assert!(lock.1, "the up direction has no screen direction: the right is locked");
+    let want = screen_dir_along(lock.0, v0, &cam);
+    for n in [Vec3::new(0.3, 0.2, 1.0), Vec3::new(-0.5, 0.1, 0.8), Vec3::new(0.0, -0.7, 0.7)] {
+        let q = locked(&start, Vec3::ONE, n, lock, v0).expect("a frame");
+        let (right, up, out) = q.axes();
+        assert!(out.distance(n.normalize()) < 1e-5 && right.cross(up).distance(out) < 1e-5);
+        assert!(wrap_rad(screen_dir_along(right, v0, &cam) - want).abs() <= 1e-4);
+    }
+}
+
+/// The view rays of a perspective eye through the points of a pentagon of `radius` degrees round +Z on `model`.
+fn pentagon_hits(model: &Model, radius: f32, eye: Vec3) -> Vec<(Ray, Hit)> {
+    (0..5)
+        .map(|k| {
+            let a = (72.0 * k as f32).to_radians();
+            let r = radius.to_radians();
+            let d = Vec3::new(r.sin() * a.cos(), r.sin() * a.sin(), r.cos()).normalize();
+            let ray = Ray::new(eye, d - eye);
+            let hit = cast(model, &ray).expect("a hit");
+            (ray, hit)
+        })
+        .collect()
+}
+
+/// `steady_moved_locked_drags_compose` (plan S1, e0.md: the pentagon of 20 degrees round +Z on `uv_sphere(64, 32)`):
+/// five locked drags under one (perspective) camera round a closed loop give the start frame back within 1e-5 rad;
+/// the old rule (`moved_to`) leaves at least 2e-2 rad (the loop's spherical excess, 0.2928).
+#[test]
+fn steady_moved_locked_drags_compose() {
+    let model = Model::new(samples::uv_sphere(64, 32, 1.0), 64);
+    let eye = Vec3::new(0.3, -0.2, 6.0);
+    let cam = Cam::looking(-eye, Vec3::Y);
+    for radius in [20.0f32, 40.0] {
+        let hits = pentagon_hits(&model, radius, eye);
+        let first = hits[0].1;
+        let p0 = wrapped(first.position, first.normal, Vec3::Y, Vec2::new(0.4, 0.2));
+        let (mut new, mut old) = (p0, p0);
+        for k in 1..=5 {
+            let (from, (ray, h)) = (hits[k - 1].0, hits[k % 5]);
+            // One drag: pressed on the stamp (the press ray through its centre), released at the next point.
+            let lock = lock_of(&new, from.dir, &cam);
+            new = locked(&new, h.position, h.normal, lock, ray.dir).expect("a frame");
+            old = old.moved_to(h.position, h.normal);
+        }
+        let left = |p: &Projector| {
+            let (u0, u5, n) = (p0.axes().1, p.axes().1, first.normal);
+            u0.cross(u5).dot(n).atan2(u0.dot(u5))
+        };
+        let (l_new, l_old) = (left(&new), left(&old));
+        println!("loop of {radius} degrees: locked {l_new:.2e} rad, moved_to {l_old:.5} rad");
+        assert!(l_new.abs() <= 1e-5, "{radius}: the locked drags leave {l_new} rad");
+        assert!(frame_gap(&new, &p0) <= 1e-5);
+        assert!(l_old.abs() >= 2e-2, "{radius}: the old rule leaves only {l_old} rad");
+    }
+}
+
+/// `steady_moved_locked_has_no_pole` (plan S1): 360 positions on a circle round the top of the dome and 101 on lines
+/// beside and through it, seen from straight above by a perspective eye: every frame is made and the screen angle of
+/// the up direction moves by at most 1e-4 rad from one position to the next.
+#[test]
+fn steady_moved_locked_has_no_pole() {
+    let model = Model::new(samples::dome_antenna(Antenna::None), 64);
+    let eye = Vec3::new(0.0, 4.0, 0.0);
+    let cam = Cam::looking(Vec3::NEG_Y, Vec3::NEG_Z);
+    let ray_at = |x: f32, z: f32| Ray::new(eye, Vec3::new(x, 1.0, z) - eye);
+    let circle: Vec<(f32, f32)> = (0..=360).map(|k| (k as f32).to_radians()).map(|a| (0.05 * a.cos(), 0.05 * a.sin())).collect();
+    let line = |z: f32| -> Vec<(f32, f32)> { (0..=100).map(|k| (-0.1 + 0.002 * k as f32, z)).collect() };
+    for (name, points) in [("circle", circle), ("line", line(0.013)), ("line through the pole", line(0.0))] {
+        let r0 = ray_at(points[0].0, points[0].1);
+        let h0 = cast(&model, &r0).unwrap();
+        let start = wrapped(h0.position, h0.normal, Vec3::NEG_Z, Vec2::splat(0.3)).rotated(0.7);
+        let lock = lock_of(&start, r0.dir, &cam);
+        let (mut last, mut step) = (None::<f64>, 0.0f64);
+        for &(x, z) in &points {
+            let ray = ray_at(x, z);
+            let hit = cast(&model, &ray).expect("a hit");
+            let p = locked(&start, hit.position, hit.normal, lock, ray.dir).expect("a frame at every position");
+            let a = screen_dir_along(p.axes().1, ray.dir, &cam);
+            if let Some(l) = last {
+                step = step.max(wrap_rad(a - l).abs());
+            }
+            last = Some(a);
+        }
+        println!("{name}: largest step {step:.2e} rad");
+        assert!(step <= 1e-4, "{name}: a step of {step} rad");
+    }
+}
+
+/// `steady_probe_on_a_smooth_ball_is_the_hit` (plan S1, frozen by E0 for head-on views): at 64 points of
+/// `uv_sphere(64, 32)` seen head-on the probe gives the hit's normal and position bit for bit (the dead band). The
+/// points are E0's turned by 0.37 of a segment: E0's points lie on whole segments, so every view ray runs exactly along
+/// a meridian edge of the ball, and at two of them (point 12 among them) `Bvh::raycast` hits neither triangle of the
+/// edge (a crack of the ray test) and the centre ray goes through to the far side; the probe then rightly drops that
+/// sample (S1: 62 of 64 at E0's points; E0's prototype reported 64).
+#[test]
+fn steady_probe_on_a_smooth_ball_is_the_hit() {
+    let model = Model::new(samples::uv_sphere(64, 32, 1.0), 64);
+    let caster = |r: &Ray| cast(&model, r);
+    for k in 0..64 {
+        let a = std::f32::consts::TAU * (k as f32 + 0.37) / 64.0;
+        let d = Vec3::new(a.cos() * 0.8, 0.35 * (3.0 * a).sin(), a.sin() * 0.8).normalize();
+        let cam = Cam::looking(-d, Vec3::Y);
+        let ray = cam.ray_through(d, 5.0);
+        let hit = cast(&model, &ray).expect("a hit");
+        let pr = probe_detail(&caster, &ray, cam.right, cam.up, 0.2).expect("a probe");
+        assert!(!pr.fallback && !pr.probe.centre_dropped, "point {k}: {:?}", pr.probe);
+        assert_eq!(pr.probe.normal.to_array().map(f32::to_bits), hit.normal.to_array().map(f32::to_bits), "point {k}: the hit normal");
+        assert_eq!(pr.probe.origin.to_array().map(f32::to_bits), hit.position.to_array().map(f32::to_bits), "point {k}: the hit position");
+    }
+}
+
+/// `steady_probe_averages_facets` (plan S1; factor 0.5 frozen by E0): on `faceted(uv_sphere(8, 6))` over the 48
+/// positions of E0's drag line the probe's normal steps at most half as far as the hit's normal.
+#[test]
+fn steady_probe_averages_facets() {
+    let case = drag_cases().into_iter().find(|c| c.name == "faceted uv_sphere(8, 6)").unwrap();
+    let model = Model::new(case.raw.clone(), 64);
+    let hits = drag_line(&|r| cast(&model, r), &case.cam, case.from, case.to, 48);
+    assert_eq!(hits.len(), 48);
+    let caster = |r: &Ray| cast(&model, r);
+    let m = case.half.x.abs().min(case.half.y.abs());
+    let (mut hs, mut ps, mut last) = (0.0f32, 0.0f32, None::<(Vec3, Vec3)>);
+    for (ray, hit) in &hits {
+        let pr = probe_detail(&caster, ray, case.cam.right, case.cam.up, m).expect("a probe");
+        if let Some((hn, pn)) = last {
+            hs = hs.max(hn.angle_between(hit.normal).to_degrees());
+            ps = ps.max(pn.angle_between(pr.probe.normal).to_degrees());
+        }
+        last = Some((hit.normal, pr.probe.normal));
+    }
+    println!("faceted uv_sphere(8, 6): hit normal step {hs:.2}, probe normal step {ps:.2} degrees, ratio {:.3}", ps / hs);
+    assert!(hs > 10.0, "the fixture jumps between facets");
+    assert!(ps <= 0.5 * hs, "the probe's normal steps {ps} against the hit's {hs}");
+}
+
+/// The views of `steady_probe_drops_an_antenna_hit` on `dome_antenna_with(_, r, h)`: (what, camera, aim point).
+pub(crate) fn antenna_views(r: f32, h: f32) -> Vec<(&'static str, Cam, Vec3)> {
+    let foot = (1.0 - r * r).sqrt();
+    let oblique = Cam::looking(Vec3::new(-1.0, -1.0, 0.0), Vec3::Y);
+    vec![
+        ("tip, 45 degrees", oblique, Vec3::new(0.0, foot + h, 0.0)),
+        ("side 0.15 up, 45 degrees", oblique, Vec3::new(r, foot + 0.15, 0.0)),
+        ("side 0.05 up, 45 degrees", oblique, Vec3::new(r, foot + 0.05, 0.0)),
+        ("tip, from straight above", Cam::looking(Vec3::NEG_Y, Vec3::NEG_Z), Vec3::new(0.0, foot + h, 0.0)),
+        ("tip, 30 degrees", Cam::looking(Vec3::new(-0.5, -0.866, 0.0), Vec3::Y), Vec3::new(0.0, foot + h, 0.0)),
+    ]
+}
+
+/// `steady_probe_drops_an_antenna_hit` (plan S1, limits frozen by E0: 4.5 degrees, 1.5 r): on the dome with a welded
+/// and with a separate rod (r 0.04, h 0.3; picture half 0.35), the cursor on the rod's tip and on its side seen from
+/// 45 degrees, and (the main session's addition) on the tip from straight above and from 30 degrees: the centre is
+/// dropped, the normal lies within 4.5 degrees of the dome's normal at the rod's foot (+Y) and the origin within
+/// 1.5 r of the foot. Old path: the hit's normal on the side is 60 degrees or more off.
+#[test]
+fn steady_probe_drops_an_antenna_hit() {
+    let (r, h) = (0.04f32, 0.3f32);
+    let foot = Vec3::new(0.0, (1.0 - r * r).sqrt(), 0.0);
+    for kind in [Antenna::Welded, Antenna::Separate] {
+        let model = Model::new(samples::dome_antenna_with(kind, r, h), 64);
+        let caster = |ray: &Ray| cast(&model, ray);
+        for (what, cam, at) in antenna_views(r, h) {
+            let ray = cam.ray_through(at, 5.0);
+            let hit = cast(&model, &ray).expect("a hit");
+            let pr = probe_detail(&caster, &ray, cam.right, cam.up, 0.35).expect("a probe");
+            let off = pr.probe.normal.angle_between(Vec3::Y).to_degrees();
+            let dist = pr.probe.origin.distance(foot) / r;
+            let old = hit.normal.angle_between(Vec3::Y).to_degrees();
+            println!(
+                "{kind:?} {what}: hit normal {old:.1} off, probe: dropped {}, fallback {}, kept {}, normal {off:.2} off, origin {dist:.2} r from the foot",
+                pr.probe.centre_dropped, pr.fallback, pr.probe.kept
+            );
+            assert!(!pr.fallback && pr.probe.centre_dropped, "{kind:?} {what}: the centre is dropped");
+            assert!(off <= 4.5, "{kind:?} {what}: the normal is {off} degrees off the dome's at the foot");
+            assert!(dist <= 1.5, "{kind:?} {what}: the origin is {dist} r from the foot");
+            if what.starts_with("side") {
+                assert!(old >= 60.0, "{kind:?} {what}: the old path's normal is only {old} degrees off");
+            }
+        }
+    }
+}
+
+/// A dome with a separate rod as two objects (the dome 0, the rod 1) and the dome alone.
+fn dome_and_rod_objects() -> (RawMesh, crate::mesh::RawObjects, RawMesh) {
+    let raw = samples::dome_antenna(Antenna::Separate);
+    let r = 0.04f32;
+    let foot = (1.0f32 - r * r).sqrt();
+    let rod = |t: &crate::mesh::RawTriangle| {
+        let top = t.positions.iter().map(|q| q.y).fold(f32::NEG_INFINITY, f32::max);
+        t.positions.iter().all(|q| Vec2::new(q.x, q.z).length() <= r * 1.0001) && (top > 1.0 + 1e-4 || top < foot - 0.004)
+    };
+    let tri_object: Vec<u32> = raw.triangles.iter().map(|t| u32::from(rod(t))).collect();
+    assert!(tri_object.contains(&1) && tri_object.contains(&0));
+    let dome = RawMesh { triangles: raw.triangles.iter().filter(|t| !rod(t)).cloned().collect(), materials: raw.materials.clone() };
+    (raw, crate::mesh::RawObjects { tri_object, names: vec!["Dome".into(), "Rod".into()] }, dome)
+}
+
+/// `steady_probe_edge_cases` (plan S1): no hit gives `None`; fewer than 7 hits (a picture hanging over the corner of a
+/// plate) and a thin rod alone give the hit itself; a hidden object is not sampled (the probe through `Document`
+/// with the rod hidden equals the probe on the dome alone).
+#[test]
+fn steady_probe_edge_cases() {
+    let plate = Model::new(rough_field(2, 0.0, 1), 64);
+    let caster = |r: &Ray| cast(&plate, r);
+    let cam = Cam::looking(Vec3::NEG_Z, Vec3::Y);
+    // No hit.
+    assert!(probe_detail(&caster, &cam.ray_through(Vec3::new(3.0, 3.0, 0.0), 5.0), cam.right, cam.up, 0.5).is_none());
+    // Hanging over the plate's corner: fewer than 7 samples hit.
+    let ray = cam.ray_through(Vec3::new(0.97, 0.96, 0.0), 5.0);
+    let hit = cast(&plate, &ray).unwrap();
+    let pr = probe_detail(&caster, &ray, cam.right, cam.up, 0.5).unwrap();
+    assert!(pr.fallback && pr.probe.kept < 7, "kept {}", pr.probe.kept);
+    assert_eq!(pr.probe, FootprintProbe { normal: hit.normal, origin: hit.position, kept: pr.probe.kept, centre_dropped: false });
+    // A thin rod alone, seen from the side.
+    let rod = Model::new(samples::cylinder(16, 0.05, 2.0), 64);
+    let caster = |r: &Ray| cast(&rod, r);
+    let ray = cam.ray_through(rod.mesh.bounds.center(), 5.0);
+    let hit = cast(&rod, &ray).expect("the rod");
+    let pr = probe_detail(&caster, &ray, cam.right, cam.up, 0.35).unwrap();
+    assert!(pr.fallback, "kept {}", pr.probe.kept);
+    assert_eq!((pr.probe.normal, pr.probe.origin, pr.probe.centre_dropped), (hit.normal, hit.position, false));
+    // Hidden objects: the hidden rod is not there for the probe.
+    let (raw, objects, dome) = dome_and_rod_objects();
+    let mut doc = crate::testutil::doc_from_raw_objects(raw, &objects, 64);
+    let alone = crate::testutil::doc_from_raw(dome, 64);
+    let mut seen = 0;
+    for (what, cam, at) in antenna_views(0.04, 0.3) {
+        // Off the plane z = 0 (a meridian edge of the dome, which the ray test does not hit on either side).
+        let ray = cam.ray_through(at + Vec3::new(0.0, 0.0, 0.0031), 5.0);
+        let with_rod = doc.footprint_probe(&ray, cam.right, cam.up, 0.35).unwrap();
+        doc.set_hidden_objects(&[false, true]).unwrap();
+        let hidden = doc.footprint_probe(&ray, cam.right, cam.up, 0.35).unwrap();
+        doc.set_hidden_objects(&[false, false]).unwrap();
+        let dome_only = alone.footprint_probe(&ray, cam.right, cam.up, 0.35).unwrap();
+        assert_eq!(hidden, dome_only, "{what}: the hidden rod is passed through");
+        seen += usize::from(with_rod != dome_only);
+    }
+    assert!(seen >= 4, "the rod changes the probe when it is shown ({seen} views)");
+}
+
+/// `steady_probe_is_deterministic` (plan S1): every probe of the drag lines and the rod views, twice, bit for bit.
+#[test]
+fn steady_probe_is_deterministic() {
+    let bits = |p: &FootprintProbe| (p.normal.to_array().map(f32::to_bits), p.origin.to_array().map(f32::to_bits), p.kept, p.centre_dropped);
+    let mut n = 0;
+    for case in drag_cases() {
+        let model = Model::new(case.raw.clone(), 64);
+        let caster = |r: &Ray| cast(&model, r);
+        let m = case.half.x.abs().min(case.half.y.abs());
+        for (ray, _) in drag_line(&|r| cast(&model, r), &case.cam, case.from, case.to, 48) {
+            let a = crate::footprint::footprint_probe_by(&caster, &ray, case.cam.right, case.cam.up, m).unwrap();
+            let b = crate::footprint::footprint_probe_by(&caster, &ray, case.cam.right, case.cam.up, m).unwrap();
+            assert_eq!(bits(&a), bits(&b), "{}", case.name);
+            n += 1;
+        }
+    }
+    for kind in [Antenna::Welded, Antenna::Separate] {
+        let model = Model::new(samples::dome_antenna(kind), 64);
+        let caster = |r: &Ray| cast(&model, r);
+        for (_, cam, at) in antenna_views(0.04, 0.3) {
+            let ray = cam.ray_through(at, 5.0);
+            let a = crate::footprint::footprint_probe_by(&caster, &ray, cam.right, cam.up, 0.35).unwrap();
+            let b = crate::footprint::footprint_probe_by(&caster, &ray, cam.right, cam.up, 0.35).unwrap();
+            assert_eq!(bits(&a), bits(&b));
+            n += 1;
+        }
+    }
+    assert!(n > 300, "{n} probes");
+}
+
+/// `steady_required_reader` (plan S1): 4 for a wrapped steady stamp and for a Project stamp that keeps the flag; the
+/// other features keep their numbers (1 / 2 / 3 / 4) without it; a saved file says so and carries the flag back.
+#[test]
+fn steady_required_reader() {
+    use crate::project::required_reader;
+    use crate::stamp::{Placement, StampSource, SurfaceMode};
+    let mut doc = crate::document::Document::sample(crate::SampleKind::Sphere);
+    let img = samples::sample_stamp_image(16);
+    let png = crate::image_io::encode_png(img.width, img.height, &img.data, crate::image_io::PngLevel::Fast).unwrap();
+    let blob = doc.add_image_blob("i.png", std::sync::Arc::from(png)).unwrap();
+    let p = Projector::from_surface(Vec3::new(0.0, 0.0, 1.0), Vec3::Z, Vec3::Y, Vec2::splat(0.2), 0.2);
+    let id = doc.add_stamp("I", StampSource::Image { blob }, Placement::Projected(p), crate::ids::TextureSetId(0)).unwrap();
+    let base = doc.snapshot();
+    let with = |f: &dyn Fn(&mut Projector)| {
+        let mut snap = base.clone();
+        let s = snap.stamps.iter_mut().find(|s| s.id == id).unwrap();
+        let Placement::Projected(mut q) = s.placement else { unreachable!() };
+        f(&mut q);
+        s.placement = Placement::Projected(q);
+        snap
+    };
+    assert_eq!(required_reader(&base), 1, "a projected stamp");
+    assert_eq!(required_reader(&with(&|q| q.mode = SurfaceMode::Wrap)), 3, "wrapped, not steady");
+    assert_eq!(required_reader(&with(&|q| q.wrap.jump_gaps = true)), 3, "a Wrap option kept on a Project stamp");
+    let steady = with(&|q| {
+        q.mode = SurfaceMode::Wrap;
+        q.steady = true;
+    });
+    assert_eq!(required_reader(&steady), 4, "a wrapped steady stamp");
+    assert_eq!(required_reader(&with(&|q| q.steady = true)), 4, "a Project stamp that keeps the flag");
+    // The other features without the flag: a text effect 2, sticker styles 4.
+    let mut fx = base.clone();
+    let mut spec = crate::text::TextSpec::new("x", doc.default_font());
+    spec.fx.slant_deg = 10.0;
+    fx.stamps[0].source = StampSource::Text(spec);
+    assert_eq!(required_reader(&fx), 2, "a text effect");
+    let mut styled = base.clone();
+    styled.stamps[0].styles = crate::sticker::style::StylePreset::Outline.styles([16, 16]);
+    assert_eq!(required_reader(&styled), 4, "sticker styles");
+    // Saved: min_reader_version 4 and the flag back on load.
+    let dir = crate::testutil::temp_dir("steady_required_reader");
+    let path = dir.join("steady.wtep");
+    let options = crate::project::SaveOptions {
+        png: crate::image_io::PngLevel::Fast,
+        write_flattened: false,
+        keep_backup: false,
+        now_unix: 1_650_000_000,
+        app_version: "steady".to_owned(),
+    };
+    crate::project::save(&steady, &path, &options, &crate::progress::NoProgress).unwrap();
+    let manifest = crate::project::read_manifest(&path).unwrap();
+    assert_eq!(manifest.min_reader_version, 4);
+    let loaded = crate::project::load(&path, &crate::progress::NoProgress).unwrap().document;
+    let Placement::Projected(q) = loaded.stamp(id).unwrap().placement else { panic!("a projected stamp") };
+    assert!(q.steady && q.mode == SurfaceMode::Wrap, "the flag comes back");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `steady_is_part_of_the_reuse_key` (plan S1, 1.2 C1): a parameterization made with the flag off does not serve the
+/// same placement with it on, and the reverse; in S1 both layouts are the same (the core layout ignores the flag) and
+/// report the default `SteadyInfo`.
+#[test]
+fn steady_is_part_of_the_reuse_key() {
+    let model = Model::new(samples::uv_sphere(64, 32, 1.0), 256);
+    let src = cells();
+    let hit = cast(&model, &Cam::looking(Vec3::NEG_Z, Vec3::Y).ray_through(Vec3::new(0.1, 0.2, 0.0), 5.0)).unwrap();
+    let off = wrapped(hit.position, hit.normal, Vec3::Y, Vec2::new(0.4, 0.2));
+    let on = Projector { steady: true, ..off };
+    let (w_off, w_on) = (model.param(&src, &off).unwrap(), model.param(&src, &on).unwrap());
+    assert!(w_off.serves(&model.mesh, &off) && !w_off.serves(&model.mesh, &on), "made off, asked on");
+    assert!(w_on.serves(&model.mesh, &on) && !w_on.serves(&model.mesh, &off), "made on, asked off");
+    assert!(!w_off.steady() && w_on.steady());
+    assert_eq!(steady_fingerprint(&w_off), steady_fingerprint(&w_on), "S1: the layout does not use the flag yet");
+    assert_eq!(w_off.steady_info(), crate::wrap_param::SteadyInfo::default());
+    assert_eq!(w_on.steady_info(), crate::wrap_param::SteadyInfo::default());
+}
+
+/// The probe's numbers on E0's fixtures (build-S1.md): the drag lines (step ratio, centre drops, dead band, the
+/// largest angle to the hit normal), the smooth ball seen head-on and obliquely, the rod views and the probe's time.
+#[test]
+#[ignore = "S1 measurement"]
+fn measure_s1_probe() {
+    println!("| fixture | hit.normal step max | probe normal step max | ratio | fallbacks | centre dropped | dead band taken | probe vs hit normal max (deg) | origin vs hit max / m |");
+    println!("|---|---|---|---|---|---|---|---|---|");
+    for case in drag_cases() {
+        let model = Model::new(case.raw.clone(), 64);
+        let hits = drag_line(&|r| cast(&model, r), &case.cam, case.from, case.to, 48);
+        let caster = |r: &Ray| cast(&model, r);
+        let m = case.half.x.abs().min(case.half.y.abs());
+        let (mut hs, mut ps, mut fb, mut dropped, mut band, mut off, mut moved) = (0.0f32, 0.0f32, 0, 0, 0, 0.0f32, 0.0f32);
+        let mut last: Option<(Vec3, Vec3)> = None;
+        for (ray, hit) in &hits {
+            let pr = probe_detail(&caster, ray, case.cam.right, case.cam.up, m).expect("a probe");
+            fb += usize::from(pr.fallback);
+            dropped += usize::from(pr.probe.centre_dropped);
+            band += usize::from(pr.probe.normal == hit.normal);
+            off = off.max(pr.probe.normal.angle_between(hit.normal).to_degrees());
+            moved = moved.max(pr.probe.origin.distance(hit.position) / m);
+            if let Some((hn, pn)) = last {
+                hs = hs.max(hn.angle_between(hit.normal).to_degrees());
+                ps = ps.max(pn.angle_between(pr.probe.normal).to_degrees());
+            }
+            last = Some((hit.normal, pr.probe.normal));
+        }
+        println!("| {} | {hs:.2} | {ps:.2} | {:.3} | {fb} | {dropped} of {} | {band} | {off:.2} | {moved:.3} |", case.name, ps / hs.max(1e-6), hits.len());
+    }
+    let model = Model::new(samples::uv_sphere(64, 32, 1.0), 64);
+    let caster = |r: &Ray| cast(&model, r);
+    for (what, tilt) in [("head-on", 0.0f32), ("20 degrees", 20.0), ("45 degrees", 45.0), ("60 degrees", 60.0)] {
+        let (mut band, mut off) = (0, 0.0f32);
+        for k in 0..64 {
+            let a = std::f32::consts::TAU * k as f32 / 64.0;
+            let d = Vec3::new(a.cos() * 0.8, 0.35 * (3.0 * a).sin(), a.sin() * 0.8).normalize();
+            let side = d.cross(Vec3::Y).normalize();
+            let view = (-d * tilt.to_radians().cos() + side * tilt.to_radians().sin()).normalize();
+            let cam = Cam::looking(view, Vec3::Y);
+            let ray = cam.ray_through(d, 5.0);
+            let hit = cast(&model, &ray).expect("a hit");
+            let pr = probe_detail(&caster, &ray, cam.right, cam.up, 0.2).expect("a probe");
+            band += usize::from(pr.probe.normal == hit.normal && pr.probe.origin == hit.position);
+            off = off.max(pr.probe.normal.angle_between(hit.normal).to_degrees());
+        }
+        println!("control uv_sphere(64, 32), 64 points, view {what} off the normal: dead band {band} of 64, normal off the hit's by {off:.2} degrees at most");
+    }
+    let (r, h) = (0.04f32, 0.3f32);
+    let foot = Vec3::new(0.0, (1.0 - r * r).sqrt(), 0.0);
+    for kind in [Antenna::Welded, Antenna::Separate] {
+        let model = Model::new(samples::dome_antenna_with(kind, r, h), 64);
+        let caster = |ray: &Ray| cast(&model, ray);
+        for (what, cam, at) in antenna_views(r, h) {
+            let ray = cam.ray_through(at, 5.0);
+            let hit = cast(&model, &ray).expect("a hit");
+            let pr = probe_detail(&caster, &ray, cam.right, cam.up, 0.35).expect("a probe");
+            let others = pr.residual.iter().skip(1).filter(|v| v.is_finite()).fold(0.0f64, |a, v| a.max(v.abs()));
+            println!(
+                "| {kind:?} | {what} | hit {:.1} | dropped {} | fallback {} | kept {} | normal {:.2} | origin {:.2} r | centre residual {:.3} m | others {others:.3} m |",
+                hit.normal.angle_between(Vec3::Y).to_degrees(),
+                pr.probe.centre_dropped,
+                pr.fallback,
+                pr.probe.kept,
+                pr.probe.normal.angle_between(Vec3::Y).to_degrees(),
+                pr.probe.origin.distance(foot) / r,
+                pr.residual[0],
+            );
+        }
+    }
+    // The 19 rays and the whole probe (best of 200, microseconds).
+    for (name, raw) in [("Sphere sample uv_sphere(64, 32)", samples::uv_sphere(64, 32, 1.0)), ("dome + welded rod", samples::dome_antenna(Antenna::Welded))] {
+        let model = Model::new(raw, 64);
+        let caster = |r: &Ray| cast(&model, r);
+        let cam = Cam::looking(Vec3::new(-0.2, -0.3, -1.0), Vec3::Y);
+        let c = model.mesh.bounds.center();
+        let centre = cam.ray_through(c + Vec3::Y * 0.3, 2.0 * model.mesh.diag());
+        let m = 0.1 * model.mesh.diag();
+        let us = best_us(200, || {
+            let _ = probe_detail(&caster, &centre, cam.right, cam.up, m);
+        });
+        println!("{name}: probe {us:.1} us ({} rays)", 1 + PROBE_RINGS.iter().map(|r| r.1).sum::<u32>());
+    }
+}
+

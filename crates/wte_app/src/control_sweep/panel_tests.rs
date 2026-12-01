@@ -2678,3 +2678,99 @@ fn the_automatic_split_does_not_depend_on_the_window_sizes_seen_before() {
         assert!((app.state.side_rects.bottom_area.height() - want.1).abs() < 1.0, "{w}x{h}: the Tool tab moved the split: {:?}", app.state.side_rects);
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Steady wrap (STEADY_WRAP_PLAN 2.2, S1): the "Steady wrap" checkbox
+
+/// The selected stamp's "Steady wrap" is greyed out in Project; Project -> Wrap sets it to the tools' setting in the
+/// same one entry; in Wrap each click is one history entry; Wrap -> Project keeps it; a locked stamp's checkbox does
+/// nothing. The tools' checkbox (shared by the Stamp and the Text tool) changes the tools' setting and queues no
+/// action; greyed out in Project.
+#[test]
+fn the_steady_checkbox() {
+    use wte_core::SurfaceMode;
+    for text in [false, true] {
+        let (mut app, id) = transform_app(text);
+        let undo = |app: &PanelApp| app.state.doc().unwrap().history.undo_len();
+        let start = undo(&app);
+        let node = app.reveal_text("Steady wrap");
+        assert!(node.disabled && node.toggled == Some(false), "Project: greyed out and off ({node:?})");
+        assert!(app.reveal_text("Steady wrap").disabled);
+
+        // Project -> Wrap: the tools' Steady wrap (on), one entry.
+        app.click_shown("Wrap");
+        let actions = app.take();
+        assert!(matches!(actions[..], [AppAction::UpdateStampPlacement(s, _, Commit::Final)] if s == id), "{actions:?}");
+        let p = projector_of(&app, id);
+        assert_eq!((p.mode, p.steady), (SurfaceMode::Wrap, true), "text: {text}");
+        assert_eq!(undo(&app), start + 1);
+        app.idle(2);
+        let node = app.reveal_text("Steady wrap");
+        assert!(!node.disabled && node.toggled == Some(true), "{node:?}");
+
+        // A click: one entry each, off and on again.
+        app.click_shown("Steady wrap");
+        let actions = app.take();
+        assert!(matches!(actions[..], [AppAction::UpdateStampPlacement(s, _, Commit::Final)] if s == id), "{actions:?}");
+        assert!(!projector_of(&app, id).steady);
+        assert_eq!(undo(&app), start + 2);
+        app.idle(2);
+        app.click_shown("Steady wrap");
+        assert!(projector_of(&app, id).steady);
+        assert_eq!(undo(&app), start + 3);
+
+        // Wrap -> Project keeps the flag (greyed out, still ticked).
+        app.idle(2);
+        app.click_shown("Project");
+        app.idle(2);
+        let p = projector_of(&app, id);
+        assert_eq!((p.mode, p.steady), (SurfaceMode::Project, true));
+        let node = app.reveal_text("Steady wrap");
+        assert!(node.disabled && node.toggled == Some(true), "{node:?}");
+        // Project -> Wrap with the tools' Steady wrap off: the stamp gets it off.
+        app.state.tools.stamp.steady = false;
+        app.click_shown("Wrap");
+        assert_eq!((projector_of(&app, id).mode, projector_of(&app, id).steady), (SurfaceMode::Wrap, false));
+        assert_eq!(undo(&app), start + 5);
+        // Undo walks back one by one.
+        app.state.doc_mut().unwrap().undo();
+        assert_eq!((projector_of(&app, id).mode, projector_of(&app, id).steady), (SurfaceMode::Project, true));
+        app.take();
+
+        // Locked: nothing to click.
+        app.state.tools.stamp.steady = true;
+        app.click_shown("Wrap");
+        app.take();
+        let layer = app.state.doc().unwrap().stamp_layers(id)[0].1;
+        app.state.doc_mut().unwrap().set_layer_locked(layer, true).unwrap();
+        app.idle(2);
+        let before = (undo(&app), projector_of(&app, id));
+        assert!(app.reveal_text("Steady wrap").disabled, "disabled on a locked stamp");
+        app.click_shown("Steady wrap");
+        assert!(app.take().is_empty());
+        assert_eq!((undo(&app), projector_of(&app, id)), before);
+    }
+
+    // The tools: shared by the Stamp and the Text tool, no action.
+    let mut app = PanelApp::new(sample_state(SampleKind::Sphere));
+    app.state.tool = ToolKind::Stamp;
+    app.idle(2);
+    assert!(app.state.tools.stamp.steady, "on by default");
+    let node = app.reveal_text("Steady wrap");
+    assert!(node.disabled && node.toggled == Some(true), "Project: greyed out ({node:?})");
+    app.click_shown("Wrap");
+    app.idle(2);
+    assert!(!app.reveal_text("Steady wrap").disabled);
+    app.click_shown("Steady wrap");
+    assert!(!app.state.tools.stamp.steady);
+    assert!(app.take().is_empty(), "the tool settings queue nothing");
+    app.state.tool = ToolKind::Text;
+    app.state.tools.text.content = "STEADY".to_owned();
+    app.idle(3);
+    let node = app.reveal_text("Steady wrap");
+    assert!(!node.disabled && node.toggled == Some(false), "the Text tool shows the shared setting ({node:?})");
+    app.click_shown("Steady wrap");
+    assert!(app.state.tools.stamp.steady);
+    let actions: Vec<AppAction> = app.take().into_iter().filter(|a| !matches!(a, AppAction::LoadFontSamples)).collect();
+    assert!(actions.is_empty(), "{actions:?}");
+}

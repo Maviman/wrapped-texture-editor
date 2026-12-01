@@ -1850,3 +1850,35 @@ fn e0_the_v3_fixture_resaves_to_the_recorded_manifest() {
     assert_eq!(a, E0_V3_RESAVE_MANIFEST, "the manifest of the re-saved v3 fixture");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+// ------------------------------------------------------------------------------------------------------------------
+// Steady wrap (STEADY_WRAP_PLAN 5 S1): files written before the steady flag open with it off and re-save as before.
+// ------------------------------------------------------------------------------------------------------------------
+
+/// `steady_old_files_open_off` (plan S1): the three frozen fixtures (version 1, 2 and 3) load with every projected
+/// stamp's `steady` off and no `wrap_steady` key in their manifests; the format-3 fixture re-saved writes the same
+/// manifest bytes as the E0 code (the code before the flag).
+#[test]
+fn steady_old_files_open_off() {
+    let dir = temp_dir("steady_old_files_open_off");
+    let v1 = frozen_archive(&dir, "v1.wtep", FROZEN_V1_TEXT_MANIFEST);
+    let v2 = frozen_archive(&dir, "v2.wtep", FROZEN_V2_FX_MANIFEST);
+    let v3 = fixture("v3_roundtrip.wtep");
+    let mut projected = 0;
+    for path in [&v1, &v2, &v3] {
+        let raw = String::from_utf8(read_zip_entry(path, "manifest.json")).unwrap();
+        assert!(!raw.contains("wrap_steady"), "{}: no key in an old file", path.display());
+        let report = project::load(path, &NoProgress).unwrap();
+        assert!(report.warnings.is_empty(), "{}: {:?}", path.display(), report.warnings);
+        assert!(!report.document.stamps.is_empty());
+        for stamp in &report.document.stamps {
+            if let Placement::Projected(p) = stamp.placement {
+                projected += 1;
+                assert!(!p.steady, "{}: stamp {} opens with Steady wrap off", path.display(), stamp.id.0);
+            }
+        }
+    }
+    assert!(projected > 0, "a projected stamp among the fixtures");
+    assert_eq!(v3_resave_manifest_hash(&dir, "resaved.wtep"), E0_V3_RESAVE_MANIFEST, "the v3 fixture re-saves as before");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

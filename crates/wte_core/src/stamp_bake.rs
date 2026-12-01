@@ -35,6 +35,9 @@ pub const DEFAULT_ANGLE_START_DEG: f32 = 70.0;
 /// runs out softly right at the silhouette instead of stopping with a visible edge at 85 degrees; surfaces facing
 /// away are still removed by back-face culling.
 pub const DEFAULT_ANGLE_END_DEG: f32 = 88.0;
+/// Steady wrap (STEADY_WRAP_PLAN 3.1): below this `|view . n|` a screen-locked drag frame (`Projector::moved_locked`)
+/// is not made (the surface is seen edge-on); the stamp stays where the last good frame put it.
+pub const LOCK_MIN_FACING: f32 = 0.1;
 /// Part of each depth limit over which the weight fades to zero (smoothstep), so the end of the projection box never
 /// leaves a hard edge.
 pub const DEPTH_FADE_FRACTION: f32 = 0.2;
@@ -172,6 +175,7 @@ impl Projector {
             flip_y: false,
             mode: SurfaceMode::Project,
             wrap: WrapOptions::default(),
+            steady: false,
         }
     }
 
@@ -210,6 +214,53 @@ impl Projector {
             moved.rotation = (Quat::from_rotation_arc(out, n) * rotation).normalize();
         }
         moved
+    }
+
+    /// Steady wrap (STEADY_WRAP_PLAN 3.1, the screen lock): the same decal at another surface point with its up
+    /// direction kept as seen along `view`: `up = w - view (w . n) / (view . n)` normalised (`w` = the reference
+    /// direction in the camera plane, `view` = this frame's ray direction), `right = up x n`, `out = n`. `up` differs
+    /// from `w` by a multiple of the ray direction, so both show the same direction on the screen, under perspective
+    /// too; the result depends only on `w`, the ray and `n` (no drift, no pole, drags under one camera compose).
+    /// Everything but the origin and the rotation is kept. Computed in f64.
+    ///
+    /// `None` when the surface is seen edge-on (`|view . n| < LOCK_MIN_FACING`), when a direction is unusable or the
+    /// result has no direction (`|up| < 1e-4`).
+    pub fn moved_locked(&self, position: Vec3, normal: Vec3, w: Vec3, view: Vec3) -> Option<Projector> {
+        self.locked_frame(position, normal, w, view, false)
+    }
+
+    /// `moved_locked` with `w` the reference of the decal's right direction instead of its up (the drag started with
+    /// the up direction along the view ray, STEADY_WRAP_PLAN 3.1): `right = w - view (w . n) / (view . n)`
+    /// normalised, `up = n x right`.
+    pub fn moved_locked_right(&self, position: Vec3, normal: Vec3, w: Vec3, view: Vec3) -> Option<Projector> {
+        self.locked_frame(position, normal, w, view, true)
+    }
+
+    fn locked_frame(&self, position: Vec3, normal: Vec3, w: Vec3, view: Vec3, right_locked: bool) -> Option<Projector> {
+        let n = normal.as_dvec3().try_normalize()?;
+        let v = view.as_dvec3().try_normalize()?;
+        let w = w.as_dvec3();
+        let vn = v.dot(n);
+        if !w.is_finite() || !position.is_finite() || vn.abs().is_nan() || vn.abs() < f64::from(LOCK_MIN_FACING) {
+            return None;
+        }
+        let a = w - v * (w.dot(n) / vn);
+        // Exactly perpendicular to `n` in exact arithmetic; the rounding is taken off.
+        let a = a - n * a.dot(n);
+        let len = a.length();
+        if !len.is_finite() || len < 1e-4 {
+            return None;
+        }
+        let a = a / len;
+        let (right, up) = if right_locked { (a, n.cross(a)) } else { (a.cross(n), a) };
+        let rotation = glam::DQuat::from_mat3(&glam::DMat3::from_cols(right, up, n)).normalize().as_quat();
+        if !rotation.is_finite() {
+            return None;
+        }
+        let mut moved = *self;
+        moved.origin = position;
+        moved.rotation = rotation;
+        Some(moved)
     }
 
     /// Rotation about local +Z. Positive = clockwise as seen from +Z (by the viewer), the same sense as UvPlacement.rotation:

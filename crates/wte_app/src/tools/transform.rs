@@ -2,8 +2,8 @@
 //! the view that matches its placement kind. Drags are live `Commit::Preview` edits finished by one `Commit::Final`.
 
 use eframe::egui;
-use glam::Vec2;
-use wte_core::{Commit, Placement, StampId, StampSource, SurfaceMode};
+use glam::{Vec2, Vec3};
+use wte_core::{Commit, Placement, Projector, StampId, StampSource, SurfaceMode};
 
 use crate::state::{AppState, ViewId};
 use crate::tools::text_path::{self, PathDrag, PathPoints};
@@ -40,6 +40,76 @@ struct Drag {
     /// The projected decal's depth range was automatic when the drag started: it is re-fitted to the surface under
     /// the new footprint (6.5); a depth typed in by the user is kept (and scaled along).
     auto_depth: bool,
+    /// Steady wrap (STEADY_WRAP_PLAN 3.1): the screen lock of a wrapped stamp's body drag (every wrapped stamp,
+    /// steady or not); `None` for every other drag.
+    lock: Option<Lock>,
+}
+
+/// Steady wrap (STEADY_WRAP_PLAN 3.1): what a wrapped stamp's body drag keeps from its press. Drag state only.
+#[derive(Copy, Clone, Debug)]
+struct Lock {
+    /// The start frame's up (`from_right`: its right) as seen along the press ray, as a unit direction in the camera's
+    /// (right, up) plane.
+    s: egui::Vec2,
+    from_right: bool,
+    /// The smaller half size of the stamp's bake placement (the footprint probe's `m`; steady stamps).
+    m: f32,
+}
+
+/// Steady wrap (STEADY_WRAP_PLAN 3.1): the screen lock of a wrapped stamp's body drag pressed in a 3D view: with
+/// `(cr, cu, f)` the camera's basis and `v0` the ray through the gizmo's centre, the start frame's up `a` seen along
+/// `v0` is `w0 = a - v0 (a . f) / (v0 . f)` (a vector in the camera plane), `s = (w0 . cr, w0 . cu)` normalised; when
+/// the up points along the view (`|s| < 1e-4`) the right is locked instead. `None` for any other placement or view.
+fn lock_of(state: &AppState, xf: &ViewXform, id: StampId, placement: &Placement, center: egui::Pos2) -> Option<Lock> {
+    let Placement::Projected(p) = placement else { return None };
+    if !xf.is_3d || p.mode != SurfaceMode::Wrap {
+        return None;
+    }
+    let (cr, cu, f) = xf.camera.basis();
+    let v0 = xf.camera.ray(center, xf.rect, xf.scene_radius).dir;
+    let vf = v0.dot(f);
+    if !vf.is_finite() || vf.abs() < 1e-6 {
+        return None;
+    }
+    let on_screen = |a: Vec3| {
+        let w0 = a - v0 * (a.dot(f) / vf);
+        egui::vec2(w0.dot(cr), w0.dot(cu))
+    };
+    let (right, up, _) = p.axes();
+    let (s, from_right) = match on_screen(up) {
+        s if s.length() >= 1e-4 => (s, false),
+        _ => (on_screen(right), true),
+    };
+    let len = s.length();
+    if !len.is_finite() || len < 1e-4 {
+        return None;
+    }
+    let bake = match state.doc().and_then(|d| d.bake_placement(id)) {
+        Some(Placement::Projected(b)) => b,
+        _ => *p,
+    };
+    Some(Lock { s: s.normalized(), from_right, m: bake.half_size.x.abs().min(bake.half_size.y.abs()) })
+}
+
+/// Steady wrap (STEADY_WRAP_PLAN 3.1): a wrapped stamp's body drag frame under the screen lock: the surface point and
+/// normal under the ray (a steady stamp: the footprint probe's, `steady_frame`; else the hit's), the frame
+/// `Projector::moved_locked` makes there. `None` when the ray hits nothing (no move, as before); `Some(None)` when the
+/// surface is seen edge-on there (the stamp stays where the last good frame put it).
+fn locked_move(state: &AppState, xf: &ViewXform, start: &Projector, lock: &Lock, ray: &wte_core::Ray) -> Option<Option<Projector>> {
+    let doc = state.doc()?;
+    let (position, normal) = if start.steady {
+        crate::tools::steady_frame(doc, xf, ray, lock.m)?
+    } else {
+        let hit = doc.raycast(ray)?;
+        (hit.position, hit.normal)
+    };
+    let (cr, cu, _) = xf.camera.basis();
+    let w = cr * lock.s.x + cu * lock.s.y;
+    Some(if lock.from_right {
+        start.moved_locked_right(position, normal, w, ray.dir)
+    } else {
+        start.moved_locked(position, normal, w, ray.dir)
+    })
 }
 
 /// True when `placement` is projected and its depth range is the automatic one (`Document::stamp_depth_is_auto`).
@@ -336,7 +406,9 @@ impl TransformTool {
         handle: GizmoHandle,
     ) {
         let angle = (p.pos - shape.center).angle();
+        let lock = if handle == GizmoHandle::Body { lock_of(state, xf, id, &placement, shape.center) } else { None };
         self.drag = Some(Drag {
+            lock,
             auto_depth: depth_is_auto(state, &placement),
             id,
             handle,
@@ -359,6 +431,19 @@ impl TransformTool {
         let doc = state.doc()?;
         match d.handle {
             GizmoHandle::Body => match d.start {
+                // Steady wrap (STEADY_WRAP_PLAN 3.1): a wrapped stamp keeps its angle as seen on the screen. The press
+                // position itself is the start placement (a click without motion changes nothing).
+                Placement::Projected(start) if start.mode == SurfaceMode::Wrap && d.lock.is_some() => {
+                    if p.pos == d.press {
+                        return Some(d.start);
+                    }
+                    let lock = d.lock?;
+                    let ray = xf.camera.ray(p.pos + d.grab, xf.rect, xf.scene_radius);
+                    match locked_move(state, xf, &start, &lock, &ray)? {
+                        Some(moved) => Some(Placement::Projected(moved)),
+                        None => Some(d.current),
+                    }
+                }
                 Placement::Projected(start) => {
                     let ray = xf.camera.ray(p.pos + d.grab, xf.rect, xf.scene_radius);
                     let hit = doc.raycast(&ray)?;
@@ -981,6 +1066,300 @@ mod tests {
         let Placement::Uv(turned) = placement(&state, id) else { panic!() };
         // The straight drag from the knob to the right passes the quarter turn in 4 steps.
         assert!((turned.rotation - std::f32::consts::FRAC_PI_2).abs() < 0.05, "{}", turned.rotation);
+    }
+
+    // ----- Steady wrap (STEADY_WRAP_PLAN 5 S1): the screen-locked body drag of a wrapped stamp -----
+
+    /// The frame's up direction on the screen (degrees clockwise from screen up) seen along the view ray direction
+    /// `v` (perspective: the image-plane motion of a point moved along the up direction).
+    fn screen_up_deg(xf: &ViewXform, p: &Projector, v: Vec3) -> f32 {
+        let (cr, cu, f) = xf.camera.basis();
+        let (_, up, _) = p.axes();
+        let img = up - v * (up.dot(f) / v.dot(f));
+        img.dot(cr).atan2(img.dot(cu)).to_degrees()
+    }
+
+    /// `screen_up_deg` at the frame's origin (seen along the ray from the eye to it).
+    fn screen_up_at_origin(xf: &ViewXform, p: &Projector) -> f32 {
+        let v = if xf.camera.ortho { xf.camera.basis().2 } else { (p.origin - xf.camera.eye()).normalize() };
+        screen_up_deg(xf, p, v)
+    }
+
+    /// Degrees between two screen angles.
+    fn deg_apart(a: f32, b: f32) -> f32 {
+        ((a - b + 180.0).rem_euclid(360.0) - 180.0).abs()
+    }
+
+    /// `doc` open in the 3D view with the camera turned to `yaw`, `pitch` (radians); an arrow picture wrapped at the
+    /// surface under the screen point `at` (fractions of the view) with half size `half`, turned by `turn_deg`,
+    /// `steady` or not; selected, the Transform tool; Preview bakes deferred as in the app.
+    fn wrapped_on(doc: wte_core::Document, yaw: f32, pitch: f32, at_frac: (f32, f32), half: f32, turn_deg: f32, steady: bool) -> (AppState, StampId, ViewXform) {
+        let mut state = state_with_doc(doc);
+        let session = state.session.as_mut().unwrap();
+        session.camera.yaw = yaw;
+        session.camera.pitch = pitch;
+        session.camera.frame(session.doc.mesh.bounds);
+        let xf = xf_3d(&mut state);
+        let img = samples::arrow_picture(64);
+        let png = encode_png(img.width, img.height, &img.data, wte_core::PngLevel::Fast).unwrap();
+        let doc = state.doc_mut().unwrap();
+        let blob = doc.add_image_blob("arrow.png", Arc::from(png)).unwrap();
+        let Surface::Model(hit) = xf.surface_at(doc, TextureSetId(0), at(&xf, at_frac.0, at_frac.1)) else { panic!("the start point misses") };
+        let (_, up, _) = xf.camera.basis();
+        let mut p = Projector::from_surface(hit.position, hit.normal, up, Vec2::splat(half), half).rotated(turn_deg.to_radians());
+        p.mode = SurfaceMode::Wrap;
+        p.steady = steady;
+        let id = doc.add_stamp("arrow", StampSource::Image { blob }, Placement::Projected(p), TextureSetId(0)).unwrap();
+        doc.set_defer_preview_bakes(true);
+        state.session.as_mut().unwrap().selected_stamp = Some(id);
+        state.tool = ToolKind::Transform;
+        (state, id, xf)
+    }
+
+    /// What one locked drag did: the frame's screen angle per frame against the start's (seen along the cursor's ray,
+    /// as the lock keeps it, and at the frame's origin), the old rule's on the same rays, the gizmo's distance from the
+    /// cursor where the probe kept the centre, and the undo entries it made.
+    struct LockedRun {
+        frame_max: f32,
+        at_origin_max: f32,
+        made: usize,
+        old_max: f32,
+        gizmo_max: f32,
+        entries: usize,
+        frames: usize,
+    }
+
+    /// Presses on the stamp's gizmo centre and drags it through `path(k / n)` (screen offsets from the press) for
+    /// `n` frames, then releases at the end; checks every frame against the start's screen angle.
+    fn locked_run(state: &mut AppState, id: StampId, xf: &ViewXform, n: usize, path: &dyn Fn(f32) -> egui::Vec2) -> LockedRun {
+        let mut tools = ToolController::new();
+        let undo0 = state.doc().unwrap().history.undo_len();
+        let Placement::Projected(start) = placement(state, id) else { panic!("projected") };
+        let a0 = screen_up_at_origin(xf, &start);
+        let shape = gizmo::gizmo_shape(&placement(state, id), xf).unwrap();
+        let press = pointer(state, xf, shape.center, egui::Modifiers::NONE);
+        tools.press(state, xf, &press, egui::PointerButton::Primary);
+        assert!(tools.is_busy(), "the press grabs the stamp");
+        let mut run = LockedRun { frame_max: 0.0, at_origin_max: 0.0, made: 0, old_max: 0.0, gizmo_max: 0.0, entries: 0, frames: 0 };
+        let m = start.half_size.x.abs().min(start.half_size.y.abs());
+        let mut last = start;
+        for k in 1..=n {
+            let pos = shape.center + path(k as f32 / n as f32);
+            let p = pointer(state, xf, pos, egui::Modifiers::NONE);
+            tools.drag(state, xf, &p);
+            assert!(!tools.ensure_wrap_param(state), "frame {k}: no parameterization is made inside a frame");
+            let Placement::Projected(now) = placement(state, id) else { panic!("projected") };
+            run.frames += 1;
+            let doc = state.doc().unwrap();
+            let ray = xf.camera.ray(pos, xf.rect, xf.scene_radius);
+            // A frame that made no new placement (no hit, or the surface edge-on there) keeps the last one, made along
+            // an earlier ray: only new placements are measured along this frame's ray.
+            if now != last {
+                run.frame_max = run.frame_max.max(deg_apart(screen_up_deg(xf, &now, ray.dir), a0));
+                run.made += 1;
+            }
+            last = now;
+            run.at_origin_max = run.at_origin_max.max(deg_apart(screen_up_at_origin(xf, &now), a0));
+            if let Some(hit) = doc.raycast(&ray) {
+                run.old_max = run.old_max.max(deg_apart(screen_up_deg(xf, &start.moved_to(hit.position, hit.normal), ray.dir), a0));
+            }
+            let dropped = start.steady && doc.footprint_probe(&ray, xf.camera.basis().0, xf.camera.basis().1, m).is_some_and(|q| q.centre_dropped);
+            if !dropped {
+                let shape = gizmo::gizmo_shape(&Placement::Projected(now), xf).unwrap();
+                run.gizmo_max = run.gizmo_max.max((shape.center - pos).length());
+            }
+        }
+        let end = pointer(state, xf, shape.center + path(1.0), egui::Modifiers::NONE);
+        tools.release(state, xf, &end);
+        run.entries = state.doc().unwrap().history.undo_len() - undo0;
+        assert!(!state.doc().unwrap().has_pending_edit());
+        run
+    }
+
+    /// Steady wrap S1 (`a_wrapped_drag_keeps_its_screen_angle_on_a_faceted_ball`, limits frozen by E0): a body drag of
+    /// a wrapped stamp through the app's pointer path over 24 frames, a zigzag across the facets of
+    /// `faceted(uv_sphere(8, 6))` and a drag across an edge of the Cube sample with the arrow turned 30 degrees, for a
+    /// steady and for a legacy stamp (D3: both get the lock): the frame's screen angle stays within 0.1 degree of the
+    /// start's, one history entry, no parameterization made inside a frame, the gizmo within 3 px of the cursor where
+    /// the centre is kept. The same rays with the old rule (`moved_to`) turn the frame by 0.2 degree or more.
+    #[test]
+    fn a_wrapped_drag_keeps_its_screen_angle_on_a_faceted_ball() {
+        type Path = Box<dyn Fn(f32) -> egui::Vec2>;
+        type MakeDoc = Box<dyn Fn() -> wte_core::Document>;
+        // (name, document, yaw, pitch, start point, half size, turn, path)
+        type Case = (&'static str, MakeDoc, f32, f32, (f32, f32), f32, f32, Path);
+        let cases: Vec<Case> = vec![
+            (
+                "faceted uv_sphere(8, 6), zigzag",
+                Box::new(|| wte_core::testutil::doc_from_raw(samples::faceted(&samples::uv_sphere(8, 6, 1.0)), 256)),
+                0.2,
+                0.15,
+                (0.40, 0.38),
+                0.25,
+                0.0,
+                Box::new(|t: f32| egui::vec2(200.0 * t, 140.0 * t + 40.0 * (t * 6.0 * std::f32::consts::PI).sin())),
+            ),
+            (
+                "Cube sample, across an edge, turned 30 degrees",
+                Box::new(|| wte_core::Document::sample(SampleKind::Cube)),
+                std::f32::consts::FRAC_PI_4,
+                0.35,
+                (0.42, 0.5),
+                0.12,
+                30.0,
+                Box::new(|t: f32| egui::vec2(130.0 * t, -10.0 * t)),
+            ),
+        ];
+        for (name, doc, yaw, pitch, at_frac, half, turn, path) in cases {
+            for steady in [true, false] {
+                let (mut state, id, xf) = wrapped_on(doc(), yaw, pitch, at_frac, half, turn, steady);
+                let run = locked_run(&mut state, id, &xf, 24, &*path);
+                eprintln!(
+                    "S1 drag, {name}, steady {steady}: frame turned {:.4} deg at most ({:.4} at its origin), the old rule {:.2} deg, gizmo {:.2} px from the cursor, {} entries",
+                    run.frame_max, run.at_origin_max, run.old_max, run.gizmo_max, run.entries
+                );
+                assert_eq!((run.frames, run.made), (24, 24), "every frame made a new placement");
+                assert!(run.frame_max <= 0.1, "{name}, steady {steady}: the frame turned {} degrees on the screen", run.frame_max);
+                assert_eq!(run.entries, 1, "{name}, steady {steady}: one history entry");
+                assert!(run.gizmo_max <= 3.0, "{name}, steady {steady}: the gizmo {} px from the cursor", run.gizmo_max);
+                assert!(run.old_max >= 0.2, "{name}: the old rule turns only {} degrees", run.old_max);
+                let Placement::Projected(end) = placement(&state, id) else { panic!() };
+                assert_eq!((end.mode, end.steady), (SurfaceMode::Wrap, steady), "the drag keeps the mode and the flag");
+            }
+        }
+    }
+
+    /// Steady wrap S1 (`a_projected_drag_is_unchanged`, hard rule 1): 24 frames of a Project stamp's body drag give
+    /// `start.moved_to(hit.position, hit.normal)` bit for bit (origin, rotation and every flag; the depth is re-fitted
+    /// as before).
+    #[test]
+    fn a_projected_drag_is_unchanged() {
+        let (mut state, id) = stamped();
+        let xf = xf_3d(&mut state);
+        let mut tools = ToolController::new();
+        let Placement::Projected(start) = placement(&state, id) else { panic!() };
+        let shape = gizmo::gizmo_shape(&placement(&state, id), &xf).unwrap();
+        let p0 = pointer(&state, &xf, shape.center, egui::Modifiers::NONE);
+        tools.press(&mut state, &xf, &p0, egui::PointerButton::Primary);
+        for k in 1..=24 {
+            let t = k as f32 / 24.0;
+            let pos = shape.center + egui::vec2(90.0 * t, 60.0 * t + 20.0 * (t * 9.0).sin());
+            let p = pointer(&state, &xf, pos, egui::Modifiers::NONE);
+            tools.drag(&mut state, &xf, &p);
+            let hit = state.doc().unwrap().raycast(&xf.camera.ray(pos, xf.rect, xf.scene_radius)).expect("a hit");
+            let mut want = start.moved_to(hit.position, hit.normal);
+            if !hit.front_face {
+                want.backface_cull = false;
+            }
+            let Placement::Projected(now) = placement(&state, id) else { panic!() };
+            let got = Projector { depth_front: want.depth_front, depth_back: want.depth_back, ..now };
+            assert_eq!(got.origin.to_array().map(f32::to_bits), want.origin.to_array().map(f32::to_bits), "frame {k}");
+            assert_eq!(got.rotation.to_array().map(f32::to_bits), want.rotation.to_array().map(f32::to_bits), "frame {k}");
+            assert_eq!(got, want, "frame {k}");
+        }
+        let p = pointer(&state, &xf, shape.center + egui::vec2(90.0, 60.0 + 20.0 * 9.0f32.sin()), egui::Modifiers::NONE);
+        tools.release(&mut state, &xf, &p);
+    }
+
+    /// The dome with a welded rod (r 0.04, h 0.3) seen from 57 degrees above the horizon (from 33 degrees off the rod;
+    /// from lower down much of the picture's footprint lies beyond the dome's rim and the probe keeps the hit), a steady
+    /// arrow (half 0.35) on the dome beside the rod.
+    fn on_the_dome() -> (AppState, StampId, ViewXform) {
+        wrapped_on(wte_core::testutil::doc_from_raw(samples::dome_antenna(samples::Antenna::Welded), 512), 0.3, 1.0, (0.62, 0.55), 0.35, 0.0, true)
+    }
+
+    /// Steady wrap S1 (`a_drag_over_an_antenna_centres_on_its_foot`, C7): a steady stamp dragged with the cursor onto
+    /// the rod's tip and then onto its side ends with its centre at the rod's foot on the dome (within 1.5 r of the
+    /// axis); the gizmo's distance from the cursor is reported (it sits at the foot, not under the cursor).
+    #[test]
+    fn a_drag_over_an_antenna_centres_on_its_foot() {
+        let (r, h) = (0.04f32, 0.3f32);
+        let foot = (1.0 - r * r).sqrt();
+        let (mut state, id, xf) = on_the_dome();
+        let eye = xf.camera.eye();
+        let towards = Vec2::new(eye.x, eye.z).normalize();
+        let tip = Vec3::new(0.0, foot + h, 0.0);
+        let side = Vec3::new(towards.x * r, foot + 0.15, towards.y * r);
+        for (what, aim) in [("tip", tip), ("side", side)] {
+            let target = xf.world_to_screen(aim).unwrap();
+            let hit = state.doc().unwrap().raycast(&xf.camera.ray(target, xf.rect, xf.scene_radius)).unwrap();
+            assert!(hit.position.distance(aim) < 0.01, "{what}: the cursor is on the rod ({:?})", hit.position);
+            let shape = gizmo::gizmo_shape(&placement(&state, id), &xf).unwrap();
+            let run = locked_run(&mut state, id, &xf, 12, &|t| (target - shape.center) * t);
+            let Placement::Projected(end) = placement(&state, id) else { panic!() };
+            let off_axis = Vec2::new(end.origin.x, end.origin.z).length();
+            let gizmo = gizmo::gizmo_shape(&placement(&state, id), &xf).unwrap().center;
+            eprintln!(
+                "S1 antenna, cursor on the {what}: origin {:?}, {:.2} r off the axis, {:.4} from the unit sphere; gizmo {:.1} px from the cursor (C7); frame turned {:.4} deg along the cursor's ray, {:.4} at its origin",
+                end.origin,
+                off_axis / r,
+                (end.origin.length() - 1.0).abs(),
+                (gizmo - target).length(),
+                run.frame_max,
+                run.at_origin_max
+            );
+            assert!(off_axis <= 1.5 * r, "{what}: the centre is {} r off the rod's axis", off_axis / r);
+            assert!((end.origin.length() - 1.0).abs() < 0.01, "{what}: the centre lies on the dome");
+            assert!(end.axes().2.angle_between(Vec3::Y).to_degrees() <= 4.5, "{what}: the frame faces the dome's normal at the foot");
+            assert!(run.frame_max <= 0.1 && run.entries == 1);
+        }
+    }
+
+    /// Steady wrap S1 (`perf_steady_drag_frame`, plan 4.2 line 1): the UI thread's time per drag frame of a steady
+    /// wrapped stamp against the same drag of a Project stamp (Preview bakes deferred, as in the app), on the Sphere
+    /// sample and, when present (`WTE_HIGH_POLY_SPHERE` or `test-assets/shapes/high_poly_sphere.obj`), on the
+    /// 1,000,000-triangle ball. Limit: max(steady) <= max(Project) + max(30 ms, 25 %).
+    #[test]
+    #[ignore = "perf: run with --release-like care, serially"]
+    fn perf_steady_drag_frame() {
+        let mut docs: Vec<(String, Box<dyn Fn() -> wte_core::Document>)> = vec![("Sphere sample".to_owned(), Box::new(|| wte_core::Document::sample(SampleKind::Sphere)))];
+        let hps = std::env::var("WTE_HIGH_POLY_SPHERE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-assets/shapes/high_poly_sphere.obj"));
+        if hps.exists() {
+            let path = hps.clone();
+            docs.push((
+                format!("high_poly_sphere.obj ({})", hps.display()),
+                Box::new(move || {
+                    let model = wte_core::import::import_from_path(&path, &wte_core::ImportOptions::default(), &wte_core::NoProgress).unwrap();
+                    let choices = vec![wte_core::TextureChoice::Blank { width: 1024, height: 1024, fill: [255; 4] }; model.mesh.sets.len()];
+                    wte_core::Document::from_import(model, choices, &wte_core::NoProgress).unwrap()
+                }),
+            ));
+        } else {
+            eprintln!("high_poly_sphere.obj not present at {} (set WTE_HIGH_POLY_SPHERE)", hps.display());
+        }
+        for (name, doc) in docs {
+            let mut worst = [0.0f64; 2];
+            for (i, mode) in [SurfaceMode::Project, SurfaceMode::Wrap].into_iter().enumerate() {
+                // The size of a placed stamp (15 % of the model) and the mode under test.
+                let doc = doc();
+                let half = 0.075 * doc.mesh.bounds.diagonal();
+                let (mut state, id, xf) = wrapped_on(doc, 0.2, 0.15, (0.45, 0.45), half, 0.0, true);
+                let Placement::Projected(p) = placement(&state, id) else { panic!() };
+                let p = Projector { mode, steady: mode == SurfaceMode::Wrap, ..p };
+                state.doc_mut().unwrap().set_stamp_placement(id, Placement::Projected(p), Commit::Final).unwrap();
+                state.doc_mut().unwrap().settle_final_bakes();
+                let mut tools = ToolController::new();
+                let shape = gizmo::gizmo_shape(&placement(&state, id), &xf).unwrap();
+                let p0 = pointer(&state, &xf, shape.center, egui::Modifiers::NONE);
+                tools.press(&mut state, &xf, &p0, egui::PointerButton::Primary);
+                let mut times = Vec::new();
+                for k in 1..=24 {
+                    let p = pointer(&state, &xf, shape.center + egui::vec2(5.0 * k as f32, 2.5 * k as f32), egui::Modifiers::NONE);
+                    let t = std::time::Instant::now();
+                    tools.drag(&mut state, &xf, &p);
+                    times.push(t.elapsed().as_secs_f64() * 1e3);
+                }
+                tools.cancel(&mut state);
+                times.sort_by(f64::total_cmp);
+                worst[i] = times[times.len() - 1];
+                eprintln!("perf_steady_drag_frame: {name}, {mode:?}: drag frame median {:.2} ms, max {:.2} ms", times[times.len() / 2], worst[i]);
+            }
+            let limit = worst[0] + (30.0f64).max(0.25 * worst[0]);
+            eprintln!("perf_steady_drag_frame: {name}: steady max {:.2} ms against the limit {limit:.2} ms", worst[1]);
+            assert!(worst[1] <= limit, "{name}: a steady drag frame took {} ms (limit {limit})", worst[1]);
+        }
     }
 
     // ----- round 4: curve points of a text on a Curve (FEATURE_TEXT 6.5, 8.2 "text_path.rs") -----

@@ -132,9 +132,10 @@ fn check_entry_sizes(snapshot: &DocumentSnapshot, limit: u64) -> Result<(), Proj
 /// The lowest format version whose reader shows everything in this file correctly (FEATURE_TEXT 4.3 item 2): 4 when
 /// any stamp shows a sticker or has non-default styles (an entry that is off counts: an older build would drop it on
 /// its next save), or the file lists a sticker (STICKER_PLAN 2.11; a link always belongs to a saved sticker, so links
-/// need nothing more, P5c), or a raster paint layer is linked (stickers P12); else 3 when any projected stamp is
-/// wrapped or has a Wrap option set (round 6; also a projected stamp that only keeps options for switching back: an
-/// older build would drop them silently on its next save), else 2 when any text stamp uses a
+/// need nothing more, P5c), or a raster paint layer is linked (stickers P12), or any projected stamp has Steady wrap
+/// on (STEADY_WRAP_PLAN 2.1, `wrap_steady`; also a Project stamp that keeps the flag for switching back); else 3 when
+/// any projected stamp is wrapped or has a Wrap option set (round 6; also a projected stamp that only keeps options
+/// for switching back: an older build would drop them silently on its next save), else 2 when any text stamp uses a
 /// round-4 feature (a gap value counts, also one on the last character of a line), else 1. `save` writes it as
 /// `min_reader_version`, so a project without a newer feature stays readable by the older rounds.
 pub fn required_reader(snapshot: &DocumentSnapshot) -> u32 {
@@ -144,7 +145,9 @@ pub fn required_reader(snapshot: &DocumentSnapshot) -> u32 {
         .any(|s| matches!(s.source, StampSource::Sticker { .. }) || !s.styles.is_default())
         || !saved_stickers(snapshot).is_empty()
         || has_layer_links(snapshot);
-    if uses_stickers {
+    // Steady wrap (STEADY_WRAP_PLAN 2.1): an older build would drop the flag on its next save.
+    let uses_steady = snapshot.stamps.iter().any(|s| matches!(&s.placement, Placement::Projected(p) if p.steady));
+    if uses_stickers || uses_steady {
         return 4;
     }
     let uses_wrap = snapshot.stamps.iter().any(|s| {

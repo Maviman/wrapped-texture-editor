@@ -8398,7 +8398,8 @@ fn ws_holes(doc: &Document, id: StampId, p: &Projector, what: &str) {
 /// (7) a wrapped "WRAP AROUND" text with an Arc warp (bend 30 %): ink > 0, covered >= 0.999; (8) with the bake wait off
 /// a toggle and Undo in the next frame give the composite before the toggle; (9) S set to Overlap + Jump small gaps,
 /// saved and reopened: the same composite, both stamps wrapped, S with both options, the manifest's
-/// `min_reader_version` 3 and the option keys on S only. (10) With a PATH: the model is opened, the picture placed at
+/// `min_reader_version` 3 and the option keys on S only (steady wrap S1: 4 when the text carries the Text tool's Steady
+/// wrap, the default; `wrap_steady` on the text only, and only then). (10) With a PATH: the model is opened, the picture placed at
 /// 40 % in Wrap near the centre of the view, its `WrapStats` logged, then the same with Jump small gaps (jumps logged);
 /// ink area > 0. Every assert logs its measured values ("wrap_surface ...").
 fn wrap_surface(path: Option<PathBuf>) -> Vec<Step> {
@@ -8770,7 +8771,7 @@ fn wrap_surface(path: Option<PathBuf>) -> Vec<Step> {
         }),
         Step::Dyn("(9) reopen the project", |_, sc| Ok(vec![Step::Do(AppAction::OpenProject(Some(with_suffix(&sc.out_stem, WS_PROJECT))))])),
         Step::WaitIdle,
-        Step::Assert("(9) reopened: the same composite, both wrapped, S with both options, manifest version 3", ws_reopened),
+        Step::Assert("(9) reopened: the same composite, both wrapped, S with both options, manifest version 3 (4 with a steady text)", ws_reopened),
         Step::WaitFrames(3),
         Step::Assert("(9) log", |s, _| {
             log::info!("wrap_surface (9): reopened, nothing selected, side panel {:?} pt", s.side_panel_rect.map(|r| r.width()));
@@ -9235,9 +9236,28 @@ fn ws_reopened(state: &AppState, sc: &Scratch) -> Result<(), String> {
         }
     }
     let manifest = wte_core::project::read_manifest(&path).map_err(|e| e.to_string())?;
-    log::info!("wrap_surface (9): manifest min_reader_version {}", manifest.min_reader_version);
-    if manifest.min_reader_version != 3 {
-        return Err(format!("min_reader_version {}", manifest.min_reader_version));
+    // Steady wrap (STEADY_WRAP_PLAN 2.1 / 2.2): S was switched to Wrap by an edit that keeps its flag (off); the text
+    // was placed by the Text tool in Wrap and carries the tools' Steady wrap (on unless WTE_WRAP_LAYOUT=centre). A
+    // steady stamp needs a format-4 reader, the wrapped ones without it a format-3 reader as before.
+    let steady_saved: Vec<bool> = manifest
+        .stamps
+        .iter()
+        .map(|e| matches!(&e.placement, wte_core::project::PlacementEntry::Projected { wrap_steady: true, .. }))
+        .collect();
+    let want_reader = if steady_saved.contains(&true) { 4 } else { 3 };
+    log::info!(
+        "wrap_surface (9): manifest min_reader_version {} (expected {want_reader}), wrap_steady {steady_saved:?}, tools' Steady wrap {}",
+        manifest.min_reader_version,
+        state.tools.stamp.steady
+    );
+    if manifest.min_reader_version != want_reader {
+        return Err(format!("min_reader_version {} (expected {want_reader})", manifest.min_reader_version));
+    }
+    for (entry, steady) in manifest.stamps.iter().zip(&steady_saved) {
+        let want = entry.id != s_id && state.tools.stamp.steady;
+        if *steady != want {
+            return Err(format!("{:?} is saved with wrap_steady {steady} (expected {want})", entry.name));
+        }
     }
     for entry in &manifest.stamps {
         let wte_core::project::PlacementEntry::Projected { mode, wrap_gaps, wrap_overlap, .. } = &entry.placement else {

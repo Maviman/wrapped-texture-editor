@@ -311,18 +311,29 @@ impl StampPlaceTool {
         self.hover_pic.as_ref().map(|(_, spec, raster)| (spec, raster))
     }
 
-    /// The projector of a decal clicked at `hit` (8.6).
-    fn projector(state: &AppState, xf: &ViewXform, hit: &wte_core::Hit, m: &Measured) -> Option<Projector> {
+    /// The projector of a decal clicked at `hit` (8.6), the pointer at `pos`. Steady wrap (STEADY_WRAP_PLAN 2.2,
+    /// 3.2): in Wrap with the tools' Steady wrap on, the frame sits on the footprint probe's origin and normal (the
+    /// surface under the whole picture: on a small raised part under the cursor, at its foot) and the stamp is steady;
+    /// a projected stamp never carries the flag.
+    fn projector(state: &AppState, xf: &ViewXform, hit: &wte_core::Hit, m: &Measured, pos: egui::Pos2) -> Option<Projector> {
         let doc = state.doc()?;
         let diag = doc.mesh.bounds.diagonal();
         let half = projected_half_size(state, diag, m);
         let (_, up, _) = xf.camera.basis();
-        let mut p = Projector::from_surface(hit.position, hit.normal, up, half, half.max_element())
+        let steady = state.tools.stamp.mode == SurfaceMode::Wrap && state.tools.stamp.steady;
+        let (position, normal) = if steady {
+            let ray = xf.camera.ray(pos, xf.rect, xf.scene_radius);
+            crate::tools::steady_frame(doc, xf, &ray, half.x.abs().min(half.y.abs())).unwrap_or((hit.position, hit.normal))
+        } else {
+            (hit.position, hit.normal)
+        };
+        let mut p = Projector::from_surface(position, normal, up, half, half.max_element())
             .rotated(state.tools.stamp.rotation_deg.to_radians());
         // Round 6 (R6-2): the mode and the Wrap options of the tool. A wrapped decal lies on the surface: the
         // projection settings below (back face, project through) are for Project only.
         p.mode = state.tools.stamp.mode;
         p.wrap = state.tools.stamp.wrap;
+        p.steady = steady;
         if p.mode == SurfaceMode::Wrap {
             return Some(p);
         }
@@ -443,7 +454,7 @@ impl Tool for StampPlaceTool {
         let Some(m) = self.source_size(state, None, true) else { return };
         let placement = match (&p.surface, xf.is_3d) {
             (Surface::Model(hit), true) if hit.texture_set.is_some() => {
-                Self::projector(state, xf, hit, &m).map(Placement::Projected)
+                Self::projector(state, xf, hit, &m, p.pos).map(Placement::Projected)
             }
             (Surface::Uv { set, px, .. }, false) => Self::uv_placement(state, *set, *px, &m).map(Placement::Uv),
             _ => None,
@@ -495,7 +506,7 @@ impl Tool for StampPlaceTool {
         // A text is placed with its anchor at the click (FEATURE_TEXT 5.11; a plain text: the centre, as before).
         let placement = match (hit, p.surface) {
             // The depth range is fitted to the surface under the footprint (6.5); project-through keeps its own.
-            (Some(hit), _) => Self::projector(state, xf, &hit, &m).map(|pr| {
+            (Some(hit), _) => Self::projector(state, xf, &hit, &m, p.pos).map(|pr| {
                 let pr = match anchored(Placement::Projected(pr), m.frame.as_ref()) {
                     Placement::Projected(moved) => moved,
                     Placement::Uv(_) => pr,
@@ -1236,5 +1247,114 @@ mod tests {
         tools.hover(&mut state, &xf, &p);
         assert!(tools.stamp_place.hover_preview().is_some());
         assert!(tools.stamp_place.preview.is_some());
+    }
+
+    // ----- Steady wrap (STEADY_WRAP_PLAN 5 S1): the flag on new stamps, the probe in hover, placement and drag -----
+
+    /// Steady wrap S1 (`new_wrapped_stamps_are_steady_and_projected_ones_are_not`): new wrapped stamps of the Stamp
+    /// tool (an image and a tray sticker) and of the Text tool carry Steady wrap; new projected ones never do (so a
+    /// project of projected stamps keeps its `min_reader_version`); with the tools' Steady wrap off
+    /// (`WTE_WRAP_LAYOUT=centre`) no new stamp is steady.
+    #[test]
+    fn new_wrapped_stamps_are_steady_and_projected_ones_are_not() {
+        for source in ["image", "sticker", "text"] {
+            for (mode, layout, steady) in [
+                (SurfaceMode::Wrap, None, true),
+                (SurfaceMode::Project, None, false),
+                (SurfaceMode::Wrap, Some("centre"), false),
+                (SurfaceMode::Project, Some("centre"), false),
+            ] {
+                let mut state = state_with(SampleKind::Sphere);
+                with_image(&mut state);
+                state.tool = ToolKind::Stamp;
+                if source == "sticker" {
+                    let blob = state.tools.stamp.source.blob().unwrap();
+                    let size = state.doc_mut().unwrap().image_size(blob).unwrap();
+                    let mut sticker = wte_core::StickerDoc::from_picture("Tray", wte_core::PicturePixels::Blob(blob), size);
+                    sticker.keep = true;
+                    let id = state.doc_mut().unwrap().add_sticker(sticker).unwrap();
+                    state.tools.stamp.source = crate::state::StampToolSource::Sticker(id);
+                }
+                if source == "text" {
+                    state.tool = ToolKind::Text;
+                    state.tools.text.content = "STEADY".to_owned();
+                }
+                state.tools.stamp.mode = mode;
+                state.tools.stamp.steady = crate::state::wrap_layout_from_env(layout);
+                let xf = xf_3d(&mut state);
+                let mut tools = ToolController::new();
+                let p = pointer(&state, &xf, at(&xf, 0.47, 0.46), egui::Modifiers::NONE);
+                tools.press(&mut state, &xf, &p, egui::PointerButton::Primary);
+                let id = state.session.as_ref().unwrap().selected_stamp.expect("placed");
+                let doc = state.doc().unwrap();
+                let Placement::Projected(pr) = doc.stamp(id).unwrap().placement else { panic!("projected") };
+                assert_eq!((pr.mode, pr.steady), (mode, steady), "{source}, {mode:?}, WTE_WRAP_LAYOUT {layout:?}");
+                let reader = wte_core::project::required_reader(&doc.snapshot());
+                if source == "image" && mode == SurfaceMode::Project {
+                    assert_eq!(reader, 1, "a projected image stamp needs no newer reader");
+                }
+                if steady {
+                    assert_eq!(reader, 4, "a steady stamp needs a format-4 reader");
+                }
+            }
+        }
+    }
+
+    /// The dome with a welded rod (r 0.04, h 0.3) seen from 57 degrees above the horizon: the Stamp tool in Wrap with a
+    /// picture of half size 0.35.
+    fn dome_stamp_tool() -> (AppState, ViewXform) {
+        let doc = wte_core::testutil::doc_from_raw(samples::dome_antenna(samples::Antenna::Welded), 512);
+        let mut state = state_with_doc(doc);
+        let session = state.session.as_mut().unwrap();
+        session.camera.yaw = 0.3;
+        session.camera.pitch = 1.0;
+        session.camera.frame(session.doc.mesh.bounds);
+        with_image(&mut state);
+        state.tool = ToolKind::Stamp;
+        state.tools.stamp.mode = SurfaceMode::Wrap;
+        let diag = state.doc().unwrap().mesh.bounds.diagonal();
+        state.tools.stamp.size_frac = 0.7 / diag;
+        let xf = xf_3d(&mut state);
+        (state, xf)
+    }
+
+    /// Steady wrap S1 (`hover_click_and_drag_agree`): with the cursor on the rod's tip (the probe drops the centre to
+    /// the rod's foot) and on the dome beside it, the hover outline's frame, the placed stamp's frame and the frame
+    /// after a drag of zero length are the same (bit for bit); the zero-length drag adds no history entry. Hover and
+    /// placement take the probe's origin: on the tip the frame sits at the rod's foot.
+    #[test]
+    fn hover_click_and_drag_agree() {
+        let (r, h) = (0.04f32, 0.3f32);
+        let foot = (1.0 - r * r).sqrt();
+        for (what, aim) in [("tip", Vec3::new(0.0, foot + h, 0.0)), ("beside", Vec3::new(0.25, (1.0f32 - 0.0625).sqrt(), 0.1))] {
+            let (mut state, xf) = dome_stamp_tool();
+            let target = xf.world_to_screen(aim).unwrap();
+            let mut tools = ToolController::new();
+            let p = pointer(&state, &xf, target, egui::Modifiers::NONE);
+            tools.begin_frame();
+            tools.hover(&mut state, &xf, &p);
+            let Some((_, PreviewOutline::World(hovered))) = tools.stamp_place.preview else { panic!("{what}: a hover outline") };
+            tools.press(&mut state, &xf, &p, egui::PointerButton::Primary);
+            let id = state.session.as_ref().unwrap().selected_stamp.expect("placed");
+            let Placement::Projected(placed) = state.doc().unwrap().stamp(id).unwrap().placement else { panic!() };
+            assert!(placed.steady && placed.mode == SurfaceMode::Wrap);
+            assert_eq!(hovered.map(|c| c.to_array().map(f32::to_bits)), placed.corners().map(|c| c.to_array().map(f32::to_bits)), "{what}: hover = click");
+            let off_axis = glam::Vec2::new(placed.origin.x, placed.origin.z).length();
+            eprintln!("S1 place, cursor on the {what}: origin {:?}, {:.2} r off the axis", placed.origin, off_axis / r);
+            if what == "tip" {
+                assert!(off_axis <= 1.5 * r && (placed.origin.length() - 1.0).abs() < 0.01, "{what}: placed at the rod's foot ({:?})", placed.origin);
+            }
+            // A drag of zero length: press and release on the gizmo's centre.
+            assert_eq!(state.tool, ToolKind::Transform);
+            let undo = state.doc().unwrap().history.undo_len();
+            let shape = crate::view::gizmo::gizmo_shape(&Placement::Projected(placed), &xf).unwrap();
+            let p = pointer(&state, &xf, shape.center, egui::Modifiers::NONE);
+            tools.press(&mut state, &xf, &p, egui::PointerButton::Primary);
+            assert!(tools.is_busy(), "{what}: the press grabs the stamp");
+            tools.release(&mut state, &xf, &p);
+            let Placement::Projected(after) = state.doc().unwrap().stamp(id).unwrap().placement else { panic!() };
+            assert_eq!(after, placed, "{what}: a drag of zero length keeps the frame");
+            assert_eq!(state.doc().unwrap().history.undo_len(), undo, "{what}: and adds no entry");
+        }
     }
 }

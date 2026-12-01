@@ -156,6 +156,13 @@ impl WteApp {
             "new 3D stamps: {}",
             if state.tools.stamp.mode == wte_core::SurfaceMode::Wrap { "Wrap (WTE_STAMP_MODE=wrap)" } else { "Project" }
         );
+        // Steady wrap (STEADY_WRAP_PLAN 2.2): `WTE_WRAP_LAYOUT=centre` makes new wrapped stamps legacy ones (Steady
+        // wrap off: the identity sweep); the default is on.
+        state.tools.stamp.steady = crate::state::wrap_layout_from_env(std::env::var("WTE_WRAP_LAYOUT").ok().as_deref());
+        log::info!(
+            "new wrapped stamps: {}",
+            if state.tools.stamp.steady { "Steady wrap on" } else { "Steady wrap off (WTE_WRAP_LAYOUT=centre)" }
+        );
         // Branch `pen-input` (part D): the window-procedure subclass for pen flags, per-sample pressure and no Ink
         // feedback; in a self-test run only with WTE_PEN_SUBCLASS=1 (to show that it does no harm). Without it an
         // interactive run takes every touch for a pen with winit's pressure.

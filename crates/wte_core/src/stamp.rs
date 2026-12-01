@@ -44,6 +44,11 @@ pub struct Projector {
     pub mode: SurfaceMode,
     /// Round 6: the options of `Wrap` mode; kept (and ignored) in `Project` mode, so a toggle back keeps them.
     pub wrap: WrapOptions,
+    /// Steady wrap (STEADY_WRAP_PLAN 2.1): used only in `Wrap` mode, kept (and ignored) in `Project` mode. `false` in
+    /// `from_surface`, in every file without the manifest key `wrap_steady` and for every stamp made before 0.4.0; the
+    /// Stamp and Text tools set it on new wrapped stamps. A steady stamp's drag and placement take their frame from the
+    /// footprint probe (`Document::footprint_probe`); later packages give it its own layout.
+    pub steady: bool,
 }
 
 /// How a projected (3D) stamp reaches the surface (round 6, ARCHITECTURE.md 5.12).

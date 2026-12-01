@@ -29,6 +29,8 @@ pub(crate) const JUMP_HOVER: &str =
     "Continue onto separate parts closer than 1 % of the model size; off: stop at the edge of a part";
 pub(crate) const ENDS_MEET_HOVER: &str = "Ends meet: the middle part shows, the ends meet at the back";
 pub(crate) const OVERLAP_HOVER: &str = "Overlap: keeps winding like tape, the end on top";
+/// Steady wrap (STEADY_WRAP_PLAN 2.2): the hover text of the "Steady wrap" checkbox.
+pub(crate) const STEADY_HOVER: &str = "Keeps the picture's angle while you drag it and lays it around small raised parts instead of over them. Off: the layout of earlier versions.";
 /// Hover text of "Project through" while it is greyed out (Wrap).
 const THROUGH_WRAP_HOVER: &str = "Used in Project mode: a wrapped stamp lies on the surface itself";
 /// objects-tabs (8.6): the Navigate options' line on a model with two or more objects.
@@ -46,6 +48,27 @@ pub(crate) fn mode_selector(ui: &mut egui::Ui, mode: SurfaceMode) -> Option<Surf
         }
     });
     picked
+}
+
+/// Steady wrap (STEADY_WRAP_PLAN 2.2): the checkbox "Steady wrap", drawn directly under the mode selector; usable in
+/// Wrap, greyed out in Project ("Used in Wrap mode"). Returns the new value when it was clicked.
+pub(crate) fn steady_control(ui: &mut egui::Ui, mode: SurfaceMode, steady: bool) -> Option<bool> {
+    let mut on = steady;
+    let resp = ui
+        .add_enabled(mode == SurfaceMode::Wrap, egui::Checkbox::new(&mut on, "Steady wrap"))
+        .on_hover_text(STEADY_HOVER)
+        .on_disabled_hover_text(WRAP_ONLY_HOVER);
+    (resp.changed() && on != steady).then_some(on)
+}
+
+/// Steady wrap (STEADY_WRAP_PLAN 2.2): the panel line of a selected steady stamp laid around small raised parts
+/// (`SteadyInfo::islands`); `None` for none.
+pub(crate) fn pressed_text(islands: u32) -> Option<String> {
+    match islands {
+        0 => None,
+        1 => Some("Pressed over 1 small raised part".to_owned()),
+        n => Some(format!("Pressed over {n} small raised parts")),
+    }
 }
 
 /// The two options of Wrap (round 6): the checkbox "Jump small gaps" and the selector "Longer than the way round:
@@ -78,11 +101,15 @@ pub(crate) fn wrap_option_controls(
     (out != opts).then_some(out)
 }
 
-/// The surface options of the Stamp and the Text tool (shared, `StampSettings`, round 6): the mode selector, the two
-/// Wrap options and "Project through" (greyed out in Wrap; `through_hover` is its hover text).
+/// The surface options of the Stamp and the Text tool (shared, `StampSettings`, round 6): the mode selector, "Steady
+/// wrap" (STEADY_WRAP_PLAN 2.2), the two Wrap options and "Project through" (greyed out in Wrap; `through_hover` is its
+/// hover text).
 pub(crate) fn tool_surface_options(ui: &mut egui::Ui, st: &mut StampSettings, probe: &mut Option<bool>, through_hover: &str) {
     if let Some(mode) = mode_selector(ui, st.mode) {
         st.mode = mode;
+    }
+    if let Some(steady) = steady_control(ui, st.mode, st.steady) {
+        st.steady = steady;
     }
     if let Some(wrap) = wrap_option_controls(ui, st.mode, st.wrap, probe) {
         st.wrap = wrap;
@@ -759,7 +786,10 @@ fn stamp_properties(
     // The text fields of a text stamp are the Text block above (`text_block::show`, round 4).
     ui.separator();
     let mut probe = None;
-    ui.add_enabled_ui(!locked, |ui| placement_fields(ui, ps, state.doc(), &stamp, diag, tex_width, actions, &mut probe));
+    let steady_default = state.tools.stamp.steady;
+    ui.add_enabled_ui(!locked, |ui| {
+        placement_fields(ui, ps, state.doc(), &stamp, diag, tex_width, steady_default, actions, &mut probe)
+    });
     if probe.is_some() {
         state.tool_probe.wrap_controls = probe;
     }
@@ -789,7 +819,10 @@ fn refit_auto_depth(doc: Option<&wte_core::Document>, old: &Placement, new: Plac
 /// Size, rotation and the projection options of the selected stamp (`UpdateStampPlacement`). Round 6: a 3D stamp
 /// starts with the "On the model: Project | Wrap" selector, the two Wrap options (each change one Final edit) and, in
 /// Wrap, the lines of `wrap_stats_lines`; in Wrap the depth, angle, back-face and occlusion rows are hidden (kept in
-/// the placement for switching back). `probe` records the Wrap option controls (`ToolProbe::wrap_controls`).
+/// the placement for switching back). `probe` records the Wrap option controls (`ToolProbe::wrap_controls`). Steady
+/// wrap (STEADY_WRAP_PLAN 2.2): "Steady wrap" under the selector (one Final edit per click; greyed out in Project);
+/// Project -> Wrap sets the flag to the tools' `steady_default` in the same edit, Wrap -> Project keeps it; a steady
+/// stamp laid around small raised parts says so under the stats lines.
 #[expect(clippy::too_many_arguments, reason = "the fields' whole context")]
 fn placement_fields(
     ui: &mut egui::Ui,
@@ -798,6 +831,7 @@ fn placement_fields(
     stamp: &StampObject,
     diag: f32,
     tex_width: f32,
+    steady_default: bool,
     actions: &mut Vec<AppAction>,
     probe: &mut Option<bool>,
 ) {
@@ -808,13 +842,20 @@ fn placement_fields(
     if let Placement::Projected(pr) = placement {
         let final_edit = |p: Projector| AppAction::UpdateStampPlacement(id, Placement::Projected(p), wte_core::Commit::Final);
         if let Some(mode) = mode_selector(ui, pr.mode) {
-            actions.push(final_edit(Projector { mode, ..pr }));
+            let steady = if mode == SurfaceMode::Wrap { steady_default } else { pr.steady };
+            actions.push(final_edit(Projector { mode, steady, ..pr }));
+        }
+        if let Some(steady) = steady_control(ui, pr.mode, pr.steady) {
+            actions.push(final_edit(Projector { steady, ..pr }));
         }
         if let Some(wrap) = wrap_option_controls(ui, pr.mode, pr.wrap, probe) {
             actions.push(final_edit(Projector { wrap, ..pr }));
         }
         if wrapped {
             wrap_stats_lines(ui, doc.and_then(|d| d.stamp_wrap_stats(id)), pr.wrap);
+            if let Some(text) = doc.and_then(|d| d.stamp_wrap_steady(id)).filter(|_| pr.steady).and_then(|s| pressed_text(s.islands)) {
+                help(ui, &text);
+            }
         }
         // Round 9 (package B, T9): the model itself reuses texture area under the picture.
         if let Some(text) = shared_texels_text(doc.and_then(|d| d.stamp_shared_texels(id))) {
@@ -949,6 +990,14 @@ mod tests {
 
     fn projector() -> Projector {
         Projector::from_surface(Vec3::new(0.0, 0.0, 1.0), Vec3::Z, Vec3::Y, Vec2::new(0.2, 0.1), 0.2)
+    }
+
+    /// Steady wrap (STEADY_WRAP_PLAN 2.2): the line of a steady stamp laid around small raised parts; none without.
+    #[test]
+    fn the_pressed_line_names_the_raised_parts() {
+        assert_eq!(pressed_text(0), None);
+        assert_eq!(pressed_text(1).as_deref(), Some("Pressed over 1 small raised part"));
+        assert_eq!(pressed_text(3).as_deref(), Some("Pressed over 3 small raised parts"));
     }
 
     /// Round 8 (plan 4.1 / 4.2): the two new lines under "Wrapped over N triangles".

@@ -174,6 +174,27 @@ pub struct WrapStats {
     pub at_part: f32,
 }
 
+/// Steady wrap (STEADY_WRAP_PLAN 2.1): what the steady path did for one parameterization (all zero / false for a
+/// legacy build). Not a field of `WrapStats` (plan 1.2 C2: that struct is built exhaustively by panel tests and printed
+/// in the determinism fingerprints).
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub struct SteadyInfo {
+    /// The base fit was usable (plan 3.3).
+    pub base_ok: bool,
+    /// The layout was seeded from the base, not from the centre (plan 3.4 cases C, D).
+    pub steady_anchor: bool,
+    /// Islands pressed (re-embedded or projected).
+    pub islands: u32,
+    /// Their stored triangles.
+    pub island_tris: u32,
+    /// Islands found and left as real geometry (too big, not a disc, folded).
+    pub refused: u32,
+    /// `|hole offset|`, world units (0 without one).
+    pub anchor_shift: f32,
+    /// The levelling turn applied, degrees (0 when skipped).
+    pub level_deg: f32,
+}
+
 /// Round 8 (plan 3.3): how once and how whole the picture of a wrapped stamp lies on the model, measured from its
 /// baked texels (`Document::stamp_wrap_quality`). Picture points are binned in cells of `c = 2 x max(source pixel in
 /// world units, texel_world)`.
@@ -220,6 +241,11 @@ pub struct WrapParam {
     rotation_bits: [u32; 4],
     spine_y: bool,
     options: WrapOptions,
+    /// Steady wrap (STEADY_WRAP_PLAN 2.1): `Projector::steady` of the placement it was made for. Part of the reuse key
+    /// (`serves_with` compares it by hand: the flag is not in `WrapOptions`, plan 1.2 C1).
+    steady: bool,
+    /// Steady wrap: what the steady path did (all zero / false for a legacy build; S1 builds no steady layout yet).
+    steady_info: SteadyInfo,
     /// Bucketed reach along and across the spine (world units).
     reach: [f64; 2],
     /// Overlap with later turns: the exact half extent along the spine the turns were chosen for (bits).
@@ -2643,6 +2669,8 @@ fn wrap_param_from(
         rotation_bits: p.rotation.to_array().map(f32::to_bits),
         spine_y: reach.spine_y,
         options: opts,
+        steady: p.steady,
+        steady_info: SteadyInfo::default(),
         reach: reach.reach,
         needed_along: overlap_turns.then_some(reach.needed_along.to_bits()),
         src_size,
@@ -3589,6 +3617,17 @@ impl WrapParam {
         self.stats
     }
 
+    /// Steady wrap (STEADY_WRAP_PLAN 2.1): what the steady path did for this parameterization (the default for a
+    /// legacy build, and in package S1 for every build: the layout does not use the flag yet).
+    pub fn steady_info(&self) -> SteadyInfo {
+        self.steady_info
+    }
+
+    /// The `Projector::steady` flag of the placement it was made for (part of the reuse key).
+    pub fn steady(&self) -> bool {
+        self.steady
+    }
+
     /// The source size the parameterization was made for.
     pub fn src_size(&self) -> [u32; 2] {
         self.src_size
@@ -3752,6 +3791,7 @@ impl WrapParam {
         if p.origin.to_array().map(f32::to_bits) != self.origin_bits
             || p.rotation.to_array().map(f32::to_bits) != self.rotation_bits
             || p.wrap != self.options
+            || p.steady != self.steady
         {
             return false;
         }

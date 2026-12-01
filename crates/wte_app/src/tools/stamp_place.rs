@@ -1357,4 +1357,29 @@ mod tests {
             assert_eq!(state.doc().unwrap().history.undo_len(), undo, "{what}: and adds no entry");
         }
     }
+
+    /// Checker of S1 (check-S1.md; plan 5 S1 "Checker": a Project file gains no `min_reader_version`): the tools set
+    /// to Wrap (Steady wrap on, the probe run by a hover) and back to Project before the click: the new stamp is a
+    /// plain projected one without the flag, and the project needs reader 1 as before.
+    #[test]
+    fn a_projected_stamp_placed_after_wrap_was_tried_needs_reader_1() {
+        let mut state = state_with(SampleKind::Sphere);
+        with_image(&mut state);
+        state.tool = ToolKind::Stamp;
+        state.tools.stamp.mode = SurfaceMode::Wrap;
+        assert!(state.tools.stamp.steady);
+        let xf = xf_3d(&mut state);
+        let mut tools = ToolController::new();
+        let p = pointer(&state, &xf, at(&xf, 0.47, 0.46), egui::Modifiers::NONE);
+        tools.begin_frame();
+        tools.hover(&mut state, &xf, &p);
+        assert!(tools.stamp_place.preview.is_some(), "a hover outline in Wrap");
+        state.tools.stamp.mode = SurfaceMode::Project;
+        tools.press(&mut state, &xf, &p, egui::PointerButton::Primary);
+        let id = state.session.as_ref().unwrap().selected_stamp.expect("placed");
+        let doc = state.doc().unwrap();
+        let Placement::Projected(pr) = doc.stamp(id).unwrap().placement else { panic!("projected") };
+        assert_eq!((pr.mode, pr.steady, pr.wrap), (SurfaceMode::Project, false, wte_core::WrapOptions::default()));
+        assert_eq!(wte_core::project::required_reader(&doc.snapshot()), 1);
+    }
 }

@@ -2365,3 +2365,37 @@ fn measure_s1_probe() {
     }
 }
 
+
+/// Checker of S1 (check-S1.md, finding 1): the probe gives the same frame on a uniformly scaled model (the origin
+/// scaled, the same normal, the same kept and dropped samples), from a dome of radius 1e-3 to one of 1e4 units (a
+/// small glTF model in metres, a large one in millimetres). Before the fix the height fit's regularity test mixed the
+/// units of its columns and took the plane below m = 2.5e-3 and above about 3,500: the rod's tip at 30 degrees came
+/// out 15.6 degrees and 2.1 r off.
+#[test]
+fn steady_probe_is_scale_invariant() {
+    let (r, h) = (0.04f32, 0.3f32);
+    let scaled = |raw: &RawMesh, s: f32| RawMesh {
+        triangles: raw
+            .triangles
+            .iter()
+            .map(|t| crate::mesh::RawTriangle { positions: t.positions.map(|p| p * s), ..t.clone() })
+            .collect(),
+        materials: raw.materials.clone(),
+    };
+    let base = samples::dome_antenna_with(Antenna::Welded, r, h);
+    let unit = Model::new(base.clone(), 64);
+    let caster = |ray: &Ray| cast(&unit, ray);
+    for s in [1e-3f32, 2e-3, 5e-3, 1e-2, 2e-2, 5e-2, 1e3, 1e4] {
+        let model = Model::new(scaled(&base, s), 64);
+        let caster_s = |ray: &Ray| cast(&model, ray);
+        for (what, cam, at) in antenna_views(r, h) {
+            let one = probe_detail(&caster, &cam.ray_through(at, 5.0), cam.right, cam.up, 0.35).unwrap().probe;
+            let big = probe_detail(&caster_s, &cam.ray_through(at * s, 5.0 * s), cam.right, cam.up, 0.35 * s).unwrap().probe;
+            let turn = one.normal.angle_between(big.normal).to_degrees();
+            let moved = (big.origin / s).distance(one.origin) / r;
+            println!("scale {s}: {what}: kept {} / {}, dropped {} / {}, normal {turn:.3} deg apart, origin {moved:.3} r apart", one.kept, big.kept, one.centre_dropped, big.centre_dropped);
+            assert_eq!((one.kept, one.centre_dropped), (big.kept, big.centre_dropped), "scale {s}, {what}");
+            assert!(turn <= 0.05 && moved <= 0.05, "scale {s}, {what}: normal {turn} deg, origin {moved} r apart");
+        }
+    }
+}

@@ -194,12 +194,16 @@ pub(crate) fn solve_spd(a: &[f64], b: &[f64], n: usize) -> Option<Vec<f64>> {
 }
 
 /// Least squares of `h = k0 + k1 x + k2 y [+ k3 (x^2 + y^2)]` over `pts` (`(x, y, h)`); the paraboloid when its normal
-/// equations are regular, else the plane; `None` when neither is.
-fn fit_heights(pts: &[(f64, f64, f64)]) -> Option<[f64; 4]> {
+/// equations are regular, else the plane; `None` when neither is. The system is built in units of `unit` (the
+/// probe's `m`) and the coefficients scaled back, so the regularity test (relative to the largest diagonal element)
+/// and the result do not depend on the model's units: in world units the columns `1, x, y, x^2 + y^2` differ by
+/// `m^4`, and a picture of half size under about 2.5e-3 units (or over about 3,500) took the plane (check-S1.md).
+fn fit_heights(pts: &[(f64, f64, f64)], unit: f64) -> Option<[f64; 4]> {
     for n in [4usize, 3] {
         let mut a = vec![0.0f64; n * n];
         let mut b = vec![0.0f64; n];
         for &(x, y, h) in pts {
+            let (x, y, h) = (x / unit, y / unit, h / unit);
             let f = [1.0, x, y, x * x + y * y];
             for i in 0..n {
                 b[i] += f[i] * h;
@@ -209,7 +213,8 @@ fn fit_heights(pts: &[(f64, f64, f64)]) -> Option<[f64; 4]> {
             }
         }
         if let Some(k) = solve_spd(&a, &b, n) {
-            return Some([k[0], k[1], k[2], if n == 4 { k[3] } else { 0.0 }]);
+            // `h / unit = k0 + k1 x / unit + k2 y / unit + k3 (x^2 + y^2) / unit^2`.
+            return Some([k[0] * unit, k[1], k[2], if n == 4 { k[3] / unit } else { 0.0 }]);
         }
     }
     None
@@ -269,7 +274,7 @@ pub(crate) fn probe_detail(
         let o = s1.iter().map(|&i| get(i).0).sum::<DVec3>() / s1.len() as f64;
         let mut round = Round { s1, s2: Vec::new(), frame: [x, y, z], o, k: [0.0; 4], res: Vec::new() };
         let pts: Vec<(f64, f64, f64)> = round.s1.iter().filter(|&&i| i != 0).map(|&i| round.local(get(i).0)).collect();
-        round.k = fit_heights(&pts)?;
+        round.k = fit_heights(&pts, m64)?;
         round.res = (0..n)
             .map(|i| match samples[i] {
                 Some((p, _)) => {

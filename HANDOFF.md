@@ -370,6 +370,10 @@ with an antenna). Decisions D1-D12 in section 6; design `docs/notes/wraplock/`; 
   4), placed and dragged on the footprint probe (`Document::footprint_probe`: a robust normal over the footprint, a cursor
   on a rod puts the frame at the rod's foot); checkbox "Steady wrap" for the tools and a selected 3D stamp. The layout
   ignores the flag until S2 (a steady stamp bakes like a legacy one). `docs/notes/wraplock/build-S1.md`.
+  Checked (`check-S1.md`): pass after fixes; the probe's height fit is now built in units of the picture size (it
+  took a plane on models whose picture half size is under about 2.5e-3 or over about 3,500 units, e.g. a small glTF
+  model in metres); open minors: a styled sticker's probe size differs between placement and drag, the dead band holds
+  only near head-on views.
 
 ### 5.1 Round 8 (branch `round8-wip`) — failed its gate, kept for a round 9
 

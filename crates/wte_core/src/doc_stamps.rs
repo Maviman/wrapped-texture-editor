@@ -1712,6 +1712,9 @@ impl Document {
             s.covered * 100.0,
             s.cut_tris
         );
+        if let Some(steady) = param.steady_summary() {
+            log::info!("steady: {steady} (stamp {}, ensure)", id.0);
+        }
         self.store_wrap_param(id, param, true);
         Some(s)
     }

@@ -1371,10 +1371,12 @@ impl<'a> Layout<'a> {
         let mut hole_of_root = vec![NONE; nv];
         let mut hole_edges: Vec<Vec<usize>> = Vec::new();
         let mut hole_of = vec![NONE; ntri * 3];
+        // Steady wrap (S2, build-S2.md): a test knob for the hole under a steady stamp's centre (no effect outside tests).
+        let hole_fill = knob("WTE_TEST_HOLE_FILL", HOLE_FILL);
         for &he in &boundary {
             let [a, _] = edge_of(patch.tv[he / 3], he % 3);
             let r = uf_find(&mut loops, a) as usize;
-            if Some(r) == rim || loop_len[r] > HOLE_FILL * loop_edge[r] {
+            if Some(r) == rim || loop_len[r] > hole_fill * loop_edge[r] {
                 continue;
             }
             if hole_of_root[r] == NONE {

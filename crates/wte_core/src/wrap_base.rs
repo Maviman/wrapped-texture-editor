@@ -1,0 +1,708 @@
+// Owner: steady wrap, package S2 (docs/plans/STEADY_WRAP_PLAN.md 3.3, 3.4, 3.5 items 1-4; ARCHITECTURE.md 6.5a
+// "Steady wrap"). The base surface under a steady wrapped stamp's picture: a robust quadric height field fitted to the
+// triangles in a capsule round the stamp's axis (B1), and the small raised or sunken parts on it (islands, B2's
+// detection). `wrap_param_from` decides from these which layout a steady build takes (plan 3.4, cases A-D). A child
+// module of `wrap_param` (like `wrap_relax`): it reads the welded graph and the patch.
+//
+// Choices the plan leaves open, documented at the items below:
+// - The fit is built in units of `r_f` (`x / r_f`, `y / r_f`, `h / r_f`) and its coefficients are kept in those units,
+//   so the regularity test of the Cholesky solve (relative to the largest diagonal element) does not depend on the
+//   model's units (check-S1 finding 1 was this fault in the probe).
+// - The capsule is gathered with a row of spheres along its axis (radius 1.5 r_f, 2 r_f apart) instead of the one
+//   sphere of radius sqrt(r_f^2 + L^2) that holds it: every triangle whose centroid lies in the capsule is in one of
+//   them, so the filtered set is the same, and a picture much longer than wide does not query a sphere twice its
+//   length round its centre.
+// - A triangle's centroid, area and normal come from the welded graph's positions (the patch's geometry).
+//
+// Deterministic: f64, serial, ascending triangle id; no map iteration decides an order.
+
+use std::collections::BTreeMap;
+
+use glam::{DVec2, DVec3};
+
+use super::{NONE, Patch, WrapMesh, edge_of, tri_geo};
+use crate::bvh::Bvh;
+use crate::footprint::solve_spd;
+use crate::ids::TriId;
+use crate::mesh::MeshData;
+use crate::stamp::Projector;
+
+/// The capsule's radius over the smaller bucketed reach (`r_f`).
+pub const BASE_RADIUS: f64 = 0.9;
+/// The capsule's half length along the axis over the larger bucketed reach (`L`).
+pub const BASE_HALF_LEN: f64 = 2.0;
+/// The fit is refused when its inliers hold less than this share of the fit set's projected area.
+pub const BASE_MIN_INLIER: f64 = 0.5;
+/// The fit is refused when its inliers' projected area is under this share of the disc `pi r_f^2`.
+pub const BASE_MIN_DISC: f64 = 0.3;
+/// The fit is refused when the weighted RMS height residual of the whole fit set exceeds this times `r_f`.
+pub const BASE_MAX_RMS: f64 = 0.15;
+/// Tukey's biweight constant of the robust rounds.
+pub const TUKEY_C: f64 = 4.685;
+/// Height flag: a vertex this many `sigma_h` off the fitted surface is high ...
+pub const ISLAND_SIGMA: f64 = 4.0;
+/// ... and at least this times `r_f` off it.
+pub const ISLAND_MIN_H: f64 = 0.02;
+/// Slope flag: a triangle whose normal is more than this many degrees from the blurred normal.
+pub const ISLAND_SLOPE_DEG: f64 = 60.0;
+/// Slope flag: the blur grid's cell over `r_f`.
+pub const BLUR_CELL: f64 = 0.5;
+/// Slope flag: the blurred normal counts only when its length (the summed area-weighted normals over the summed area)
+/// is at least this.
+pub const BLUR_MIN: f64 = 0.3;
+/// An island's rim may enclose at most this share of the picture's bucketed footprint `4 reach[0] reach[1]`.
+pub const ISLAND_MAX_AREA: f64 = 0.20;
+/// The fit set takes the triangles facing the axis (`geo . z > 0`); the feature set also those within this of
+/// edge-on (`geo . z > -0.2`: an antenna's sides belong to it, the far side of a shell does not).
+const FEATURE_FACING: f64 = -0.2;
+/// Most spheres the capsule is gathered with (a longer capsule takes the one sphere that holds it).
+const CAPSULE_SPHERES: f64 = 64.0;
+
+/// One triangle near the axis: mesh id, centroid relative to the frame origin, area and unit normal (zero when
+/// degenerate), from the welded graph.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct Near {
+    pub(crate) t: TriId,
+    pub(crate) c: DVec3,
+    pub(crate) area: f64,
+    pub(crate) geo: DVec3,
+}
+
+/// Every visible triangle the welded graph keeps whose centroid lies in the capsule round the axis `z` through `o`:
+/// within `r_f` of the axis and within `len` along it (plan 3.3 step 1); ascending id.
+fn capsule(mesh: &MeshData, bvh: &Bvh, g: &WrapMesh, o: DVec3, z: DVec3, r_f: f64, len: f64) -> Vec<Near> {
+    let mut ids: Vec<TriId> = Vec::new();
+    let mut found: Vec<(TriId, f32)> = Vec::new();
+    let mut query = |centre: DVec3, radius: f64| {
+        let c = centre.as_vec3();
+        if c.is_finite() && radius.is_finite() {
+            bvh.query_sphere_dist(mesh, c, radius as f32, &mut found);
+            ids.extend(found.iter().map(|e| e.0));
+        }
+    };
+    if !(r_f > 0.0 && len >= 0.0 && r_f.is_finite() && len.is_finite()) {
+        return Vec::new();
+    }
+    if len / r_f > CAPSULE_SPHERES {
+        query(o, (r_f * r_f + len * len).sqrt());
+    } else {
+        // Centres 2 r_f apart from -len to len and beyond: a centroid within r_f of the axis lies within r_f along it of
+        // a centre, so within sqrt(2) r_f < 1.5 r_f of it.
+        let steps = ((2.0 * len) / (2.0 * r_f)).ceil() as i64;
+        for j in 0..=steps {
+            query(o + z * (-len + 2.0 * r_f * j as f64), 1.5 * r_f);
+        }
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    ids.into_iter()
+        .filter_map(|t| {
+            if g.collapsed(t) {
+                return None;
+            }
+            let p = g.corners[t as usize].map(|v| g.pos[v as usize]);
+            let c = (p[0] + p[1] + p[2]) / 3.0 - o;
+            let along = c.dot(z);
+            if (c - z * along).length() > r_f || along.abs() > len {
+                return None;
+            }
+            let area = 0.5 * (p[1] - p[0]).cross(p[2] - p[0]).length();
+            Some(Near { t, c, area, geo: tri_geo(p) })
+        })
+        .collect()
+}
+
+/// The quadric's features at `(X, Y)` (units of `r_f`).
+fn quad(x: f64, y: f64) -> [f64; 6] {
+    [1.0, x, y, x * x, x * y, y * y]
+}
+
+fn eval(k: &[f64; 6], x: f64, y: f64) -> f64 {
+    quad(x, y).iter().zip(k).map(|(a, b)| a * b).sum()
+}
+
+/// Weighted least squares of the quadric over `rows` (`(X, Y, H)`) with weights `w` (6 x 6 normal equations in row
+/// order, Cholesky); `None` when singular.
+fn wls(rows: &[DVec3], w: &[f64]) -> Option<[f64; 6]> {
+    let mut a = [0.0f64; 36];
+    let mut b = [0.0f64; 6];
+    for (r, &wi) in rows.iter().zip(w) {
+        if wi == 0.0 {
+            continue;
+        }
+        let f = quad(r.x, r.y);
+        for i in 0..6 {
+            b[i] += wi * f[i] * r.z;
+            for j in 0..6 {
+                a[i * 6 + j] += wi * f[i] * f[j];
+            }
+        }
+    }
+    let k = solve_spd(&a, &b, 6)?;
+    Some([k[0], k[1], k[2], k[3], k[4], k[5]])
+}
+
+/// The weighted median of `v` (value, weight): the first value (ascending, stable) at which the running weight reaches
+/// half the total.
+fn weighted_median(v: &mut [(f64, f64)]) -> f64 {
+    v.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let total: f64 = v.iter().map(|e| e.1).sum();
+    let mut acc = 0.0;
+    for e in v.iter() {
+        acc += e.1;
+        if acc >= 0.5 * total {
+            return e.0;
+        }
+    }
+    v.last().map_or(0.0, |e| e.0)
+}
+
+/// One pass of the fit (plan 3.3 step 2) in the frame `(x, y, z)` at `o`.
+struct Pass {
+    frame: [DVec3; 3],
+    near: Vec<Near>,
+    /// Per `near`: in the fit set (`geo . z > 0`).
+    fit: Vec<bool>,
+    /// Per fit-set triangle (in `near` order): its centroid `(X, Y, H)` (units of `r_f`), base weight
+    /// (`area x geo . z`), final weight and residual `H - fit` (units of `r_f`).
+    rows: Vec<DVec3>,
+    base_w: Vec<f64>,
+    w: Vec<f64>,
+    res: Vec<f64>,
+    k: [f64; 6],
+}
+
+/// Plan 3.3 steps 1-2: collect the capsule round `z` and fit the quadric (three Tukey rounds); `Err(why)` when fewer than
+/// 6 fit triangles or a singular system.
+#[allow(clippy::too_many_arguments)]
+fn fit_pass(mesh: &MeshData, bvh: &Bvh, g: &WrapMesh, o: DVec3, frame: [DVec3; 3], r_f: f64, len: f64, diag: f64) -> Result<Pass, &'static str> {
+    let [x, y, z] = frame;
+    let near = capsule(mesh, bvh, g, o, z, r_f, len);
+    let fit: Vec<bool> = near.iter().map(|n| n.geo.dot(z) > 0.0).collect();
+    let (mut rows, mut base_w) = (Vec::new(), Vec::new());
+    for (n, _) in near.iter().zip(&fit).filter(|e| *e.1) {
+        rows.push(DVec3::new(n.c.dot(x), n.c.dot(y), n.c.dot(z)) / r_f);
+        base_w.push(n.area * n.geo.dot(z));
+    }
+    if rows.len() < 6 {
+        return Err("fewer than 6 fit triangles");
+    }
+    let mut w = base_w.clone();
+    let mut k = wls(&rows, &w).ok_or("singular")?;
+    let floor = 1e-6 * diag / r_f;
+    for _ in 0..3 {
+        let mut dev: Vec<(f64, f64)> = rows.iter().zip(&base_w).map(|(r, &bw)| ((r.z - eval(&k, r.x, r.y)).abs(), bw)).collect();
+        let s = (1.4826 * weighted_median(&mut dev)).max(floor);
+        w = rows
+            .iter()
+            .zip(&base_w)
+            .map(|(r, &bw)| {
+                let u = (r.z - eval(&k, r.x, r.y)) / (TUKEY_C * s);
+                if u.abs() < 1.0 { bw * (1.0 - u * u).powi(2) } else { 0.0 }
+            })
+            .collect();
+        k = wls(&rows, &w).ok_or("singular")?;
+    }
+    let res = rows.iter().map(|r| r.z - eval(&k, r.x, r.y)).collect();
+    Ok(Pass { frame, near, fit, rows, base_w, w, res, k })
+}
+
+/// The base surface under a steady stamp (plan 3.3). The numbers behind `ok` (`rms`, the shares, `fit_tris`, `len`) are
+/// read by the tests and the measurements only.
+#[derive(Clone, Debug)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct BaseFit {
+    /// The fit is usable (`base_ok`).
+    pub(crate) ok: bool,
+    /// Why not (empty when usable).
+    pub(crate) why: &'static str,
+    /// The frame's origin (the stamp's origin) and axes `(x', y', z')`; `z'` = `nbar`. The stamp's own axes when the
+    /// first pass failed.
+    pub(crate) origin: DVec3,
+    pub(crate) frame: [DVec3; 3],
+    /// The quadric `H = k . (1, X, Y, X^2, X Y, Y^2)` in units of `r_f`.
+    pub(crate) k: [f64; 6],
+    /// The axis cut with the fitted surface.
+    pub(crate) o_star: DVec3,
+    /// Robust height scale of the inliers (world units).
+    pub(crate) sigma_h: f64,
+    /// Weighted RMS residual of the whole fit set over `r_f`; the inliers' share of the fit set's projected area; their
+    /// projected area over `pi r_f^2`; the fit set's size.
+    pub(crate) rms: f64,
+    pub(crate) inlier_share: f64,
+    pub(crate) disc_share: f64,
+    pub(crate) fit_tris: usize,
+    pub(crate) r_f: f64,
+    pub(crate) len: f64,
+    /// The second pass's capsule (ascending id) and per triangle its final Tukey weight (0: an outlier, or not in the
+    /// fit set) and whether it is in the fit set.
+    pub(crate) near: Vec<Near>,
+    pub(crate) weight: Vec<f64>,
+    pub(crate) in_fit: Vec<bool>,
+}
+
+impl BaseFit {
+    /// `p - origin` in the fit frame.
+    pub(crate) fn local(&self, p: DVec3) -> DVec3 {
+        let q = p - self.origin;
+        DVec3::new(q.dot(self.frame[0]), q.dot(self.frame[1]), q.dot(self.frame[2]))
+    }
+
+    /// The fitted surface's height at frame coordinates `(x, y)` (world units).
+    pub(crate) fn height(&self, x: f64, y: f64) -> f64 {
+        self.r_f * eval(&self.k, x / self.r_f, y / self.r_f)
+    }
+
+    /// The height of world point `p` over the fitted surface (along `z'`).
+    pub(crate) fn off(&self, p: DVec3) -> f64 {
+        let l = self.local(p);
+        l.z - self.height(l.x, l.y)
+    }
+
+    /// `nbar`.
+    pub(crate) fn nbar(&self) -> DVec3 {
+        self.frame[2]
+    }
+}
+
+/// Plan 3.3: the base fit of the steady stamp `p` with bucketed reach `reach`.
+pub(crate) fn base_fit(mesh: &MeshData, bvh: &Bvh, g: &WrapMesh, p: &Projector, reach: [f64; 2]) -> BaseFit {
+    let diag = g.diag;
+    let (right, up, out) = p.axes();
+    let (right, up, out) = (right.as_dvec3(), up.as_dvec3(), out.as_dvec3());
+    let origin = p.origin.as_dvec3();
+    let r_f = BASE_RADIUS * reach[0].min(reach[1]);
+    let len = BASE_HALF_LEN * reach[0].max(reach[1]);
+    let bad = |why: &'static str, frame: [DVec3; 3]| BaseFit {
+        ok: false,
+        why,
+        origin,
+        frame,
+        k: [0.0; 6],
+        o_star: origin,
+        sigma_h: 0.0,
+        rms: f64::NAN,
+        inlier_share: 0.0,
+        disc_share: 0.0,
+        fit_tris: 0,
+        r_f,
+        len,
+        near: Vec::new(),
+        weight: Vec::new(),
+        in_fit: Vec::new(),
+    };
+    if !(r_f > 0.0 && r_f.is_finite() && origin.is_finite()) {
+        return bad("no reach", [right, up, out]);
+    }
+    // Pass 1 in the stamp's frame.
+    let first = match fit_pass(mesh, bvh, g, origin, [right, up, out], r_f, len, diag) {
+        Ok(f) => f,
+        Err(why) => return bad(why, [right, up, out]),
+    };
+    // Step 3: the fitted normal at the axis, then pass 2 round it.
+    let z2 = (out - right * first.k[1] - up * first.k[2]).normalize_or_zero();
+    let x2 = (right - z2 * right.dot(z2)).try_normalize().or_else(|| (up - z2 * up.dot(z2)).try_normalize()).unwrap_or(DVec3::ZERO);
+    if z2 == DVec3::ZERO || x2 == DVec3::ZERO {
+        return bad("singular", [right, up, out]);
+    }
+    let frame = [x2, z2.cross(x2), z2];
+    let pass = match fit_pass(mesh, bvh, g, origin, frame, r_f, len, diag) {
+        Ok(f) => f,
+        Err(why) => return bad(why, frame),
+    };
+    // Step 4: the results.
+    let total: f64 = pass.base_w.iter().sum();
+    let inlier_w: f64 = pass.base_w.iter().zip(&pass.w).filter(|e| *e.1 > 0.0).map(|e| *e.0).sum();
+    let mut dev: Vec<(f64, f64)> = pass.res.iter().zip(&pass.base_w).zip(&pass.w).filter(|e| *e.1 > 0.0).map(|((r, bw), _)| (r.abs(), *bw)).collect();
+    let sigma_h = (1.4826 * weighted_median(&mut dev) * r_f).max(1e-4 * diag);
+    let rms = if total > 0.0 { (pass.res.iter().zip(&pass.base_w).map(|(r, bw)| bw * r * r).sum::<f64>() / total).sqrt() } else { f64::NAN };
+    let inlier_share = if total > 0.0 { inlier_w / total } else { 0.0 };
+    let disc_share = inlier_w / (std::f64::consts::PI * r_f * r_f);
+    let mut weight = vec![0.0f64; pass.near.len()];
+    let mut row = 0;
+    for (i, &f) in pass.fit.iter().enumerate() {
+        if f {
+            weight[i] = pass.w[row];
+            row += 1;
+        }
+    }
+    let mut fit = BaseFit {
+        ok: true,
+        why: "",
+        origin,
+        frame: pass.frame,
+        k: pass.k,
+        o_star: origin + z2 * (pass.k[0] * r_f),
+        sigma_h,
+        rms,
+        inlier_share,
+        disc_share,
+        fit_tris: pass.rows.len(),
+        r_f,
+        len,
+        near: pass.near,
+        weight,
+        in_fit: pass.fit,
+    };
+    // Step 5 (a NaN share or residual refuses the fit).
+    if inlier_share.is_nan() || inlier_share < BASE_MIN_INLIER {
+        fit.ok = false;
+        fit.why = "inlier weight";
+    } else if disc_share.is_nan() || disc_share < BASE_MIN_DISC {
+        fit.ok = false;
+        fit.why = "disc share";
+    } else if rms.is_nan() || rms > BASE_MAX_RMS {
+        fit.ok = false;
+        fit.why = "rms";
+    }
+    fit
+}
+
+/// The features of the base (plan 3.5 items 1-4): per `BaseFit::near` triangle whether it is in the feature set,
+/// flagged (height or slope) and on the base; the seed; the islands accepted (welded) and how many were refused.
+#[derive(Clone, Debug, Default)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct Features {
+    pub(crate) feature: Vec<bool>,
+    pub(crate) flagged: Vec<bool>,
+    pub(crate) base: Vec<bool>,
+    /// The unflagged inlier triangle nearest the axis (index into `near`).
+    pub(crate) seed: Option<usize>,
+    /// Accepted welded islands: their triangles (indices into `near`, ascending).
+    pub(crate) islands: Vec<Vec<usize>>,
+    /// Components with a flagged triangle that are not accepted islands.
+    pub(crate) refused: u32,
+}
+
+/// The index of mesh triangle `t` in `near` (ascending id).
+fn index_of(near: &[Near], t: TriId) -> Option<usize> {
+    near.binary_search_by_key(&t, |n| n.t).ok()
+}
+
+/// The mesh triangles across each edge of mesh triangle `t` in the welded graph: per corner `k` the other half-edges of
+/// the edge opposite it (their triangles), ascending.
+fn across(g: &WrapMesh, t: TriId, k: usize) -> impl Iterator<Item = TriId> + '_ {
+    let e = g.he_edge[t as usize * 3 + k];
+    let hes: &[u32] = if e == NONE { &[] } else { g.edge_hes(e) };
+    hes.iter().map(|&h| h / 3).filter(move |&u| u != t)
+}
+
+/// Plan 3.5 items 1-4 on a usable base fit.
+pub(crate) fn features(fit: &BaseFit, g: &WrapMesh, reach: [f64; 2]) -> Features {
+    let near = &fit.near;
+    let n = near.len();
+    let z = fit.nbar();
+    let feature: Vec<bool> = near.iter().map(|t| t.geo.dot(z) > FEATURE_FACING).collect();
+    // 1. Height flag: a corner more than max(ISLAND_SIGMA sigma_h, ISLAND_MIN_H r_f) off the fitted surface.
+    let limit = (ISLAND_SIGMA * fit.sigma_h).max(ISLAND_MIN_H * fit.r_f);
+    let high = |v: u32| fit.off(g.pos[v as usize]).abs() > limit;
+    let mut flagged: Vec<bool> = (0..n).map(|i| feature[i] && g.corners[near[i].t as usize].iter().any(|&v| high(v))).collect();
+    // 2. Slope flag: the area-weighted normals summed per grid cell (cells in sorted key order, triangles in id order),
+    // the blurred normal of a triangle = the sum over the 27 cells round its centroid's over their area.
+    let cell = BLUR_CELL * fit.r_f;
+    let key = |c: DVec3| -> [i64; 3] { [(c.x / cell).floor() as i64, (c.y / cell).floor() as i64, (c.z / cell).floor() as i64] };
+    let mut grid: BTreeMap<[i64; 3], (DVec3, f64)> = BTreeMap::new();
+    for (i, t) in near.iter().enumerate() {
+        if feature[i] {
+            let e = grid.entry(key(t.c)).or_insert((DVec3::ZERO, 0.0));
+            e.0 += t.geo * t.area;
+            e.1 += t.area;
+        }
+    }
+    // The blurred normal depends only on the cell: once per occupied cell (the 27 cells in a fixed order).
+    let blurred: BTreeMap<[i64; 3], DVec3> = grid
+        .keys()
+        .map(|k| {
+            let (mut sum, mut area) = (DVec3::ZERO, 0.0);
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        if let Some(e) = grid.get(&[k[0] + dx, k[1] + dy, k[2] + dz]) {
+                            sum += e.0;
+                            area += e.1;
+                        }
+                    }
+                }
+            }
+            (*k, if area > 0.0 { sum / area } else { DVec3::ZERO })
+        })
+        .collect();
+    let cos_slope = ISLAND_SLOPE_DEG.to_radians().cos();
+    for i in 0..n {
+        if !feature[i] || flagged[i] || near[i].geo == DVec3::ZERO {
+            continue;
+        }
+        let ns = blurred.get(&key(near[i].c)).copied().unwrap_or(DVec3::ZERO);
+        let len = ns.length();
+        if len >= BLUR_MIN && near[i].geo.dot(ns / len) < cos_slope {
+            flagged[i] = true;
+        }
+    }
+    // 3. The seed (the unflagged inlier nearest the axis; ties: nearer the fitted surface, then the lower id) and the
+    // base (the unflagged feature triangles joined to it over welded edges).
+    let mut seed: Option<(f64, f64, usize)> = None;
+    for i in 0..n {
+        if !(fit.in_fit[i] && fit.weight[i] > 0.0) || flagged[i] {
+            continue;
+        }
+        let c = near[i].c;
+        let radial = (c - z * c.dot(z)).length();
+        let h = fit.off(fit.origin + c).abs();
+        if seed.is_none_or(|(r, hh, _)| radial < r || (radial == r && h < hh)) {
+            seed = Some((radial, h, i));
+        }
+    }
+    let seed = seed.map(|s| s.2);
+    let mut base = vec![false; n];
+    if let Some(s) = seed {
+        base[s] = true;
+        let mut stack = vec![s];
+        while let Some(i) = stack.pop() {
+            for k in 0..3 {
+                for u in across(g, near[i].t, k) {
+                    if let Some(j) = index_of(near, u)
+                        && feature[j]
+                        && !flagged[j]
+                        && !base[j]
+                    {
+                        base[j] = true;
+                        stack.push(j);
+                    }
+                }
+            }
+        }
+    }
+    // 3-4. The other feature triangles' components over welded edges, each tested as a welded island.
+    let mut comp = vec![NONE; n];
+    let mut islands = Vec::new();
+    let mut refused = 0u32;
+    let max_area = ISLAND_MAX_AREA * 4.0 * reach[0] * reach[1];
+    for start in 0..n {
+        if !feature[start] || base[start] || comp[start] != NONE {
+            continue;
+        }
+        let id = start as u32;
+        comp[start] = id;
+        let mut members = vec![start];
+        let mut stack = vec![start];
+        while let Some(i) = stack.pop() {
+            for k in 0..3 {
+                for u in across(g, near[i].t, k) {
+                    if let Some(j) = index_of(near, u)
+                        && feature[j]
+                        && !base[j]
+                        && comp[j] == NONE
+                    {
+                        comp[j] = id;
+                        members.push(j);
+                        stack.push(j);
+                    }
+                }
+            }
+        }
+        members.sort_unstable();
+        if !members.iter().any(|&i| flagged[i]) {
+            continue;
+        }
+        if island_ok(fit, g, near, &members, &comp, id, &base, max_area) {
+            islands.push(members);
+        } else {
+            refused += 1;
+        }
+    }
+    Features { feature, flagged, base, seed, islands, refused }
+}
+
+/// Plan 3.5 item 4: a component (`members`, ascending, all with component id `id`) is an accepted welded island when
+/// every border edge is shared with exactly one base triangle and the border edges form one closed loop (the rim); it
+/// is manifold with disc topology (`V - E + F = 1`); no triangle of it has a neighbour outside the feature set (a border
+/// edge's other side is base, so it is in the feature set); and the rim encloses at most `max_area` in the fit frame.
+/// (Whether it holds a flagged triangle is tested by the caller.)
+#[allow(clippy::too_many_arguments)]
+fn island_ok(fit: &BaseFit, g: &WrapMesh, near: &[Near], members: &[usize], comp: &[u32], id: u32, base: &[bool], max_area: f64) -> bool {
+    let mut verts: Vec<u32> = Vec::new();
+    let mut edges = 0usize;
+    let mut rim: Vec<[u32; 2]> = Vec::new();
+    for &i in members {
+        let t = near[i].t;
+        let c = g.corners[t as usize];
+        verts.extend(c);
+        for k in 0..3 {
+            let e = g.he_edge[t as usize * 3 + k];
+            if e == NONE {
+                return false;
+            }
+            let hes = g.edge_hes(e);
+            let inside: Vec<u32> = hes.iter().copied().filter(|&h| index_of(near, h / 3).is_some_and(|j| comp[j] == id)).collect();
+            // Each undirected edge once: at its first half-edge inside the component.
+            if inside.first() != Some(&(t * 3 + k as u32)) {
+                continue;
+            }
+            edges += 1;
+            let others: Vec<u32> = hes.iter().map(|&h| h / 3).filter(|&u| index_of(near, u).is_none_or(|j| comp[j] != id)).collect();
+            match (inside.len(), others.len()) {
+                (2, 0) => {}
+                (1, 1) => {
+                    if !index_of(near, others[0]).is_some_and(|j| base[j]) {
+                        return false;
+                    }
+                    rim.push(edge_of(c, k));
+                }
+                _ => return false,
+            }
+        }
+    }
+    verts.sort_unstable();
+    verts.dedup();
+    if verts.len() as i64 - edges as i64 + members.len() as i64 != 1 || rim.len() < 3 {
+        return false;
+    }
+    // One closed loop: every rim vertex has two rim edges, and a walk from the first goes round all of them.
+    let mut ends: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for [a, b] in &rim {
+        ends.entry(*a).or_default().push(*b);
+        ends.entry(*b).or_default().push(*a);
+    }
+    if ends.values().any(|v| v.len() != 2) {
+        return false;
+    }
+    let first = rim[0][0];
+    let (mut prev, mut at) = (first, rim[0][1]);
+    let mut loop_pts: Vec<DVec2> = vec![fit.local(g.pos[first as usize]).truncate()];
+    let mut steps = 1usize;
+    while at != first {
+        loop_pts.push(fit.local(g.pos[at as usize]).truncate());
+        let next = &ends[&at];
+        let go = if next[0] != prev { next[0] } else { next[1] };
+        prev = at;
+        at = go;
+        steps += 1;
+        if steps > rim.len() {
+            return false;
+        }
+    }
+    if steps != rim.len() {
+        return false;
+    }
+    let mut area = 0.0;
+    for i in 0..loop_pts.len() {
+        let (a, b) = (loop_pts[i], loop_pts[(i + 1) % loop_pts.len()]);
+        area += a.x * b.y - a.y * b.x;
+    }
+    (0.5 * area).abs() <= max_area
+}
+
+/// Steady wrap (plan 3.3-3.5 items 1-4) for one build: the base fit and, when it is usable, its features.
+#[derive(Clone, Debug)]
+pub(crate) struct Analysis {
+    pub(crate) fit: BaseFit,
+    pub(crate) features: Option<Features>,
+}
+
+pub(crate) fn analyse(mesh: &MeshData, bvh: &Bvh, g: &WrapMesh, p: &Projector, reach: [f64; 2]) -> Analysis {
+    let fit = base_fit(mesh, bvh, g, p, reach);
+    let features = fit.ok.then(|| features(&fit, g, reach));
+    Analysis { fit, features }
+}
+
+/// The closest point of triangle `(a, b, c)` to `p` (f64; Ericson, as `bvh::closest_point_on_triangle`).
+pub(crate) fn closest_point(p: DVec3, a: DVec3, b: DVec3, c: DVec3) -> DVec3 {
+    let ratio = |num: f64, den: f64| if den != 0.0 { (num / den).clamp(0.0, 1.0) } else { 0.0 };
+    let (ab, ac, ap) = (b - a, c - a, p - a);
+    let (d1, d2) = (ab.dot(ap), ac.dot(ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let bp = p - b;
+    let (d3, d4) = (ab.dot(bp), ac.dot(bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return a + ab * ratio(d1, d1 - d3);
+    }
+    let cp = p - c;
+    let (d5, d6) = (ab.dot(cp), ac.dot(cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return a + ac * ratio(d2, d2 - d6);
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        return b + (c - b) * ratio(d4 - d3, (d4 - d3) + (d5 - d6));
+    }
+    let sum = va + vb + vc;
+    if !(sum != 0.0 && sum.is_finite()) {
+        let (da, db, dc) = (ap.length_squared(), bp.length_squared(), cp.length_squared());
+        return if da <= db && da <= dc { a } else if db <= dc { b } else { c };
+    }
+    a + ab * (vb / sum) + ac * (vc / sum)
+}
+
+/// Plan 3.4 step 3: the spine anchor of a steady layout: of the patch triangles of part `part` (the seed's), the one
+/// nearest `o` (on the patch's positions; ties within `tie`: facing `out` most, then the lowest local id) and its
+/// closest point. `None` when the part has no usable triangle.
+pub(super) fn nearest_anchor(patch: &Patch, part: u32, o: DVec3, out: DVec3, tie: f64) -> Option<(u32, DVec3)> {
+    let mut dist: Vec<(u32, f64, DVec3)> = Vec::new();
+    let mut best = f64::INFINITY;
+    for t in 0..patch.tv.len() as u32 {
+        if patch.degenerate(t) || patch.part[patch.tv[t as usize][0] as usize] != part {
+            continue;
+        }
+        let [a, b, c] = patch.corners(t);
+        let q = closest_point(o, a, b, c);
+        let d = q.distance(o);
+        if d.is_finite() {
+            best = best.min(d);
+            dist.push((t, d, q));
+        }
+    }
+    let mut pick: Option<(f64, u32, DVec3)> = None;
+    for (t, d, q) in dist {
+        if d > best + tie {
+            continue;
+        }
+        let facing = patch.geo[t as usize].dot(out);
+        if pick.is_none_or(|(f, b, _)| facing > f || (facing == f && t < b)) {
+            pick = Some((facing, t, q));
+        }
+    }
+    pick.map(|(_, t, q)| (t, q))
+}
+
+/// The steady layout's frame normal at the anchor triangle `t` (plan 3.4 step 3): its normal on the patch's positions,
+/// flipped to face `out` (`out` itself for a degenerate triangle).
+pub(super) fn anchor_normal(patch: &Patch, t: u32, out: DVec3) -> DVec3 {
+    let g = patch.geo[t as usize];
+    if g == DVec3::ZERO {
+        out
+    } else if g.dot(out) < 0.0 {
+        -g
+    } else {
+        g
+    }
+}
+
+/// Test builds: a switch that keeps the hole offset (plan 3.4 step 4) from being applied on the calling thread
+/// (`steady_hole_under_the_centre`'s old-path row).
+#[cfg(test)]
+pub(crate) mod hole_offset_knob {
+    use std::cell::Cell;
+
+    thread_local! {
+        static OFF: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(crate) fn set_off(off: bool) {
+        OFF.with(|c| c.set(off));
+    }
+
+    pub(crate) fn off() -> bool {
+        OFF.with(Cell::get)
+    }
+}
+

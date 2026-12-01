@@ -383,6 +383,13 @@ pub(crate) fn wrap_bake(
         BakeQuality::Full => log::info!("{line}"),
         BakeQuality::Preview => log::debug!("{line}"),
     }
+    // Steady wrap (S2): the case a fresh steady parameterization took (`steady: case B: ...`).
+    if fresh && let Some(steady) = param.steady_summary() {
+        match quality {
+            BakeQuality::Full => log::info!("steady: {steady} (stamp {})", id.0),
+            BakeQuality::Preview => log::debug!("steady: {steady} (stamp {})", id.0),
+        }
+    }
     (baked, Some(UsedWrap { param, fresh }))
 }
 
@@ -403,6 +410,9 @@ pub(crate) fn wrap_param_only(
         return Some(UsedWrap { param: w, fresh: false });
     }
     let param = fresh_param(id, mesh, bvh, graph, maps, src_size, p)?;
+    if let Some(steady) = param.steady_summary() {
+        log::info!("steady: {steady} (stamp {})", id.0);
+    }
     let s = param.stats_for_src(p, src_size);
     log::info!(
         "wrap: stamp {} param {} verts {} tris in {:.1} ms (fresh, param only), covered {:.1} %, cut {}, relaxed {}, seams {}, stretch {:.1} %, rejected {:.2} %, cg_iters {}, passed {}, ends {:.1} %, lost_cut {:.2} %",

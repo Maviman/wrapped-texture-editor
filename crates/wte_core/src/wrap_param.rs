@@ -91,6 +91,14 @@ pub(crate) fn relax_exact_for_tests() -> ExactKeys {
 pub(crate) fn relax_develop_for_tests() -> &'static std::thread::LocalKey<std::cell::Cell<bool>> {
     &relax::EXACT_DEVELOP
 }
+// Steady wrap (STEADY_WRAP_PLAN S2): the base surface under a steady stamp and its islands (`wrap_base.rs`, a child
+// module: it reads the welded graph and the patch).
+#[path = "wrap_base.rs"]
+pub(crate) mod base;
+pub use base::{BASE_HALF_LEN, BASE_MAX_RMS, BASE_MIN_DISC, BASE_MIN_INLIER, BASE_RADIUS, BLUR_CELL, BLUR_MIN, ISLAND_MAX_AREA, ISLAND_MIN_H, ISLAND_SIGMA, ISLAND_SLOPE_DEG, TUKEY_C};
+/// Steady wrap (STEADY_WRAP_PLAN 3.7): a steady picture whose height is at most this times its width lays its spine
+/// along x (a circle stays on x after an uneven scale); legacy pictures take y as soon as `hh > hw`.
+pub const NEAR_SQUARE: f64 = 1.25;
 // Round 9 (package B, T7): the welded mesh graph, once per mesh (a child module: it shares the weld's helpers).
 #[path = "wrap_mesh.rs"]
 pub mod wrap_mesh;
@@ -195,6 +203,22 @@ pub struct SteadyInfo {
     pub level_deg: f32,
 }
 
+/// Steady wrap (STEADY_WRAP_PLAN 3.4): which layout a steady build took (`WrapParam::steady_case`; `None` for a legacy
+/// build). Logged as `steady: case B ...` with each fresh steady parameterization.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum SteadyCase {
+    /// No usable base fit: the legacy collect and anchor.
+    A,
+    /// A usable base fit, no island accepted, the legacy anchor on the base (or on the base's welded part): the legacy
+    /// collect and anchor, bit for bit.
+    B,
+    /// An island accepted: S3 presses it; until then the build is laid as case B.
+    C,
+    /// No island accepted, the legacy anchor on another welded part than the base's (a separate antenna, the tip of a
+    /// rod standing in a hole): the layout grows from the base (the steady anchor, with the hole offset).
+    D,
+}
+
 /// Round 8 (plan 3.3): how once and how whole the picture of a wrapped stamp lies on the model, measured from its
 /// baked texels (`Document::stamp_wrap_quality`). Picture points are binned in cells of `c = 2 x max(source pixel in
 /// world units, texel_world)`.
@@ -244,8 +268,10 @@ pub struct WrapParam {
     /// Steady wrap (STEADY_WRAP_PLAN 2.1): `Projector::steady` of the placement it was made for. Part of the reuse key
     /// (`serves_with` compares it by hand: the flag is not in `WrapOptions`, plan 1.2 C1).
     steady: bool,
-    /// Steady wrap: what the steady path did (all zero / false for a legacy build; S1 builds no steady layout yet).
+    /// Steady wrap: what the steady path did (all zero / false for a legacy build).
     steady_info: SteadyInfo,
+    /// Steady wrap (S2): the case of plan 3.4 (`None` for a legacy build).
+    steady_case: Option<SteadyCase>,
     /// Bucketed reach along and across the spine (world units).
     reach: [f64; 2],
     /// Overlap with later turns: the exact half extent along the spine the turns were chosen for (bits).
@@ -435,7 +461,8 @@ fn reach_of(p: &Projector, src_size: [u32; 2], diag: f64) -> Option<Reach> {
     }
     let (hw, hh) = (hw as f64, hh as f64);
     let (bx, by) = (2.0 * hw / src_size[0] as f64, 2.0 * hh / src_size[1] as f64);
-    let spine_y = hh > hw;
+    // Steady wrap (3.7): a steady picture within 25 % of square keeps the x axis; legacy pictures as before.
+    let spine_y = if p.steady { hh > NEAR_SQUARE * hw } else { hh > hw };
     let (along, across) = if spine_y { (hh + by, hw + bx) } else { (hw + bx, hh + by) };
     // Round 9 (T6): no texel term before the bucketing (a coarse texture tipped the buckets: the layout depended on
     // the texture's resolution); the texels reach the stop instead (`stop_of`).
@@ -2316,6 +2343,14 @@ enum Source<'g> {
     Sphere,
 }
 
+/// Steady wrap (STEADY_WRAP_PLAN 3.4 step 1): where `collect_grown` grows from in cases C and D: the axis cut with the
+/// base surface (`O*`) and the base's seed triangle.
+#[derive(Copy, Clone, Debug)]
+struct GrowSeed {
+    centre: Vec3,
+    tri: TriId,
+}
+
 /// The patch of one parameterization, its anchor triangle (local) and whether `WRAP_MAX_TRIS` cut it.
 struct Collected {
     patch: Patch,
@@ -2379,11 +2414,94 @@ fn wrap_param_from(
         radius += 4.0 * GAP_JUMP * diag;
     }
     let collect_started = Instant::now();
+    // Steady wrap (STEADY_WRAP_PLAN 3.3-3.5 items 1-4): the base surface and its islands, before any patch exists. The
+    // test-only sphere path never builds a steady layout (plan 3.4 step 1).
+    let analysis = match source {
+        Source::Graph(g) if p.steady => Some(base::analyse(mesh, bvh, g, p, reach.reach)),
+        _ => None,
+    };
     let Collected { patch, anchor_l, limited } = match source {
-        Source::Graph(g) => collect_grown(mesh, bvh, g, p, radius, opts.jump_gaps),
+        Source::Graph(g) => collect_grown(mesh, bvh, g, p, radius, opts.jump_gaps, None),
         #[cfg(test)]
         Source::Sphere => collect_sphere(mesh, bvh, p, radius),
     }?;
+    let (right, _, out) = p.axes();
+    let (right, out) = (dvec(right), dvec(out));
+    // Steady wrap (3.4): the case, and in case D the patch grown from the base, the steady anchor and the hole offset.
+    // `key_stop` stays the reuse key's stop; the layout below uses the reach and stop grown by a hole offset.
+    let key_stop = stop;
+    let mut steady_info = SteadyInfo::default();
+    let mut steady_case = None;
+    let mut steady_anchor: Option<(u32, DVec3)> = None;
+    let mut hole: Option<DVec2> = None;
+    let mut grow = 0.0f64;
+    let (mut along_r, mut across_r, mut stop) = (along_r, across_r, stop);
+    let (patch, anchor_l, limited) = match (&analysis, source) {
+        (Some(an), Source::Graph(g)) => {
+            let feat = an.features.as_ref();
+            steady_info.base_ok = an.fit.ok;
+            steady_info.refused = feat.map_or(0, |f| f.refused);
+            let case = steady_case_of(an, &patch, anchor_l);
+            steady_case = Some(case);
+            let seed = feat.and_then(|f| f.seed).map(|s| an.fit.near[s].t);
+            match (case, seed) {
+                (SteadyCase::D, Some(seed_t)) => {
+                    let o_star = an.fit.o_star;
+                    let grow_seed = GrowSeed { centre: o_star.as_vec3(), tri: seed_t };
+                    let anchor_of = |patch: &Patch| -> Option<(u32, DVec3, DVec2)> {
+                        let l = patch.tris.binary_search(&seed_t).ok()?;
+                        let part = patch.part[patch.tv[l][0] as usize];
+                        let (t, a) = base::nearest_anchor(patch, part, o_star, out, ANCHOR_TIE * diag)?;
+                        let nu = base::anchor_normal(patch, t, out);
+                        let right_n = DQuat::from_rotation_arc(out, nu) * right;
+                        let up_n = nu.cross(right_n);
+                        Some((t, a, DVec2::new((a - o_star).dot(right_n), (a - o_star).dot(up_n))))
+                    };
+                    match collect_grown(mesh, bvh, g, p, radius, opts.jump_gaps, Some(grow_seed)).and_then(|c| anchor_of(&c.patch).map(|a| (c, a))) {
+                        Some((c, (t, a, shift))) => {
+                            steady_info.steady_anchor = true;
+                            // 3.4 step 4: the axis runs through a hole of the base: the picture is laid round A and moved
+                            // by the offset; the reach (bucketed again), the stop and the candidate radius grow by it.
+                            #[cfg(test)]
+                            let knob_off = base::hole_offset_knob::off();
+                            #[cfg(not(test))]
+                            let knob_off = false;
+                            if shift.length() > ANCHOR_TIE * diag && shift.is_finite() && !knob_off {
+                                grow = shift.length();
+                                along_r = bucket(reach.reach[0] + grow, diag);
+                                across_r = bucket(reach.reach[1] + grow, diag);
+                                let slack = relax::knob("WTE_TEST_STOP_SLACK", WRAP_STOP_SLACK);
+                                stop = (slack * across_r).max(key_stop + grow);
+                                let mut radius = along_r + stop;
+                                if opts.jump_gaps {
+                                    radius += 4.0 * GAP_JUMP * diag;
+                                }
+                                match collect_grown(mesh, bvh, g, p, radius, opts.jump_gaps, Some(grow_seed)).and_then(|c| anchor_of(&c.patch).map(|a| (c, a))) {
+                                    Some((c2, (t2, a2, shift2))) => {
+                                        steady_anchor = Some((t2, a2));
+                                        hole = Some(shift2);
+                                        (c2.patch, t2, c2.limited)
+                                    }
+                                    None => {
+                                        steady_anchor = Some((t, a));
+                                        hole = Some(shift);
+                                        (c.patch, t, c.limited)
+                                    }
+                                }
+                            } else {
+                                steady_anchor = Some((t, a));
+                                (c.patch, t, c.limited)
+                            }
+                        }
+                        // The base cannot be grown from (no seed in reach): the legacy layout.
+                        None => (patch, anchor_l, limited),
+                    }
+                }
+                _ => (patch, anchor_l, limited),
+            }
+        }
+        _ => (patch, anchor_l, limited),
+    };
     phase_times::set_candidates(patch.tris.len());
     phase_times::add(0, collect_started.elapsed().as_micros() as u64);
     // Steady wrap (STEADY_WRAP_PLAN, E0 spike): the test-only patch hook (`patch_hook`); nothing runs without one.
@@ -2393,31 +2511,38 @@ fn wrap_param_from(
         let over = patch_hook::run(&mut patch, mesh, p, anchor_l);
         (patch, over.map_or(anchor_l, |o| o.0), over.map(|o| o.1))
     };
-    let (right, _, out) = p.axes();
-    let (right, out) = (dvec(right), dvec(out));
-    let tri = patch.tris[anchor_l as usize];
-    let [a, b, c] = mesh.tri_positions(tri);
-    let point = closest_point_on_triangle(p.origin, a, b, c);
-    let bary = barycentric(dvec(point), dvec(a), dvec(b), dvec(c));
-    let ns = mesh.tri_normals(tri);
-    let shading = dvec(ns[0]) * bary[0] + dvec(ns[1]) * bary[1] + dvec(ns[2]) * bary[2];
-    let g = patch.geo[anchor_l as usize];
-    let mut n = shading.normalize_or_zero();
-    if n == DVec3::ZERO || !n.is_finite() {
-        n = if g == DVec3::ZERO { out } else { g };
-    }
-    if n.dot(out) < 0.0 {
-        n = -n;
-    }
-    // The frame turned by the shortest arc from `out` onto the anchor triangle's plane (its normal oriented like the
-    // shading normal): on a flat face with smoothed normals the picture keeps its direction exactly.
-    let nu = if g == DVec3::ZERO { n } else if g.dot(n) < 0.0 { -g } else { g };
+    let (point, nu) = match steady_anchor {
+        None => {
+            let tri = patch.tris[anchor_l as usize];
+            let [a, b, c] = mesh.tri_positions(tri);
+            let point = closest_point_on_triangle(p.origin, a, b, c);
+            let bary = barycentric(dvec(point), dvec(a), dvec(b), dvec(c));
+            let ns = mesh.tri_normals(tri);
+            let shading = dvec(ns[0]) * bary[0] + dvec(ns[1]) * bary[1] + dvec(ns[2]) * bary[2];
+            let g = patch.geo[anchor_l as usize];
+            let mut n = shading.normalize_or_zero();
+            if n == DVec3::ZERO || !n.is_finite() {
+                n = if g == DVec3::ZERO { out } else { g };
+            }
+            if n.dot(out) < 0.0 {
+                n = -n;
+            }
+            // The frame turned by the shortest arc from `out` onto the anchor triangle's plane (its normal oriented like
+            // the shading normal): on a flat face with smoothed normals the picture keeps its direction exactly.
+            let nu = if g == DVec3::ZERO { n } else if g.dot(n) < 0.0 { -g } else { g };
+            (dvec(point), nu)
+        }
+        // Steady wrap (3.4 step 3): the patch triangle nearest O* and its closest point; its normal faces `out`.
+        Some((_, a)) => (a, base::anchor_normal(&patch, anchor_l, out)),
+    };
+    #[cfg(test)]
+    opposite_arcs::count(out, nu);
     let turn = DQuat::from_rotation_arc(out, nu);
     let right_n = turn * right;
     let up_n = nu.cross(right_n);
     let (dir3, e) = if reach.spine_y { (up_n, DVec2::Y) } else { (right_n, DVec2::X) };
     let d = (dir3 - nu * dir3.dot(nu)).normalize_or_zero();
-    let anchor = Anchor { tri: anchor_l, point: dvec(point), d, nu, e };
+    let anchor = Anchor { tri: anchor_l, point, d, nu, e };
     #[cfg(test)]
     let anchor = Anchor { point: hook_point.unwrap_or(anchor.point), ..anchor };
 
@@ -2433,7 +2558,12 @@ fn wrap_param_from(
     let (hw, hh) = (reach.hw, reach.hh);
     let rect = [hw, hh];
     let footprint = if reach.spine_y { [across_r, along_r] } else { [along_r, across_r] };
-    let picture = [hw + 2.0 * hw / src_size[0] as f64, hh + 2.0 * hh / src_size[1] as f64];
+    // Steady wrap (3.4 step 4): with a hole offset the picture lies `hole` away from the layout's origin A, so the
+    // relaxation's picture rectangle grows by the offset as the reach did (0 otherwise).
+    let picture = [hw + 2.0 * hw / src_size[0] as f64 + grow, hh + 2.0 * hh / src_size[1] as f64 + grow];
+    // The offset is applied only to one open turn (several turns or a closed spine: the picture's centre stays A).
+    let hole = hole.filter(|_| !(spine.met_itself || spine.passed));
+    steady_info.anchor_shift = hole.map_or(0.0, |a| a.length() as f32);
     let mut stats = WrapStats {
         verts: 0,
         tris: 0,
@@ -2578,6 +2708,21 @@ fn wrap_param_from(
             seam_edges = r.seam_edges;
             r.tris
         };
+        // Steady wrap (3.4 step 4): the hole offset moves every stored corner and every seam edge's ends by `a`, so the
+        // picture's centre lies on the axis (O*) and not on the hole's rim (A); before `make_layer`.
+        let mut tris = tris;
+        if let Some(a) = hole {
+            for (_, q, _) in &mut tris {
+                for c in q.iter_mut() {
+                    *c += a;
+                }
+            }
+            for edge in &mut seam_edges {
+                for c in &mut edge.ends {
+                    *c += a;
+                }
+            }
+        }
         // Per local triangle its area ratio's distance from 1 (`stretch`; NaN: left out).
         let mut ratio: Vec<f32> = vec![f32::NAN; patch.tv.len()];
         for (t, q, _) in &tris {
@@ -2670,13 +2815,14 @@ fn wrap_param_from(
         spine_y: reach.spine_y,
         options: opts,
         steady: p.steady,
-        steady_info: SteadyInfo::default(),
+        steady_info,
+        steady_case,
         reach: reach.reach,
         needed_along: overlap_turns.then_some(reach.needed_along.to_bits()),
         src_size,
         texel_world,
         gutter,
-        stop_bits: stop.to_bits(),
+        stop_bits: key_stop.to_bits(),
         half_bits: [p.half_size.x.abs().to_bits(), p.half_size.y.abs().to_bits()],
         layers: layers.into_iter().map(|l| l.1).collect(),
         stats,
@@ -2756,51 +2902,70 @@ fn collect_sphere(mesh: &MeshData, bvh: &Bvh, p: &Projector, radius: f64) -> Opt
 /// test as the sphere query). With Jump small gaps also the in-sphere triangles of the parts whose boxes lie within
 /// `GAP_JUMP x diag` of a part already taken, transitively (the box test of `Jumper::new`): no other part can be
 /// entered. So the candidates are the sphere path's except the parts a layout can never reach.
-fn collect_grown(mesh: &MeshData, bvh: &Bvh, g: &WrapMesh, p: &Projector, radius: f64, jump: bool) -> Option<Collected> {
+///
+/// Steady wrap (STEADY_WRAP_PLAN 3.4 step 1, cases C and D): with `seed` the reach sphere, the anchor's offset and the
+/// growth start are `seed.centre` and `seed.tri` (the base's seed triangle) instead of `p.origin` and the tie search;
+/// with Jump small gaps the part closure starts at the seed's part. `None` is the code path of before, unchanged.
+fn collect_grown(mesh: &MeshData, bvh: &Bvh, g: &WrapMesh, p: &Projector, radius: f64, jump: bool, seed: Option<GrowSeed>) -> Option<Collected> {
     let diag = mesh.diag() as f64;
-    let center = p.origin;
+    let center = seed.map_or(p.origin, |s| s.centre);
     if !(radius.is_finite() && radius >= 0.0) {
         return None;
     }
     let mut found: Vec<(TriId, f32)> = Vec::new();
-    let mut r = 1e-3 * diag;
-    loop {
-        let rq = if r < radius && r.is_finite() { r } else { radius };
-        bvh.query_sphere_dist(mesh, center, rq as f32, &mut found);
-        if !found.is_empty() || rq >= radius {
-            break;
+    let (anchor_t, full_r, r2) = match seed {
+        None => {
+            let mut r = 1e-3 * diag;
+            loop {
+                let rq = if r < radius && r.is_finite() { r } else { radius };
+                bvh.query_sphere_dist(mesh, center, rq as f32, &mut found);
+                if !found.is_empty() || rq >= radius {
+                    break;
+                }
+                r *= 4.0;
+            }
+            if found.is_empty() {
+                return None;
+            }
+            // As round 8: the sphere grows by the anchor's offset from `origin`.
+            let off = found.iter().map(|e| e.1).fold(f32::INFINITY, f32::min).max(0.0).sqrt() as f64;
+            let full_r = if off > 1e-6 * diag { (radius + off) as f32 } else { radius as f32 };
+            let r2 = full_r * full_r;
+            let tie = off + ANCHOR_TIE * diag;
+            found.clear();
+            bvh.query_sphere_dist(mesh, center, ((tie * 1.001) as f32).min(full_r), &mut found);
+            let near: Vec<TriId> = found.iter().filter(|e| e.1 <= r2 && (e.1.max(0.0) as f64).sqrt() <= tie).map(|e| e.0).collect();
+            let out = dvec(p.axes().2);
+            let mut anchor: Option<(f64, TriId)> = None;
+            for &t in &near {
+                if g.collapsed(t) {
+                    continue;
+                }
+                let geo = tri_geo(g.corners[t as usize].map(|v| g.pos[v as usize]));
+                if geo == DVec3::ZERO {
+                    continue;
+                }
+                let facing = geo.dot(out);
+                if anchor.is_none_or(|(f, b)| facing > f || (facing == f && t < b)) {
+                    anchor = Some((facing, t));
+                }
+            }
+            let anchor_t = match anchor {
+                Some((_, t)) => t,
+                None => near.iter().copied().filter(|&t| !g.collapsed(t)).min()?,
+            };
+            (anchor_t, full_r, r2)
         }
-        r *= 4.0;
-    }
-    if found.is_empty() {
-        return None;
-    }
-    // As round 8: the sphere grows by the anchor's offset from `origin`.
-    let off = found.iter().map(|e| e.1).fold(f32::INFINITY, f32::min).max(0.0).sqrt() as f64;
-    let full_r = if off > 1e-6 * diag { (radius + off) as f32 } else { radius as f32 };
-    let r2 = full_r * full_r;
-    let tie = off + ANCHOR_TIE * diag;
-    found.clear();
-    bvh.query_sphere_dist(mesh, center, ((tie * 1.001) as f32).min(full_r), &mut found);
-    let near: Vec<TriId> = found.iter().filter(|e| e.1 <= r2 && (e.1.max(0.0) as f64).sqrt() <= tie).map(|e| e.0).collect();
-    let out = dvec(p.axes().2);
-    let mut anchor: Option<(f64, TriId)> = None;
-    for &t in &near {
-        if g.collapsed(t) {
-            continue;
+        Some(s) => {
+            // The seed's offset from the centre grows the sphere (as the anchor's offset from `origin` above).
+            if g.collapsed(s.tri) || bvh.is_hidden(s.tri) || !center.is_finite() {
+                return None;
+            }
+            let [a, b, c] = mesh.tri_positions(s.tri);
+            let off = (closest_point_on_triangle(center, a, b, c) - center).length() as f64;
+            let full_r = if off > 1e-6 * diag { (radius + off) as f32 } else { radius as f32 };
+            (s.tri, full_r, full_r * full_r)
         }
-        let geo = tri_geo(g.corners[t as usize].map(|v| g.pos[v as usize]));
-        if geo == DVec3::ZERO {
-            continue;
-        }
-        let facing = geo.dot(out);
-        if anchor.is_none_or(|(f, b)| facing > f || (facing == f && t < b)) {
-            anchor = Some((facing, t));
-        }
-    }
-    let anchor_t = match anchor {
-        Some((_, t)) => t,
-        None => near.iter().copied().filter(|&t| !g.collapsed(t)).min()?,
     };
     // Objects-tabs (6.5a): a hidden triangle is never entered (the BVH queries above already skip them; the growth over
     // the welded graph below is the one path that is not a BVH query). The Jump branch floods only over `mark == 1`
@@ -2904,6 +3069,54 @@ fn collect_grown(mesh: &MeshData, bvh: &Bvh, g: &WrapMesh, p: &Projector, radius
     }
     let anchor_l = patch.tris.binary_search(&anchor_t).ok()? as u32;
     Some(Collected { patch, anchor_l, limited })
+}
+
+/// Steady wrap (STEADY_WRAP_PLAN 3.4): the case of a steady build from its analysis and the legacy collect (`patch`
+/// and its anchor `anchor_l`, the legacy anchor triangle Lg). A: no usable base fit. C: an island accepted. B: Lg on
+/// the base, or on the seed's welded part (a refused island, a ledge: the same part within the legacy patch), or no
+/// seed at all. D: Lg on another welded part than the seed's (a separate antenna, a rod standing in a hole; with Jump
+/// small gaps off the seed is then not in the legacy patch at all).
+fn steady_case_of(an: &base::Analysis, patch: &Patch, anchor_l: u32) -> SteadyCase {
+    let Some(feat) = an.features.as_ref().filter(|_| an.fit.ok) else { return SteadyCase::A };
+    if !feat.islands.is_empty() {
+        return SteadyCase::C;
+    }
+    let Some(seed) = feat.seed else { return SteadyCase::B };
+    let lg = patch.tris[anchor_l as usize];
+    if an.fit.near.binary_search_by_key(&lg, |n| n.t).is_ok_and(|i| feat.base[i]) {
+        return SteadyCase::B;
+    }
+    let part = |l: usize| patch.part[patch.tv[l][0] as usize];
+    match patch.tris.binary_search(&an.fit.near[seed].t) {
+        Ok(l) if part(l) == part(anchor_l as usize) => SteadyCase::B,
+        _ => SteadyCase::D,
+    }
+}
+
+/// Plan section 6 (glam's near-opposite `from_rotation_arc` branch), test builds: per calling thread the frames turned
+/// in `wrap_param_from` and how many of them turned `out` onto a normal more than 177.4 degrees away
+/// (`out . nu < -0.999`).
+#[cfg(test)]
+pub(crate) mod opposite_arcs {
+    use std::cell::Cell;
+
+    use glam::DVec3;
+
+    thread_local! {
+        static N: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+    }
+
+    pub(crate) fn count(out: DVec3, nu: DVec3) {
+        N.with(|c| {
+            let (a, b) = c.get();
+            c.set((a + 1, b + u64::from(out.dot(nu) < -0.999)));
+        });
+    }
+
+    /// (frames turned, near-opposite turns) on this thread so far, then reset.
+    pub(crate) fn take() -> (u64, u64) {
+        N.with(|c| c.replace((0, 0)))
+    }
 }
 
 /// Stable (w1): whether two part boxes lie within `gap` of each other (round 9's test in `collect_grown`).
@@ -3072,7 +3285,8 @@ pub(crate) mod sphere_check {
             let print = print_of(got);
             PRINTS.with(|d| d.borrow_mut().push(print));
         }
-        if !ON.with(Cell::get) {
+        // Steady builds have no sphere-path counterpart (STEADY_WRAP_PLAN 3.4 step 1): nothing to compare.
+        if !ON.with(Cell::get) || p.steady {
             return;
         }
         let candidates = phase_times::last_candidates();
@@ -3618,9 +3832,25 @@ impl WrapParam {
     }
 
     /// Steady wrap (STEADY_WRAP_PLAN 2.1): what the steady path did for this parameterization (the default for a
-    /// legacy build, and in package S1 for every build: the layout does not use the flag yet).
+    /// legacy build).
     pub fn steady_info(&self) -> SteadyInfo {
         self.steady_info
+    }
+
+    /// Steady wrap (S2): the case of plan 3.4 this parameterization was built in; `None` for a legacy build.
+    pub fn steady_case(&self) -> Option<SteadyCase> {
+        self.steady_case
+    }
+
+    /// Steady wrap (S2): one log line for a steady build (`None` for a legacy one), e.g. `case B: base_ok true,
+    /// steady_anchor false, islands 0 (0 tris), refused 1, anchor_shift 0.0000`.
+    pub fn steady_summary(&self) -> Option<String> {
+        let case = self.steady_case?;
+        let s = self.steady_info;
+        Some(format!(
+            "case {case:?}: base_ok {}, steady_anchor {}, islands {} ({} tris), refused {}, anchor_shift {:.4}, level {:.2} deg",
+            s.base_ok, s.steady_anchor, s.islands, s.island_tris, s.refused, s.anchor_shift, s.level_deg
+        ))
     }
 
     /// The `Projector::steady` flag of the placement it was made for (part of the reuse key).
@@ -4049,6 +4279,11 @@ pub(crate) mod testkit {
 
     pub(crate) fn reach(p: &WrapParam) -> [f64; 2] {
         p.reach
+    }
+
+    /// Steady wrap (S2): the spine runs along the picture's y axis.
+    pub(crate) fn spine_y(p: &WrapParam) -> bool {
+        p.spine_y
     }
 }
 

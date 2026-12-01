@@ -374,6 +374,16 @@ with an antenna). Decisions D1-D12 in section 6; design `docs/notes/wraplock/`; 
   took a plane on models whose picture half size is under about 2.5e-3 or over about 3,500 units, e.g. a small glTF
   model in metres); open minors: a styled sticker's probe size differs between placement and drag, the dead band holds
   only near head-on views.
+- **S2** (base fit, cases, growth seed, hole offset, near-square axis; status **partial**): a steady build fits a base
+  surface round its axis (`wrap_base.rs`), detects islands and takes case A (no fit), B (legacy, bit for bit), C (an
+  island: laid as B until S3) or D (the legacy anchor on another part, e.g. a separate antenna: the layout grows from the
+  base; with the axis through a hole the picture is moved by the hole offset); steady pictures within 25 % of square keep
+  the x spine. Each fresh steady build logs `steady: case X: ...`; `wrap_surface` step 10 logs the flag. Not met:
+  `steady_hole_under_the_centre` (ignored): round a real hole at the anchor the layout is torn by S5 and sheared by the
+  12-iteration relaxation (ring centre 0.80 hw off the axis on the tip); with the hole filled for S5 (test knob) the side
+  placements meet every limit, and with the relaxation converged too the tip comes to 0.022 / 0.030 hw (limit 0.02).
+  The "dome-only" reference of the ring tests is the same model with the antenna hidden (the `None` model has another
+  diagonal, so another reach bucket). `docs/notes/wraplock/build-S2.md`.
 
 ### 5.1 Round 8 (branch `round8-wip`) — failed its gate, kept for a round 9
 
@@ -482,7 +492,8 @@ shares texels with its mirror half); ABeautifulGame's blobs on other pieces come
    Photoshop CC 2019 (plan 13.7 A1-A8) is unverified until those tests; S1 (GrabCut) / S2 (live PNG copy, watch folder)
    are not built; the gate has not run. Open minors are in `docs/notes/sticker/check-P*.md`.
 
-8. **Steady wrap (branch `stickers`, 5.5):** S2-S6 and the gate to come; the S3 go / no-go is with the main session
+8. **Steady wrap (branch `stickers`, 5.5):** S2 partial (the hole case, build-S2.md); S3-S6 and the gate to come; the
+   S3 go / no-go is with the main session
    (e0.md section 4); S5 (free solve) is not built without the user's OK; hand tests 26-29 come with S6. S1 leftovers:
    the probe's dead band holds bit for bit only for views within about 20 degrees of the surface normal (at 45 degrees
    the probe's normal is up to 1.1 degrees off the hit's on a smooth ball; the frozen test is head-on); `Bvh::raycast`

@@ -350,3 +350,25 @@ Asked: 1 = (a) locked to the screen; 5 = (a) the picture pressed onto the raised
 get the steady drag, per-stamp "Steady wrap" checkbox (on for new wrapped stamps); 11 = (a) built on `stickers`, lands
 with v0.4.0 (no format bump). Defaults taken (told to the user): 2a, 4a, 6a, 7a, 8a, 9a, 10a (B4 / S5 not built unless
 the measurements need it and the user OKs it), 12a.
+
+S3 decisions (main session, after E0's spike said "no-go as planned"; recorded by the S3 builder, build-S3.md):
+- **Full smoothing** (asked, 2026-11-30): circles must come out round on domes with or without a raised bit. Steady
+  builds run the relaxation to convergence (a relative-change stop with an iteration / CG cap); legacy keeps its 12
+  iterations bit for bit; exact (developable) seeds still early-out. The user accepted about 2 x the wrap time on curved
+  surfaces for steady stickers (told ~0.12 -> ~0.25 s on the test dome; the preview while dragging updates less often);
+  the worst case capped at 2.5 x the legacy relax time. It applies to every steady build on a curved surface (a plain
+  dome's pole too). Measured by S3: steady 0.93-1.35 x legacy over the perf list and the dome fixtures, 2.01 x on
+  ABeautifulGame's hardest placement, worst relax phase 2.09 x (Anderson acceleration made the converged solve cheaper than E0's estimate).
+- **Anchor off the island**: the anchor is the base (non-island) triangle nearest O*, with S2's hole-style offset; never
+  a pressed triangle.
+- **Pressed triangles are exempt from the bake's owner test** (plan 3.5 item 7; E0: a tall welded rod 0.39 -> 1.00 ink).
+- **Limits** (replacing e0.md section 5 where they differ): ring roundness <= the converged same-mesh dome alone + 0.02 on
+  48 / 64 / 96 segments, both frames, h / r 7.5 and 25; the dome layout against the converged dome alone p95 <= 0.05 hw,
+  max <= 0.10 hw (old path >= 2 x); the plain dome's ring <= 0.05 on 48 / 64 / 96 segments and both frames (old path
+  fails on 48: 0.31).
+- **The hole case** (2026-12-01): in a steady build with a steady anchor the hole the axis runs through is filled for the
+  S5 seam rule (steady-only; legacy untouched); `steady_hole_under_the_centre` limits: the ring's centre <= 0.04 hw at
+  0.5 and 0.8, roundness <= the converged same-mesh dome alone + 0.05, `anchor_shift` within 10 %, the old side
+  (offset off) >= 2 x the new limits; un-ignored.
+- Every S3 comparison uses the same-mesh dome with the antenna hidden, relaxed the same way; plan 3.5 item 8 reads as
+  "the part's triangles inside the capsule's feature set".

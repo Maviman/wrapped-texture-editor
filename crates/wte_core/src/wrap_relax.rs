@@ -82,6 +82,23 @@ pub const OWNER_MAX_CELLS: usize = 1024;
 pub const RELAX_ARAP_ITERS: u32 = 12;
 /// Conjugate-gradient iterations per component and layer, all solves together.
 pub const RELAX_CG_BUDGET: u32 = 2_500;
+/// Steady wrap (S3, the user's "full smoothing", DESIGN.md 8): a steady build's relaxation runs its ARAP iterations to
+/// convergence: until the energy drops by less than `STEADY_ARAP_STOP` (relative) in one iteration, at most
+/// `STEADY_ARAP_ITERS` iterations of at most `STEADY_ARAP_CG` conjugate-gradient steps each (a cheaper global step,
+/// so the rotations are updated more often: about twice the convergence per CG step of the legacy 60), and at most
+/// `STEADY_CG_BUDGET` CG steps per component and solve (1.25 x the legacy's 12 x 60; with the more frequent local
+/// steps the worst relax phase measured is about 2 x the legacy one: the decision's cap is 2.5 x; build-S3.md). The
+/// domes converge in about 22 steps. Legacy builds keep `RELAX_ARAP_ITERS`, `ARAP_STOP`, the 60 steps and
+/// `RELAX_CG_BUDGET` bit for bit.
+pub const STEADY_ARAP_ITERS: u32 = 45;
+pub const STEADY_ARAP_CG: u32 = 20;
+pub const STEADY_ARAP_STOP: f64 = 0.0005;
+pub const STEADY_CG_BUDGET: u32 = 900;
+/// Steady wrap (S3): the steady ARAP iterations are Anderson-accelerated (Peng et al. 2018, "Anderson acceleration for
+/// geometry optimization and physics simulation": the local-global map's last `STEADY_ANDERSON_M` steps, an accelerated
+/// step kept only when it lowers the energy): the shear a Fermi start leaves round a hole or a pressed rod is a slow
+/// mode of plain ARAP.
+pub const STEADY_ANDERSON_M: usize = 5;
 /// From this many unknowns the kernels run in parallel (sums in fixed chunks of `PAR_CHUNK`; per-element work in
 /// chunks of `PAR_FINE`, whose size does not change any bit). check:B (round 9, speed): 16,384 -> 8,192.
 pub const PAR_MIN_UNKNOWNS: usize = 8_192;
@@ -534,8 +551,9 @@ impl<'a> Layout<'a> {
                         r.cg
                     }
                     None => {
-                        let mut budget = RELAX_CG_BUDGET;
-                        relax_component_from(&sys_tris, &sys_rest, &pins, &mut xs, &mut budget, false)
+                        // Steady wrap (S3): a steady build relaxes to convergence (`STEADY_*`).
+                        let mut budget = if self.converge { STEADY_CG_BUDGET } else { RELAX_CG_BUDGET };
+                        relax_component_from(&sys_tris, &sys_rest, &pins, &mut xs, &mut budget, false, self.converge)
                     }
                 };
                 let run = CompRun { start, pins: pins.clone(), out: xs.clone(), cg };
@@ -1373,10 +1391,33 @@ impl<'a> Layout<'a> {
         let mut hole_of = vec![NONE; ntri * 3];
         // Steady wrap (S2, build-S2.md): a test knob for the hole under a steady stamp's centre (no effect outside tests).
         let hole_fill = knob("WTE_TEST_HOLE_FILL", HOLE_FILL);
+        // Steady wrap (S3, the main session's decision of 2026-12-01): a steady build with a steady anchor (`fill_axis`
+        // = O* and the base's normal) fills the hole its axis runs through whatever its length (a rod standing in an
+        // opening of a dome: cut open by this rule, the layout round the hole tore and the hole offset put the picture's
+        // centre off the axis). A loop runs round the axis when the angle its edges turn about the axis, projected
+        // along the normal and in the laid triangles' orientation, sums to a whole turn (more than pi). Legacy builds
+        // (`None`) take no loop: the rule as before, bit for bit.
+        let mut axis_turn = vec![0.0f64; if self.fill_axis.is_some() { nv } else { 0 }];
+        if let Some((o, n)) = self.fill_axis {
+            let flat = |v: u32| {
+                let d = patch.pos[v as usize] - o;
+                d - n * d.dot(n)
+            };
+            for &he in &boundary {
+                let [mut a, mut b] = edge_of(patch.tv[he / 3], he % 3);
+                if self.orient[he / 3] < 0 {
+                    std::mem::swap(&mut a, &mut b);
+                }
+                let (pa, pb) = (flat(a), flat(b));
+                let r = uf_find(&mut loops, a) as usize;
+                axis_turn[r] += pa.cross(pb).dot(n).atan2(pa.dot(pb));
+            }
+        }
+        let round_axis = |r: usize| axis_turn.get(r).is_some_and(|t| t.abs() > std::f64::consts::PI);
         for &he in &boundary {
             let [a, _] = edge_of(patch.tv[he / 3], he % 3);
             let r = uf_find(&mut loops, a) as usize;
-            if Some(r) == rim || loop_len[r] > hole_fill * loop_edge[r] {
+            if Some(r) == rim || (loop_len[r] > hole_fill * loop_edge[r] && !round_axis(r)) {
                 continue;
             }
             if hole_of_root[r] == NONE {
@@ -1779,17 +1820,22 @@ pub(super) fn knob<T>(_: &str, default: T) -> T {
 /// check:A run it from a crumpled start).
 #[cfg(test)]
 fn relax_component(tris: &[[u32; 3]], rest: &[(f64, [DVec2; 3])], pins: &[bool], x: &mut [DVec2], budget: &mut u32) -> u32 {
-    relax_component_from(tris, rest, pins, x, budget, true)
+    relax_component_from(tris, rest, pins, x, budget, true, false)
 }
 
 /// Relaxes one component: with `lscm` LSCM from the warm start `x` first, then ARAP iterations (3.1; round 9, T4: the
 /// layout passes its Fermi start and no LSCM). `tris` index into `x`; `pins` marks fixed unknowns. Returns the CG
-/// iterations spent.
-fn relax_component_from(tris: &[[u32; 3]], rest: &[(f64, [DVec2; 3])], pins: &[bool], x: &mut [DVec2], budget: &mut u32, lscm: bool) -> u32 {
-    let arap_iters: u32 = knob("WTE_TEST_ARAP_ITERS", RELAX_ARAP_ITERS);
-    let arap_stop: f64 = knob("WTE_TEST_ARAP_STOP", ARAP_STOP);
+/// iterations spent. Steady wrap (S3): with `converge` the ARAP iterations run to convergence (`STEADY_ARAP_ITERS`,
+/// `STEADY_ARAP_STOP`; the caller's budget is `STEADY_CG_BUDGET`); without it this is the legacy solve, bit for bit.
+#[allow(clippy::too_many_arguments)]
+fn relax_component_from(tris: &[[u32; 3]], rest: &[(f64, [DVec2; 3])], pins: &[bool], x: &mut [DVec2], budget: &mut u32, lscm: bool, converge: bool) -> u32 {
+    let (arap_iters, arap_stop): (u32, f64) = if converge {
+        (knob("WTE_TEST_STEADY_ARAP_ITERS", STEADY_ARAP_ITERS), knob("WTE_TEST_STEADY_ARAP_STOP", STEADY_ARAP_STOP))
+    } else {
+        (knob("WTE_TEST_ARAP_ITERS", RELAX_ARAP_ITERS), knob("WTE_TEST_ARAP_STOP", ARAP_STOP))
+    };
     let debug: bool = knob("WTE_TEST_RELAX_DEBUG", false);
-    *budget = knob("WTE_TEST_CG_BUDGET", *budget);
+    *budget = if converge { knob("WTE_TEST_STEADY_CG_BUDGET", *budget) } else { knob("WTE_TEST_CG_BUDGET", *budget) };
     if tris.is_empty() {
         return 0;
     }
@@ -1801,11 +1847,15 @@ fn relax_component_from(tris: &[[u32; 3]], rest: &[(f64, [DVec2; 3])], pins: &[b
     // test knob (`WTE_TEST_LSCM=true`).
     let lscm: bool = knob("WTE_TEST_LSCM", lscm);
     let lscm_iters: u32 = knob("WTE_TEST_LSCM_ITERS", LSCM_ITERS);
-    let arap_cg: u32 = knob("WTE_TEST_ARAP_CG", ARAP_ITERS);
+    let arap_cg: u32 = if converge { knob("WTE_TEST_STEADY_ARAP_CG", STEADY_ARAP_CG) } else { knob("WTE_TEST_ARAP_CG", ARAP_ITERS) };
     let zero = vec![DVec2::ZERO; x.len()];
     let mut iters = if lscm { sys.cg(true, &zero, x, LSCM_TOL, lscm_iters, budget) } else { 0 };
     if debug {
         eprintln!("relax: {} unknowns, {} triangles, {} pinned, LSCM {iters} iterations", x.len(), tris.len(), sys.pinned.iter().filter(|&&p| p).count());
+    }
+    // Steady wrap (S3): the converged (Anderson-accelerated) iterations; the legacy loop below is unchanged.
+    if converge && knob("WTE_TEST_STEADY_ANDERSON", true) {
+        return iters + arap_steady(&sys, tris, rest, x, budget, arap_iters, arap_stop, arap_cg, debug);
     }
     let mut rot = vec![DVec2::X; tris.len()];
     let mut local = vec![(DVec2::X, 0.0f64); tris.len()];
@@ -1878,6 +1928,164 @@ fn relax_component_from(tris: &[[u32; 3]], rest: &[(f64, [DVec2; 3])], pins: &[b
             eprintln!("relax: ARAP global {n} iterations");
         }
         iters += n;
+    }
+    iters
+}
+
+/// Steady wrap (S3): the local step of the ARAP iterations at `x` (as the legacy loop's: the closest rotation per
+/// triangle, the targets scaled by `AREA_PUSH`): fills `rot` and `shape` and returns the energy of the scaled targets
+/// (of the rotations without `AREA_PUSH`), summed in triangle order.
+#[allow(clippy::too_many_arguments)]
+fn arap_local(sys: &System<'_>, tris: &[[u32; 3]], rest: &[(f64, [DVec2; 3])], x: &[DVec2], local: &mut [(DVec2, f64)], rot: &mut [DVec2], shape: &mut [[DVec2; 2]], push: [f64; 3]) -> f64 {
+    let [push, push_max, push_min] = push;
+    each(sys.par, local, |t, o| {
+        let (area, g) = rest[t];
+        let xs = tris[t].map(|w| x[w as usize]);
+        let jx = g[0] * xs[0].x + g[1] * xs[1].x + g[2] * xs[2].x;
+        let jy = g[0] * xs[0].y + g[1] * xs[1].y + g[2] * xs[2].y;
+        let (a, b, cc, d) = (jx.x, jx.y, jy.x, jy.y);
+        let v = DVec2::new(a + d, cc - b);
+        let r = if v.length() > 0.0 && v.is_finite() { v.normalize() } else { DVec2::X };
+        *o = (r, 0.5 * area * ((a - r.x).powi(2) + (b + r.y).powi(2) + (cc - r.y).powi(2) + (d - r.x).powi(2)));
+    });
+    let mut energy = 0.0;
+    for (t, &(r, e)) in local.iter().enumerate() {
+        rot[t] = r;
+        energy += e;
+    }
+    if push > 0.0 {
+        let rot: &[DVec2] = rot;
+        each(sys.par, shape, |t, o| {
+            let (_, g) = rest[t];
+            let xs = tris[t].map(|w| x[w as usize]);
+            let jx = g[0] * xs[0].x + g[1] * xs[1].x + g[2] * xs[2].x;
+            let jy = g[0] * xs[0].y + g[1] * xs[1].y + g[2] * xs[2].y;
+            let det = jx.x * jy.y - jx.y * jy.x;
+            let c = if det > 0.0 && det.is_finite() { det.powf(-0.5 * push).clamp(push_min, push_max) } else { 1.0 };
+            let r = rot[t];
+            *o = [DVec2::new(r.x, -r.y) * c, DVec2::new(r.y, r.x) * c];
+        });
+        energy = 0.0;
+        for t in 0..tris.len() {
+            let (area, g) = rest[t];
+            let xs = tris[t].map(|w| x[w as usize]);
+            let jx = g[0] * xs[0].x + g[1] * xs[1].x + g[2] * xs[2].x;
+            let jy = g[0] * xs[0].y + g[1] * xs[1].y + g[2] * xs[2].y;
+            energy += 0.5 * area * ((jx - shape[t][0]).length_squared() + (jy - shape[t][1]).length_squared());
+        }
+    }
+    energy
+}
+
+/// Steady wrap (S3): the ARAP iterations of a steady build, run to convergence with Anderson acceleration. The map `G`
+/// is one legacy iteration (the local step at `x`, then `arap_cg` CG steps of the global solve warm-started at `x`);
+/// with `f_k = G(x_k) - x_k` and the last `STEADY_ANDERSON_M` differences of `f` and `G`, the next point is `G(x_k) -
+/// dG gamma` with `gamma` the least-squares fit of `f_k` by `dF` (normal equations, Cholesky, f64; dot products in
+/// fixed chunks: the same bits on any thread count). An accelerated point is kept only when its energy is not above
+/// the current one; else the plain `G(x_k)` is taken and the history cleared. Stops when the energy dropped by less than
+/// `2 x arap_stop` (relative) over the last two steps (one step is not enough: an accelerated step may gain little and
+/// the next one much, and a plain step may rise a little with the inexact global solve), after `arap_iters` steps or
+/// when the CG budget is spent. Returns the CG steps.
+#[allow(clippy::too_many_arguments)]
+fn arap_steady(sys: &System<'_>, tris: &[[u32; 3]], rest: &[(f64, [DVec2; 3])], x: &mut [DVec2], budget: &mut u32, arap_iters: u32, arap_stop: f64, arap_cg: u32, debug: bool) -> u32 {
+    let push = [knob("WTE_TEST_AREA_PUSH", AREA_PUSH), knob("WTE_TEST_AREA_PUSH_MAX", AREA_PUSH_MAX), knob("WTE_TEST_AREA_PUSH_MIN", 1.0)];
+    let m: usize = knob("WTE_TEST_STEADY_ANDERSON_M", STEADY_ANDERSON_M);
+    let n = x.len();
+    let nt = tris.len();
+    let mut rot = vec![DVec2::X; nt];
+    let mut local = vec![(DVec2::X, 0.0f64); nt];
+    let mut shape = vec![[DVec2::X, DVec2::Y]; if push[0] > 0.0 { nt } else { 0 }];
+    let mut terms = vec![[DVec2::ZERO; 3]; nt];
+    let mut rhs = vec![DVec2::ZERO; n];
+    let mut df: std::collections::VecDeque<Vec<DVec2>> = std::collections::VecDeque::new();
+    let mut dg: std::collections::VecDeque<Vec<DVec2>> = std::collections::VecDeque::new();
+    let mut last: Option<(Vec<DVec2>, Vec<DVec2>)> = None;
+    let mut energy = arap_local(sys, tris, rest, x, &mut local, &mut rot, &mut shape, push);
+    let mut iters = 0u32;
+    let shaped = push[0] > 0.0;
+    // The energy one step back.
+    let mut earlier = f64::INFINITY;
+    for _ in 0..arap_iters {
+        if *budget == 0 || !energy.is_finite() {
+            break;
+        }
+        // G(x): the global step from the rotations (and targets) at x.
+        sys.terms_to(false, x, Some(&rot), shaped.then_some(&shape[..]), &mut terms);
+        sys.gather(&terms, &mut rhs);
+        let mut g = x.to_vec();
+        iters += sys.cg(false, &rhs, &mut g, ARAP_TOL, arap_cg, budget);
+        let mut f = g.clone();
+        each(sys.par, &mut f, |i, o| *o = g[i] - x[i]);
+        if let Some((pf, pg)) = last.take() {
+            let mut a = f.clone();
+            each(sys.par, &mut a, |i, o| *o = f[i] - pf[i]);
+            let mut b = g.clone();
+            each(sys.par, &mut b, |i, o| *o = g[i] - pg[i]);
+            df.push_back(a);
+            dg.push_back(b);
+            while df.len() > m {
+                df.pop_front();
+                dg.pop_front();
+            }
+        }
+        // The accelerated point.
+        let k = df.len();
+        let mut cand: Option<Vec<DVec2>> = None;
+        if k > 0 {
+            let mut a = vec![0.0f64; k * k];
+            let mut b = vec![0.0f64; k];
+            for i in 0..k {
+                b[i] = sys.dot(&df[i], &f);
+                for j in 0..=i {
+                    let v = sys.dot(&df[i], &df[j]);
+                    a[i * k + j] = v;
+                    a[j * k + i] = v;
+                }
+            }
+            let trace: f64 = (0..k).map(|i| a[i * k + i]).sum();
+            for i in 0..k {
+                a[i * k + i] += 1e-10 * trace;
+            }
+            if let Some(gamma) = crate::footprint::solve_spd(&a, &b, k) {
+                let mut c = g.clone();
+                each(sys.par, &mut c, |i, o| {
+                    let mut v = g[i];
+                    for (j, gj) in gamma.iter().enumerate() {
+                        v -= dg[j][i] * *gj;
+                    }
+                    *o = v;
+                });
+                if c.iter().all(|p| p.is_finite()) {
+                    cand = Some(c);
+                }
+            }
+        }
+        let before = energy;
+        let mut taken = false;
+        if let Some(c) = cand {
+            let e = arap_local(sys, tris, rest, &c, &mut local, &mut rot, &mut shape, push);
+            if e.is_finite() && e <= before {
+                x.copy_from_slice(&c);
+                energy = e;
+                taken = true;
+            }
+        }
+        if !taken {
+            if k > 0 {
+                df.clear();
+                dg.clear();
+            }
+            x.copy_from_slice(&g);
+            energy = arap_local(sys, tris, rest, x, &mut local, &mut rot, &mut shape, push);
+        }
+        last = Some((f, g));
+        if debug {
+            eprintln!("relax: steady ARAP energy {energy:.6e} ({})", if taken { "accelerated" } else { "plain" });
+        }
+        if !energy.is_finite() || energy > earlier * (1.0 - 2.0 * arap_stop) {
+            break;
+        }
+        earlier = before;
     }
     iters
 }

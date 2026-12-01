@@ -254,6 +254,10 @@ pub(crate) struct WrapLayer {
     grid: OnceLock<Grid>,
     /// Stable (w1, item 3): the size-dependent statistics' inputs.
     stats: LayerStats,
+    /// Steady wrap (S3, plan 3.5 item 7): per stored triangle, pressed (an island's: re-embedded or projected); its
+    /// fragments skip the bake's place owner test. Empty when the layer has none (a layer without islands is the same
+    /// as before).
+    pub(crate) pressed: Vec<bool>,
 }
 
 /// The parameterization of the surface around one wrapped stamp (4.3). Immutable; shared by `Arc`.
@@ -543,6 +547,41 @@ impl Patch {
 
     fn corners(&self, t: u32) -> [DVec3; 3] {
         self.tv[t as usize].map(|v| self.pos[v as usize])
+    }
+
+    /// Steady wrap (S3, plan 3.5 item 5): after the vertices `moved` got new positions, `geo` of every triangle touching
+    /// one of them and `min_edge` / `max_edge` of every vertex of those triangles, as `from_graph` computes them. Nothing
+    /// else of the patch is written.
+    fn refresh_around(&mut self, moved: &[u32]) {
+        let mut tris: Vec<u32> = moved.iter().flat_map(|&v| self.vtris(v).iter().copied()).collect();
+        tris.sort_unstable();
+        tris.dedup();
+        let mut verts: Vec<u32> = Vec::with_capacity(tris.len() * 3);
+        for &t in &tris {
+            self.geo[t as usize] = tri_geo(self.corners(t));
+            verts.extend(self.tv[t as usize]);
+        }
+        verts.sort_unstable();
+        verts.dedup();
+        for w in verts {
+            let (mut lo, mut hi) = (f64::INFINITY, 0.0f64);
+            for &t in self.vtris(w) {
+                let c = self.tv[t as usize];
+                for k in 0..3 {
+                    let [a, b] = edge_of(c, k);
+                    if a != w && b != w {
+                        continue;
+                    }
+                    let l3 = self.pos[a as usize].distance(self.pos[b as usize]);
+                    if l3 > 0.0 {
+                        lo = lo.min(l3);
+                        hi = hi.max(l3);
+                    }
+                }
+            }
+            self.min_edge[w as usize] = lo;
+            self.max_edge[w as usize] = hi;
+        }
     }
 
     /// Round 9 (package B, T7): the patch of `candidates` (mesh triangles, ascending) from the mesh's welded graph: no
@@ -1097,6 +1136,12 @@ struct Layout<'a> {
     /// for any picture size: one of them inside the picture).
     edge_pts: Vec<[f64; 2]>,
     limited: bool,
+    /// Steady wrap (S3): relax to convergence (`relax::STEADY_ARAP_ITERS`; a steady build) instead of the legacy
+    /// iteration count.
+    converge: bool,
+    /// Steady wrap (S3): with a steady anchor, the stamp's axis (O*, the base's normal): the hole it runs through is
+    /// filled for the S5 seam rule (`relax`'s `seams`). `None` for every other build.
+    fill_axis: Option<(DVec3, DVec3)>,
 }
 
 impl<'a> Layout<'a> {
@@ -1129,6 +1174,8 @@ impl<'a> Layout<'a> {
             jumps: 0,
             edge_pts: Vec::new(),
             limited: false,
+            converge: false,
+            fill_axis: None,
         }
     }
 
@@ -2082,6 +2129,8 @@ pub(crate) struct Jumper<'a> {
     /// Per part: the other parts whose box lies within the gap of its box.
     neighbours: Vec<Vec<u32>>,
     scratch: Vec<(TriId, f32)>,
+    /// Steady wrap (S3, plan 3.5 item 8): parts never landed on (a projected island; empty: none).
+    blocked: Vec<bool>,
 }
 
 impl<'a> Jumper<'a> {
@@ -2112,7 +2161,18 @@ impl<'a> Jumper<'a> {
         }
         // Round 9 (package B): no map of the patch's triangles (a hash per triangle, twice per parameterization); a
         // landing's local triangle is found by binary search in `patch.tris` (`nearest_other`).
-        Some(Jumper { mesh, bvh, patch, gap, near_other, neighbours, scratch: Vec::new() })
+        Some(Jumper { mesh, bvh, patch, gap, near_other, neighbours, scratch: Vec::new(), blocked: Vec::new() })
+    }
+
+    /// Steady wrap (S3, plan 3.5 item 8): the parts `parts` are never a jump target (a projected island).
+    fn blocking(mut self, parts: &[u32]) -> Jumper<'a> {
+        if !parts.is_empty() {
+            self.blocked = vec![false; self.patch.part_count as usize];
+            for &part in parts {
+                self.blocked[part as usize] = true;
+            }
+        }
+        self
     }
 
     /// The landing of a jump from `p` (on part `own`, oriented normal `normal`): the nearest point within the gap on
@@ -2138,7 +2198,7 @@ impl<'a> Jumper<'a> {
                 continue;
             }
             let part = self.patch.part[self.patch.tv[t as usize][0] as usize];
-            if part == own || !accept(part) {
+            if part == own || self.blocked.get(part as usize).copied().unwrap_or(false) || !accept(part) {
                 continue;
             }
             let [a, b, c] = self.patch.corners(t);
@@ -2428,71 +2488,71 @@ fn wrap_param_from(
     };
     let (right, _, out) = p.axes();
     let (right, out) = (dvec(right), dvec(out));
-    // Steady wrap (3.4): the case, and in case D the patch grown from the base, the steady anchor and the hole offset.
-    // `key_stop` stays the reuse key's stop; the layout below uses the reach and stop grown by a hole offset.
+    // Steady wrap (3.4): the case, and in cases C and D the patch grown from the base, the islands pressed (C, S3), the
+    // steady anchor off the islands and the hole offset. `key_stop` stays the reuse key's stop; the layout below uses
+    // the reach and stop grown by a hole offset.
     let key_stop = stop;
     let mut steady_info = SteadyInfo::default();
     let mut steady_case = None;
     let mut steady_anchor: Option<(u32, DVec3)> = None;
     let mut hole: Option<DVec2> = None;
     let mut grow = 0.0f64;
-    let (mut along_r, mut across_r, mut stop) = (along_r, across_r, stop);
+    let mut pressing = base::Pressing::default();
     let (patch, anchor_l, limited) = match (&analysis, source) {
         (Some(an), Source::Graph(g)) => {
             let feat = an.features.as_ref();
             steady_info.base_ok = an.fit.ok;
-            steady_info.refused = feat.map_or(0, |f| f.refused);
+            steady_info.refused = an.refused();
             let case = steady_case_of(an, &patch, anchor_l);
             steady_case = Some(case);
             let seed = feat.and_then(|f| f.seed).map(|s| an.fit.near[s].t);
-            match (case, seed) {
-                (SteadyCase::D, Some(seed_t)) => {
+            match (case, seed, feat) {
+                (SteadyCase::C | SteadyCase::D, Some(seed_t), Some(feat)) => {
                     let o_star = an.fit.o_star;
                     let grow_seed = GrowSeed { centre: o_star.as_vec3(), tri: seed_t };
-                    let anchor_of = |patch: &Patch| -> Option<(u32, DVec3, DVec2)> {
-                        let l = patch.tris.binary_search(&seed_t).ok()?;
-                        let part = patch.part[patch.tv[l][0] as usize];
-                        let (t, a) = base::nearest_anchor(patch, part, o_star, out, ANCHOR_TIE * diag)?;
-                        let nu = base::anchor_normal(patch, t, out);
+                    // One try within `radius`: the seeded collect, its islands pressed (case C), the anchor (the base
+                    // triangle nearest O*, never a pressed one) and its offset from O* in the turned frame.
+                    let attempt = |radius: f64| -> Option<(Collected, base::Pressing, u32, DVec3, DVec2)> {
+                        let mut c = collect_grown(mesh, bvh, g, p, radius, opts.jump_gaps, Some(grow_seed))?;
+                        let pressing = if case == SteadyCase::C { base::press(&mut c.patch, &an.fit, feat, &an.projected) } else { base::Pressing::default() };
+                        let l = c.patch.tris.binary_search(&seed_t).ok()?;
+                        let part = c.patch.part[c.patch.tv[l][0] as usize];
+                        let (t, a) = base::nearest_anchor(&c.patch, part, o_star, out, ANCHOR_TIE * diag, &pressing.pressed)?;
+                        let nu = base::anchor_normal(&c.patch, t, out);
                         let right_n = DQuat::from_rotation_arc(out, nu) * right;
                         let up_n = nu.cross(right_n);
-                        Some((t, a, DVec2::new((a - o_star).dot(right_n), (a - o_star).dot(up_n))))
+                        let shift = DVec2::new((a - o_star).dot(right_n), (a - o_star).dot(up_n));
+                        Some((c, pressing, t, a, shift))
                     };
-                    match collect_grown(mesh, bvh, g, p, radius, opts.jump_gaps, Some(grow_seed)).and_then(|c| anchor_of(&c.patch).map(|a| (c, a))) {
-                        Some((c, (t, a, shift))) => {
+                    match attempt(radius) {
+                        // Case C whose islands were all refused while pressing: case B (plan 3.5 item 5).
+                        Some((_, first, ..)) if case == SteadyCase::C && !first.any() => {
+                            steady_case = Some(SteadyCase::B);
+                            steady_info.refused += first.refused;
+                            (patch, anchor_l, limited)
+                        }
+                        Some((c, first, t, a, shift)) => {
                             steady_info.steady_anchor = true;
-                            // 3.4 step 4: the axis runs through a hole of the base: the picture is laid round A and moved
-                            // by the offset; the reach (bucketed again), the stop and the candidate radius grow by it.
+                            // 3.4 step 4: the axis runs through a hole of the base or through a pressed island: the
+                            // picture is laid round A and moved by the offset.
+                            // S3 (build-S3.md): the reach, the stop and the candidate radius stay the reuse key's (S2
+                            // grew them to the next bucket and collected again). A grown relaxed region moved the
+                            // edge of the relaxation, and the converged layout of the dome round a pressed rod
+                            // differed from the dome alone's (ring roundness +0.024, the dome layout's max 0.12 hw),
+                            // while the front already lays everything within the stop (1.7 x the across reach) of the
+                            // spine and its ends, the shifted picture included. Only the relaxation's picture
+                            // rectangle grows by the offset (`grow`).
                             #[cfg(test)]
                             let knob_off = base::hole_offset_knob::off();
                             #[cfg(not(test))]
                             let knob_off = false;
                             if shift.length() > ANCHOR_TIE * diag && shift.is_finite() && !knob_off {
                                 grow = shift.length();
-                                along_r = bucket(reach.reach[0] + grow, diag);
-                                across_r = bucket(reach.reach[1] + grow, diag);
-                                let slack = relax::knob("WTE_TEST_STOP_SLACK", WRAP_STOP_SLACK);
-                                stop = (slack * across_r).max(key_stop + grow);
-                                let mut radius = along_r + stop;
-                                if opts.jump_gaps {
-                                    radius += 4.0 * GAP_JUMP * diag;
-                                }
-                                match collect_grown(mesh, bvh, g, p, radius, opts.jump_gaps, Some(grow_seed)).and_then(|c| anchor_of(&c.patch).map(|a| (c, a))) {
-                                    Some((c2, (t2, a2, shift2))) => {
-                                        steady_anchor = Some((t2, a2));
-                                        hole = Some(shift2);
-                                        (c2.patch, t2, c2.limited)
-                                    }
-                                    None => {
-                                        steady_anchor = Some((t, a));
-                                        hole = Some(shift);
-                                        (c.patch, t, c.limited)
-                                    }
-                                }
-                            } else {
-                                steady_anchor = Some((t, a));
-                                (c.patch, t, c.limited)
+                                hole = Some(shift);
                             }
+                            steady_anchor = Some((t, a));
+                            pressing = first;
+                            (c.patch, t, c.limited)
                         }
                         // The base cannot be grown from (no seed in reach): the legacy layout.
                         None => (patch, anchor_l, limited),
@@ -2503,6 +2563,20 @@ fn wrap_param_from(
         }
         _ => (patch, anchor_l, limited),
     };
+    steady_info.refused += pressing.refused;
+    steady_info.islands = pressing.welded + pressing.projected.len() as u32;
+    // Steady wrap (S3, the user's "full smoothing"): a steady build relaxes to convergence (test builds: a knob relaxes a
+    // legacy build the same way, for the comparisons of case A / B with the legacy collect and anchor); with a steady
+    // anchor the hole its axis runs through is filled for the S5 seam rule.
+    #[cfg(test)]
+    let converge = p.steady || converge_knob::on();
+    #[cfg(not(test))]
+    let converge = p.steady;
+    let fill_axis = match (&analysis, steady_anchor) {
+        (Some(an), Some(_)) => Some((an.fit.o_star, an.fit.nbar())),
+        _ => None,
+    };
+    let blocked: Vec<u32> = pressing.projected.iter().map(|e| e.0).collect();
     phase_times::set_candidates(patch.tris.len());
     phase_times::add(0, collect_started.elapsed().as_micros() as u64);
     // Steady wrap (STEADY_WRAP_PLAN, E0 spike): the test-only patch hook (`patch_hook`); nothing runs without one.
@@ -2547,7 +2621,7 @@ fn wrap_param_from(
     #[cfg(test)]
     let anchor = Anchor { point: hook_point.unwrap_or(anchor.point), ..anchor };
 
-    let mut jumper = if opts.jump_gaps { Jumper::new(mesh, bvh, &patch) } else { None };
+    let mut jumper = if opts.jump_gaps { Jumper::new(mesh, bvh, &patch).map(|j| j.blocking(&blocked)) } else { None };
     // Round 8: every layout decision that a footprint bounds uses the bucketed reach (the picture's half extents with
     // its border and texel margin, rounded up), so a parameterization reused for another size in the same bucket stays
     // bit-identical to a fresh one (4.4): the spine's jumps (its trace stops at the reach anyway), the front's jumps,
@@ -2621,6 +2695,12 @@ fn wrap_param_from(
         // Seeds in trace order (arc length; + before - on ties; then the order traced).
         strips.sort_by(|a, b| a.s.total_cmp(&b.s).then(b.sign.cmp(&a.sign)));
         let mut layout = Layout::new(&patch, SpineKey { e, lo, hi });
+        layout.converge = converge;
+        layout.fill_axis = fill_axis;
+        // Steady wrap (S3, plan 3.5 item 8): a projected island is never a jump target: entered from the start.
+        for &part in &blocked {
+            layout.enter(part);
+        }
         for st in &strips {
             if layout.orient[st.tri as usize] == 0 {
                 let q = st.corners;
@@ -2634,7 +2714,7 @@ fn wrap_param_from(
             layout.enter(patch.part[patch.tv[st.tri as usize][0] as usize]);
         }
         let front_started = Instant::now();
-        let mut turn_jumper = if opts.jump_gaps { Jumper::new(mesh, bvh, &patch) } else { None };
+        let mut turn_jumper = if opts.jump_gaps { Jumper::new(mesh, bvh, &patch).map(|j| j.blocking(&blocked)) } else { None };
         layout.footprint = footprint;
         layout.run(stop, &mut turn_jumper);
         // Stable (fix-wrap, item 2): the parts' neighbour lists for the owner grid's bare cells (`OwnerCtx::part_near`).
@@ -2709,9 +2789,19 @@ fn wrap_param_from(
             seam_edges = r.seam_edges;
             r.tris
         };
-        // Steady wrap (3.4 step 4): the hole offset moves every stored corner and every seam edge's ends by `a`, so the
-        // picture's centre lies on the axis (O*) and not on the hole's rim (A); before `make_layer`.
+        // Steady wrap (S3, plan 3.5 item 8): the projected islands' triangles, from the laid base round them.
         let mut tris = tris;
+        if let (Some(an), false) = (&analysis, pressing.projected.is_empty()) {
+            let laid = layout.laid();
+            let mut extra = Vec::new();
+            for (_, part) in &pressing.projected {
+                extra.extend(base::project_part(&patch, &an.fit, &tris, &laid, &pressing.pressed, part));
+            }
+            tris.extend(extra);
+        }
+        // Steady wrap (3.4 step 4): the hole offset moves every stored corner and every seam edge's ends by `a`, so the
+        // picture's centre lies on the axis (O*) and not on the hole's rim (A) or a pressed island's rim; before
+        // `make_layer`.
         if let Some(a) = hole {
             for (_, q, _) in &mut tris {
                 for c in q.iter_mut() {
@@ -2735,7 +2825,8 @@ fn wrap_param_from(
             let a2 = 0.5 * cross2(q[1] - q[0], q[2] - q[0]).abs();
             // check:A: slivers and near-zero-area triangles (left out of the energies, 3.1) are left out here too: their
             // area ratio says nothing (check_a8's slivered plate reported a stretch of 2.7e6 %).
-            if a3 >= 1e-12 * patch.diag * patch.diag && !relax::sliver(p3) && (a2 / a3).is_finite() {
+            // Steady wrap (S3, plan 3.5 item 7): a pressed triangle's ratio says nothing either (NaN).
+            if a3 >= 1e-12 * patch.diag * patch.diag && !relax::sliver(p3) && (a2 / a3).is_finite() && !pressing.pressed.get(*t as usize).copied().unwrap_or(false) {
                 ratio[*t as usize] = (a2 / a3 - 1.0).abs() as f32;
             }
         }
@@ -2766,9 +2857,14 @@ fn wrap_param_from(
                 front.push(e);
             }
         }
+        // Steady wrap (S3, plan 3.5 item 7): the pressed triangles of the layer (none: empty); they never count as flipped.
+        let is_pressed = |t: TriId| pressing.pressed.get(local(t)).copied().unwrap_or(false);
+        if layer.tris.iter().any(|&t| is_pressed(t)) {
+            layer.pressed = layer.tris.iter().map(|&t| is_pressed(t)).collect();
+        }
         layer.stats = LayerStats {
             stretch: layer.tris.iter().map(|&t| ratio[local(t)]).collect(),
-            flip: layer.tris.iter().enumerate().filter(|&(_, &t)| flip.get(local(t)).copied().unwrap_or(false)).map(|(k, _)| k as u32).collect(),
+            flip: layer.tris.iter().enumerate().filter(|&(_, &t)| flip.get(local(t)).copied().unwrap_or(false) && !is_pressed(t)).map(|(k, _)| k as u32).collect(),
             seams: seam_edges,
             cut_fixed,
             edge_pts: front,
@@ -2787,6 +2883,13 @@ fn wrap_param_from(
     // Round 9 (T2): the share of the picture's length the spine lays (Ends meet): the ends' sum, for any size.
     let ends = ((spine.met_itself || spine.passed) && stats.turns == 1).then_some(spine.end0_plus + spine.end0_minus);
     stats.tris = layers.iter().map(|l| l.1.tris.len() as u32).sum();
+    // Steady wrap (S3): the islands' stored triangles (each mesh triangle once).
+    if !pressing.pressed.is_empty() {
+        let mut stored: Vec<TriId> = layers.iter().flat_map(|l| l.1.tris.iter().zip(&l.1.pressed).filter(|e| *e.1).map(|e| *e.0)).collect();
+        stored.sort_unstable();
+        stored.dedup();
+        steady_info.island_tris = stored.len() as u32;
+    }
     let _ = (rect, hw, hh);
     // Stable (w2, item 2): the largest extent across the picture (3D, along the turned frame's across axis) of the
     // parts the stored triangles belong to.
@@ -3081,7 +3184,8 @@ fn collect_grown(mesh: &MeshData, bvh: &Bvh, g: &WrapMesh, p: &Projector, radius
 /// legacy patch at all).
 fn steady_case_of(an: &base::Analysis, patch: &Patch, anchor_l: u32) -> SteadyCase {
     let Some(feat) = an.features.as_ref().filter(|_| an.fit.ok) else { return SteadyCase::A };
-    if !feat.islands.is_empty() {
+    // S3: a projected part (plan 3.5 item 8, Jump small gaps) is an accepted island too.
+    if !feat.islands.is_empty() || !an.projected.is_empty() {
         return SteadyCase::C;
     }
     let Some(seed) = feat.seed else { return SteadyCase::B };
@@ -3094,6 +3198,26 @@ fn steady_case_of(an: &base::Analysis, patch: &Patch, anchor_l: u32) -> SteadyCa
         Ok(l) if part(l) == part(anchor_l as usize) => SteadyCase::B,
         _ if !an.lg_part_inside => SteadyCase::B,
         _ => SteadyCase::D,
+    }
+}
+
+/// Steady wrap (S3), test builds: a switch that relaxes a legacy build of the calling thread to convergence as a steady
+/// build is (`Layout::converge`), so that a steady case A / B build can be compared bit for bit with the legacy collect
+/// and anchor relaxed the same way. Off by default.
+#[cfg(test)]
+pub(crate) mod converge_knob {
+    use std::cell::Cell;
+
+    thread_local! {
+        static ON: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(crate) fn set(on: bool) {
+        ON.with(|c| c.set(on));
+    }
+
+    pub(crate) fn on() -> bool {
+        ON.with(Cell::get)
     }
 }
 
@@ -3728,6 +3852,7 @@ fn make_layer(
         owner,
         grid: OnceLock::new(),
         stats: LayerStats::default(),
+        pressed: Vec::new(),
     }
 }
 
@@ -4288,6 +4413,11 @@ pub(crate) mod testkit {
     /// Steady wrap (S2): the spine runs along the picture's y axis.
     pub(crate) fn spine_y(p: &WrapParam) -> bool {
         p.spine_y
+    }
+
+    /// Steady wrap (S3): every layer's `pressed` flags (empty for a layer without islands).
+    pub(crate) fn pressed(p: &WrapParam) -> Vec<Vec<bool>> {
+        p.layers.iter().map(|l| l.pressed.clone()).collect()
     }
 }
 

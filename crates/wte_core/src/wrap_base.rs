@@ -1,8 +1,10 @@
-// Owner: steady wrap, package S2 (docs/plans/STEADY_WRAP_PLAN.md 3.3, 3.4, 3.5 items 1-4; ARCHITECTURE.md 6.5a
+// Owner: steady wrap, packages S2 and S3 (docs/plans/STEADY_WRAP_PLAN.md 3.3, 3.4, 3.5; ARCHITECTURE.md 6.5a
 // "Steady wrap"). The base surface under a steady wrapped stamp's picture: a robust quadric height field fitted to the
-// triangles in a capsule round the stamp's axis (B1), and the small raised or sunken parts on it (islands, B2's
-// detection). `wrap_param_from` decides from these which layout a steady build takes (plan 3.4, cases A-D). A child
-// module of `wrap_param` (like `wrap_relax`): it reads the welded graph and the patch.
+// triangles in a capsule round the stamp's axis (B1), and the small raised or sunken parts on it (islands, B2): their
+// detection (S2) and their pressing onto the base (S3: a welded island re-embedded through `Patch.pos`, a separate part
+// with Jump small gaps projected after the relaxation). `wrap_param_from` decides from these which layout a steady
+// build takes (plan 3.4, cases A-D). A child module of `wrap_param` (like `wrap_relax`): it reads the welded graph and
+// the patch.
 //
 // Choices the plan leaves open, documented at the items below:
 // - The fit is built in units of `r_f` (`x / r_f`, `y / r_f`, `h / r_f`) and its coefficients are kept in those units,
@@ -52,6 +54,10 @@ pub const BLUR_CELL: f64 = 0.5;
 pub const BLUR_MIN: f64 = 0.3;
 /// An island's rim may enclose at most this share of the picture's bucketed footprint `4 reach[0] reach[1]`.
 pub const ISLAND_MAX_AREA: f64 = 0.20;
+/// S3 (plan 3.5 item 5): the re-embedding's Gauss-Seidel sweeps stop when the largest move is under this times `r_f` ...
+pub const EMBED_TOL: f64 = 1e-10;
+/// ... or after this many sweeps.
+pub const EMBED_SWEEPS: u32 = 2000;
 /// The fit set takes the triangles facing the axis (`geo . z > 0`); the feature set also those within this of
 /// edge-on (`geo . z > -0.2`: an antenna's sides belong to it, the far side of a shell does not).
 const FEATURE_FACING: f64 = -0.2;
@@ -192,7 +198,12 @@ fn fit_pass(mesh: &MeshData, bvh: &Bvh, g: &WrapMesh, o: DVec3, frame: [DVec3; 3
         return Err("fewer than 6 fit triangles");
     }
     let mut w = base_w.clone();
-    let mut k = wls(&rows, &w).ok_or("singular")?;
+    // S3 (build-S3.md): the Tukey rounds start from the weighted median height (a level plane), not from the least
+    // squares fit of every triangle: an island covering 10 % or more of the footprint (16 % of the disc) pulled that
+    // fit half way up, its scale took the island in, and three rounds never let it go (a plateau at 19 % of the
+    // footprint, plan S3's size test, was never found: the plan's 20 % rule, D6, was out of reach).
+    let mut start: Vec<(f64, f64)> = rows.iter().zip(&base_w).map(|(r, &bw)| (r.z, bw)).collect();
+    let mut k = [weighted_median(&mut start), 0.0, 0.0, 0.0, 0.0, 0.0];
     let floor = 1e-6 * diag / r_f;
     for _ in 0..3 {
         let mut dev: Vec<(f64, f64)> = rows.iter().zip(&base_w).map(|(r, &bw)| ((r.z - eval(&k, r.x, r.y)).abs(), bw)).collect();
@@ -375,8 +386,9 @@ pub(crate) struct Features {
     pub(crate) seed: Option<usize>,
     /// Accepted welded islands: their triangles (indices into `near`, ascending).
     pub(crate) islands: Vec<Vec<usize>>,
-    /// Components with a flagged triangle that are not accepted islands.
-    pub(crate) refused: u32,
+    /// Components with a flagged triangle that are not accepted islands: their triangles (indices into `near`,
+    /// ascending; S3: so that a refused component that is a projected part, plan 3.5 item 8, is not counted).
+    pub(crate) refused_comps: Vec<Vec<usize>>,
 }
 
 /// The index of mesh triangle `t` in `near` (ascending id).
@@ -484,7 +496,7 @@ pub(crate) fn features(fit: &BaseFit, g: &WrapMesh, reach: [f64; 2], lg: Option<
     // 3-4. The other feature triangles' components over welded edges, each tested as a welded island.
     let mut comp = vec![NONE; n];
     let mut islands = Vec::new();
-    let mut refused = 0u32;
+    let mut refused_comps = Vec::new();
     let max_area = ISLAND_MAX_AREA * 4.0 * reach[0] * reach[1];
     for start in 0..n {
         if !feature[start] || base[start] || comp[start] != NONE {
@@ -516,10 +528,10 @@ pub(crate) fn features(fit: &BaseFit, g: &WrapMesh, reach: [f64; 2], lg: Option<
         if island_ok(fit, g, near, &members, &comp, id, &base, max_area) {
             islands.push(members);
         } else {
-            refused += 1;
+            refused_comps.push(members);
         }
     }
-    Features { feature, flagged, base, seed, islands, refused }
+    Features { feature, flagged, base, seed, islands, refused_comps }
 }
 
 /// Plan 3.5 item 4: a component (`members`, ascending, all with component id `id`) is an accepted welded island when
@@ -608,6 +620,17 @@ pub(crate) struct Analysis {
     pub(crate) fit: BaseFit,
     pub(crate) features: Option<Features>,
     pub(crate) lg_part_inside: bool,
+    /// S3 (plan 3.5 item 8): with Jump small gaps, the separate small parts under the picture (projected islands).
+    pub(crate) projected: Vec<ProjPart>,
+}
+
+impl Analysis {
+    /// The refused components that are not projected parts (`SteadyInfo::refused` before the pressing).
+    pub(crate) fn refused(&self) -> u32 {
+        let Some(f) = self.features.as_ref() else { return 0 };
+        let taken = |c: &Vec<usize>| self.projected.iter().any(|pp| c.iter().all(|&i| pp.tris.binary_search(&self.fit.near[i].t).is_ok()));
+        f.refused_comps.iter().filter(|c| !taken(c)).count() as u32
+    }
 }
 
 /// `lg` = the legacy anchor triangle (Lg of plan 3.4).
@@ -615,7 +638,61 @@ pub(crate) fn analyse(mesh: &MeshData, bvh: &Bvh, g: &WrapMesh, p: &Projector, r
     let fit = base_fit(mesh, bvh, g, p, reach);
     let features = fit.ok.then(|| features(&fit, g, reach, lg));
     let lg_part_inside = fit.ok && lg.is_some_and(|t| part_inside_capsule(&fit, bvh, g, t));
-    Analysis { fit, features, lg_part_inside }
+    let projected = match &features {
+        Some(f) if p.wrap.jump_gaps => projected_parts(&fit, f, g, bvh, reach),
+        _ => Vec::new(),
+    };
+    Analysis { fit, features, lg_part_inside, projected }
+}
+
+/// S3 (plan 3.5 item 8, as the main session reads it: "the part's triangles inside the capsule's feature set"): a
+/// separate small part under the picture, pressed by projection when Jump small gaps is on. Its triangles in the
+/// capsule's feature set (mesh ids, ascending): the ones that get the picture (a closed rod's bottom, facing away, is
+/// left as it is).
+#[derive(Clone, Debug)]
+pub(crate) struct ProjPart {
+    pub(crate) tris: Vec<TriId>,
+}
+
+/// Plan 3.5 item 8: the welded parts other than the seed's that lie inside the capsule (every vertex: `part_vertices`,
+/// case D's rule of check-S2), have a flagged, non-base feature triangle, at least half of whose feature-set area is
+/// flagged, and whose feature triangles' projected area along `nbar` is at most `ISLAND_MAX_AREA x 4 reach[0]
+/// reach[1]`. Ascending by their lowest triangle in the capsule; a part is walked once.
+pub(crate) fn projected_parts(fit: &BaseFit, feat: &Features, g: &WrapMesh, bvh: &Bvh, reach: [f64; 2]) -> Vec<ProjPart> {
+    let near = &fit.near;
+    let Some(seed) = feat.seed else { return Vec::new() };
+    let seed_t = near[seed].t;
+    let z = fit.nbar();
+    let max_area = ISLAND_MAX_AREA * 4.0 * reach[0] * reach[1];
+    let mut done = vec![false; near.len()];
+    let mut out = Vec::new();
+    for i in 0..near.len() {
+        if done[i] || !feat.feature[i] || feat.base[i] || !feat.flagged[i] {
+            continue;
+        }
+        let (inside, verts) = part_vertices(fit, bvh, g, near[i].t);
+        // Every triangle at a visited vertex is on that part: looked at once.
+        let mut tris: Vec<TriId> = verts.iter().flat_map(|&v| g.vtris(v).iter().copied()).filter(|&u| !g.collapsed(u) && !bvh.is_hidden(u)).collect();
+        tris.sort_unstable();
+        tris.dedup();
+        for &u in &tris {
+            if let Some(j) = index_of(near, u) {
+                done[j] = true;
+            }
+        }
+        done[i] = true;
+        if !inside || tris.binary_search(&seed_t).is_ok() {
+            continue;
+        }
+        let members: Vec<usize> = tris.iter().filter_map(|&u| index_of(near, u)).filter(|&j| feat.feature[j]).collect();
+        let area: f64 = members.iter().map(|&j| near[j].area).sum();
+        let flagged: f64 = members.iter().filter(|&&j| feat.flagged[j]).map(|&j| near[j].area).sum();
+        let shadow: f64 = members.iter().map(|&j| (near[j].area * near[j].geo.dot(z)).max(0.0)).sum();
+        if area > 0.0 && flagged >= 0.5 * area && shadow <= max_area {
+            out.push(ProjPart { tris: members.iter().map(|&j| near[j].t).collect() });
+        }
+    }
+    out
 }
 
 /// check-S2 (plan decision D6: a raised part is small): whether the welded part of mesh triangle `t` (its visible
@@ -626,8 +703,14 @@ pub(crate) fn analyse(mesh: &MeshData, bvh: &Bvh, g: &WrapMesh, p: &Projector, r
 /// the first vertex outside, so it visits at most the part's vertices inside the capsule. Ascending order, no map
 /// iteration decides anything.
 pub(crate) fn part_inside_capsule(fit: &BaseFit, bvh: &Bvh, g: &WrapMesh, t: TriId) -> bool {
+    part_vertices(fit, bvh, g, t).0
+}
+
+/// S3: `part_inside_capsule` and the vertices its walk visited (ascending): the whole part when it lies inside, else
+/// the vertices up to the first one outside.
+pub(crate) fn part_vertices(fit: &BaseFit, bvh: &Bvh, g: &WrapMesh, t: TriId) -> (bool, Vec<u32>) {
     if g.collapsed(t) || bvh.is_hidden(t) {
-        return false;
+        return (false, Vec::new());
     }
     let z = fit.nbar();
     let inside = |v: u32| {
@@ -642,7 +725,7 @@ pub(crate) fn part_inside_capsule(fit: &BaseFit, bvh: &Bvh, g: &WrapMesh, t: Tri
             continue;
         }
         if !inside(v) {
-            return false;
+            return (false, seen.into_iter().collect());
         }
         for &u in g.vtris(v) {
             if g.collapsed(u) || bvh.is_hidden(u) {
@@ -651,7 +734,7 @@ pub(crate) fn part_inside_capsule(fit: &BaseFit, bvh: &Bvh, g: &WrapMesh, t: Tri
             stack.extend(g.corners[u as usize].iter().copied().filter(|w| !seen.contains(w)));
         }
     }
-    true
+    (true, seen.into_iter().collect())
 }
 
 /// The closest point of triangle `(a, b, c)` to `p` (f64; Ericson, as `bvh::closest_point_on_triangle`).
@@ -694,12 +777,13 @@ pub(crate) fn closest_point(p: DVec3, a: DVec3, b: DVec3, c: DVec3) -> DVec3 {
 
 /// Plan 3.4 step 3: the spine anchor of a steady layout: of the patch triangles of part `part` (the seed's), the one
 /// nearest `o` (on the patch's positions; ties within `tie`: facing `out` most, then the lowest local id) and its
-/// closest point. `None` when the part has no usable triangle.
-pub(super) fn nearest_anchor(patch: &Patch, part: u32, o: DVec3, out: DVec3, tie: f64) -> Option<(u32, DVec3)> {
+/// closest point. `None` when the part has no usable triangle. S3 (the main session's decision: "anchor off the
+/// island"): a triangle `skip` marks (a pressed one; `skip` empty: none) is never the anchor.
+pub(super) fn nearest_anchor(patch: &Patch, part: u32, o: DVec3, out: DVec3, tie: f64, skip: &[bool]) -> Option<(u32, DVec3)> {
     let mut dist: Vec<(u32, f64, DVec3)> = Vec::new();
     let mut best = f64::INFINITY;
     for t in 0..patch.tv.len() as u32 {
-        if patch.degenerate(t) || patch.part[patch.tv[t as usize][0] as usize] != part {
+        if patch.degenerate(t) || patch.part[patch.tv[t as usize][0] as usize] != part || skip.get(t as usize).copied().unwrap_or(false) {
             continue;
         }
         let [a, b, c] = patch.corners(t);
@@ -734,6 +818,197 @@ pub(super) fn anchor_normal(patch: &Patch, t: u32, out: DVec3) -> DVec3 {
     } else {
         g
     }
+}
+
+/// S3 (plan 3.5 items 4-8): what the pressing did to one patch.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Pressing {
+    /// Per local triangle: pressed (a re-embedded welded island's or a projected part's).
+    pub(super) pressed: Vec<bool>,
+    /// Welded islands re-embedded.
+    pub(super) welded: u32,
+    /// Accepted islands refused while pressing (not whole in the patch, or folded in the embedding).
+    pub(super) refused: u32,
+    /// Per projected part in the patch: its part in the patch and its local triangles (ascending).
+    pub(super) projected: Vec<(u32, Vec<u32>)>,
+}
+
+impl Pressing {
+    /// An island was pressed (re-embedded, or found to be projected).
+    pub(super) fn any(&self) -> bool {
+        self.welded > 0 || !self.projected.is_empty()
+    }
+}
+
+/// S3 (plan 3.5 items 5 and 8): presses the accepted islands of `feat` (welded: re-embedded through `Patch.pos`) and
+/// finds the projected parts `parts` in the patch. An island not whole in the patch, or one whose embedding folds, is
+/// refused and stays real geometry. Only `pos`, `geo`, `min_edge` and `max_edge` of the patch are written.
+pub(super) fn press(patch: &mut Patch, fit: &BaseFit, feat: &Features, parts: &[ProjPart]) -> Pressing {
+    let mut out = Pressing { pressed: vec![false; patch.tv.len()], ..Pressing::default() };
+    for island in &feat.islands {
+        let local: Option<Vec<u32>> = island.iter().map(|&i| patch.tris.binary_search(&fit.near[i].t).ok().map(|l| l as u32)).collect();
+        match local {
+            Some(local) if embed(patch, fit, &local) => {
+                for &t in &local {
+                    out.pressed[t as usize] = true;
+                }
+                out.welded += 1;
+            }
+            _ => out.refused += 1,
+        }
+    }
+    for part in parts {
+        let local: Vec<u32> = part.tris.iter().filter_map(|t| patch.tris.binary_search(t).ok().map(|l| l as u32)).collect();
+        let Some(&first) = local.first() else { continue };
+        for &t in &local {
+            out.pressed[t as usize] = true;
+        }
+        out.projected.push((patch.part[patch.tv[first as usize][0] as usize], local));
+    }
+    out
+}
+
+/// Plan 3.5 item 5: re-embeds the welded island `island` (local triangles, ascending) onto the base. Rim vertices (with
+/// a triangle outside the island) keep their real positions; interior vertices get fit-frame `(x, y)` from the harmonic
+/// system with uniform weights (build-S3.md: not the plan's mean-value weights, which collapse a tall rod), Gauss-Seidel
+/// in position-rank order until the largest move is under `EMBED_TOL x r_f` or after `EMBED_SWEEPS` sweeps; then
+/// `z = fit(x, y)`. False (nothing written) when an island triangle comes out with a
+/// non-positive area against the island's orientation in `(x, y)` (a strongly non-convex rim folds it).
+pub(super) fn embed(patch: &mut Patch, fit: &BaseFit, island: &[u32]) -> bool {
+    let n = patch.pos.len();
+    let mut in_island = vec![false; patch.tv.len()];
+    for &t in island {
+        in_island[t as usize] = true;
+    }
+    let mut verts: Vec<u32> = island.iter().flat_map(|&t| patch.tv[t as usize]).collect();
+    verts.sort_unstable();
+    verts.dedup();
+    let mut interior: Vec<u32> = verts.iter().copied().filter(|&v| patch.vtris(v).iter().all(|&u| in_island[u as usize])).collect();
+    interior.sort_by_key(|&v| (patch.rank[v as usize], v));
+    // Uniform (Tutte) weights per interior vertex: each neighbour over an edge counted once per triangle side (an
+    // interior edge has two), ascending neighbour. build-S3.md: the plan's mean-value weights of the real 3D triangles
+    // make the map conformal, so a tube of height h and radius r is pressed into an annulus of radius ratio about
+    // e^(-h / r) (E0 finding 2: inner rings far below a texel at h / r 25); two neighbours of that fan then got spine
+    // feet far apart and the S1 closure rule cut the picture there (96 segments, h / r 25, a frame turned by 45
+    // degrees). Uniform weights are positive too (no overshoot, no fold for a convex rim) and shrink a ring step by
+    // about the segment angle only.
+    let weights: Vec<Vec<(u32, f64)>> = interior
+        .iter()
+        .map(|&i| {
+            let mut w: Vec<(u32, f64)> = Vec::new();
+            for &t in patch.vtris(i) {
+                let c = patch.tv[t as usize];
+                let k = c.iter().position(|&v| v == i).unwrap_or(0);
+                for v in [c[(k + 1) % 3], c[(k + 2) % 3]] {
+                    if v == i {
+                        continue;
+                    }
+                    match w.iter_mut().find(|e| e.0 == v) {
+                        Some(e) => e.1 += 0.5,
+                        None => w.push((v, 0.5)),
+                    }
+                }
+            }
+            w.sort_by_key(|e| e.0);
+            w
+        })
+        .collect();
+    // Fit-frame (x, y) of the island's vertices (the rim's stay).
+    let mut xy: Vec<DVec2> = vec![DVec2::ZERO; n];
+    for &v in &verts {
+        xy[v as usize] = fit.local(patch.pos[v as usize]).truncate();
+    }
+    let tol = EMBED_TOL * fit.r_f;
+    for _ in 0..EMBED_SWEEPS {
+        let mut last = 0.0f64;
+        for (k, &i) in interior.iter().enumerate() {
+            let (mut sum, mut ws) = (DVec2::ZERO, 0.0);
+            for &(j, w) in &weights[k] {
+                sum += xy[j as usize] * w;
+                ws += w;
+            }
+            if ws > 0.0 && ws.is_finite() {
+                let to = sum / ws;
+                last = last.max(to.distance(xy[i as usize]));
+                xy[i as usize] = to;
+            }
+        }
+        if last < tol || last.is_nan() {
+            break;
+        }
+    }
+    // The fold test: every island triangle with the orientation of the island as a whole.
+    let signed = |t: u32| {
+        let q = patch.tv[t as usize].map(|v| xy[v as usize]);
+        (q[1] - q[0]).perp_dot(q[2] - q[0])
+    };
+    let total: f64 = island.iter().map(|&t| signed(t)).sum();
+    let folded = |t: u32| {
+        let v = signed(t) * total.signum();
+        v <= 0.0 || v.is_nan()
+    };
+    if !(total.is_finite() && total != 0.0) || island.iter().any(|&t| folded(t)) {
+        return false;
+    }
+    let [fx, fy, fz] = fit.frame;
+    for &v in &interior {
+        let q = xy[v as usize];
+        patch.pos[v as usize] = fit.origin + fx * q.x + fy * q.y + fz * fit.height(q.x, q.y);
+    }
+    patch.refresh_around(&interior);
+    true
+}
+
+/// Plan 3.5 item 8: the stored triangles of a projected part (`part`: its local triangles) in one layer: each corner at
+/// the least-squares affine map of fit-frame `(x, y)` -> layout over the corners of the laid, unpressed triangles of
+/// `stored` (local triangle, corners, depths) whose centroid lies within three part radii of the part's axis (its
+/// vertices' mean in `(x, y)`); depth `g` = the largest of those triangles'. Empty when fewer than three triangles or a
+/// singular map.
+pub(super) fn project_part(patch: &Patch, fit: &BaseFit, stored: &[(u32, [DVec2; 3], [f64; 3])], laid: &[bool], pressed: &[bool], part: &[u32]) -> Vec<(u32, [DVec2; 3], [f64; 3])> {
+    let xy = |v: u32| fit.local(patch.pos[v as usize]).truncate();
+    let mut verts: Vec<u32> = part.iter().flat_map(|&t| patch.tv[t as usize]).collect();
+    verts.sort_unstable();
+    verts.dedup();
+    if verts.is_empty() {
+        return Vec::new();
+    }
+    let centre = verts.iter().map(|&v| xy(v)).sum::<DVec2>() / verts.len() as f64;
+    let radius = verts.iter().map(|&v| xy(v).distance(centre)).fold(0.0f64, f64::max).max(1e-9 * patch.diag);
+    let (mut a, mut bx, mut by) = ([0.0f64; 9], [0.0f64; 3], [0.0f64; 3]);
+    let (mut count, mut g_max) = (0usize, 0.0f64);
+    for (t, q, g) in stored {
+        let t = *t as usize;
+        if !laid.get(t).copied().unwrap_or(false) || pressed.get(t).copied().unwrap_or(false) {
+            continue;
+        }
+        let c = patch.tv[t];
+        let mid = (xy(c[0]) + xy(c[1]) + xy(c[2])) / 3.0;
+        if mid.distance(centre) > 3.0 * radius || !q.iter().all(|p| p.is_finite()) {
+            continue;
+        }
+        count += 1;
+        g_max = g.iter().copied().filter(|x| x.is_finite()).fold(g_max, f64::max);
+        for k in 0..3 {
+            let d = (xy(c[k]) - centre) / radius;
+            let f = [d.x, d.y, 1.0];
+            for i in 0..3 {
+                bx[i] += f[i] * q[k].x;
+                by[i] += f[i] * q[k].y;
+                for j in 0..3 {
+                    a[i * 3 + j] += f[i] * f[j];
+                }
+            }
+        }
+    }
+    if count < 3 {
+        return Vec::new();
+    }
+    let (Some(mx), Some(my)) = (solve_spd(&a, &bx, 3), solve_spd(&a, &by, 3)) else { return Vec::new() };
+    let map = |v: u32| {
+        let d = (xy(v) - centre) / radius;
+        DVec2::new(mx[0] * d.x + mx[1] * d.y + mx[2], my[0] * d.x + my[1] * d.y + my[2])
+    };
+    part.iter().map(|&t| (t, patch.tv[t as usize].map(map), [g_max; 3])).filter(|e| e.1.iter().all(|p| p.is_finite())).collect()
 }
 
 /// Test builds: per calling thread the triangles the capsule's sphere queries returned (each query's count, summed; the

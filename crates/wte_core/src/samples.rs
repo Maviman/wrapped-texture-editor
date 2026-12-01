@@ -1312,8 +1312,14 @@ pub fn dome_antenna(kind: Antenna) -> RawMesh {
 /// rod is a separate part, the rod in `u` 0.72..1.0), `lathe`'s mapping inside it; no explicit normals; one material
 /// "Dome" referencing texture 0. `r` is clamped to 0.001..0.5, `h` to at least 0.001.
 pub fn dome_antenna_with(kind: Antenna, r: f32, h: f32) -> RawMesh {
+    dome_antenna_seg(kind, r, h, 48)
+}
+
+/// Steady wrap (S3): `dome_antenna_with` lathed with `seg` segments (at least 3) instead of 48, for the tessellation
+/// tests of the pressed rod (48 gives `dome_antenna_with`'s mesh bit for bit).
+pub fn dome_antenna_seg(kind: Antenna, r: f32, h: f32, seg: u32) -> RawMesh {
     let (r, h) = (r.clamp(0.001, 0.5), h.max(0.001));
-    let seg = 48u32;
+    let seg = seg.max(3);
     let rings = dome_rings();
     let step = (PI / 3.0) / (rings.len() - 1) as f32;
     let foot = (1.0 - r * r).sqrt();

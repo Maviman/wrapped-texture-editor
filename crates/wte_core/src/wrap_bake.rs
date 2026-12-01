@@ -54,6 +54,9 @@ struct WrapJob {
     /// Round 9 (T1): the triangle's 3D corners and its stretch (`owner_scale`): the place owner test.
     p3: [Vec3; 3],
     s: f32,
+    /// Steady wrap (S3, plan 3.5 item 7): the triangle is pressed (an island's): its fragments skip the place owner test
+    /// (their 3D stretch can exceed the test's scale and would drop fragments on a tall thin part).
+    pressed: bool,
 }
 
 /// Everything a fragment of a wrap bake needs.
@@ -94,7 +97,7 @@ impl WrapCtx<'_> {
         // A gutter fragment (outside its triangle in UV space) is tested at its triangle's nearest point (the
         // barycentrics clamped): it pads the island with the picture exactly where its inside neighbours show it
         // (its extrapolated 3D point leaves the surface at a fold and would be no place at all).
-        if let Some(grid) = owner {
+        if let Some(grid) = owner.filter(|_| !job.pressed) {
             let (bt, lt) = if b.iter().all(|&x| x >= 0.0) {
                 (b, l)
             } else {
@@ -208,7 +211,7 @@ fn footprint_once(c: &[Vec2; 3], uv_px: &[Vec2; 3], lx: f32, ly: f32, clip: Opti
 fn layer_jobs(mesh: &MeshData, maps: &[Arc<TexelMap>], layer: &WrapLayer, ctx: &WrapCtx<'_>, src_px_per_world: f32) -> Vec<Vec<WrapJob>> {
     let mut jobs: Vec<Vec<WrapJob>> = maps.iter().map(|_| Vec::new()).collect();
     let clip = Clip::of(layer);
-    for (&tri, corners) in layer.tris.iter().zip(&layer.corners) {
+    for (k, (&tri, corners)) in layer.tris.iter().zip(&layer.corners).enumerate() {
         let Some(set) = mesh.tri_set(tri) else { continue };
         let Some(map) = maps.get(set.index()) else { continue };
         if map.width == 0 || map.height == 0 {
@@ -243,6 +246,7 @@ fn layer_jobs(mesh: &MeshData, maps: &[Arc<TexelMap>], layer: &WrapLayer, ctx: &
             corners: c,
             p3: pos,
             s: owner_scale(pos, c),
+            pressed: layer.pressed.get(k).copied().unwrap_or(false),
         });
     }
     jobs

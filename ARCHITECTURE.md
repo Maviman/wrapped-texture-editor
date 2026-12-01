@@ -186,14 +186,27 @@ layout); each package adds its part here and in the sections it names.
   its axis (`wrap_base.rs`: a robust quadric, `base_ok`), finds the small raised or sunken parts on it (islands) and
   picks one of four cases: A no usable fit, B the legacy anchor on the base, C an island accepted, D the legacy anchor on
   another welded part (a separate antenna: the layout then grows from the base, so the dome gets the picture and the
-  antenna none, D7). A and B are the legacy layout bit for bit; C is laid as B until S3 presses the island; D seeds
-  `collect_grown` from the base and anchors at the base point nearest the axis, and when the axis runs through a hole the
-  picture is laid round the hole's rim and moved by the offset (`anchor_shift`). A steady picture within 25 % of square
-  keeps its spine along x (`NEAR_SQUARE`). Each fresh steady build logs `steady: case X: ...`.
-- **Not yet**: islands pressed (S3), levelling (S4). Known limit (S2, build-S2.md): with the axis through a real hole the
-  layout round the rim is torn by the S5 seam and sheared by the 12-iteration relaxation (`steady_hole_under_the_centre`,
-  ignored). The Rotation number, the text curve-point drag, the sticker editor and the companion protocol are
-  untouched.
+  antenna none, D7). A and B keep the legacy collect and anchor; D seeds `collect_grown` from the base and anchors at
+  the base point nearest the axis, and when the axis runs through a hole the picture is laid round the hole's rim and
+  moved by the offset (`anchor_shift`). A steady picture within 25 % of square keeps its spine along x (`NEAR_SQUARE`).
+  Each fresh steady build logs `steady: case X: ...`.
+- **Islands pressed** (S3, 6.5a "Steady wrap"): in case C a welded island (an antenna grown out of the dome, a rivet, a
+  well) is re-embedded through `Patch.pos` onto the base (pressed flat, uniform harmonic weights), so the layout sees the
+  dome without it and the island shows the picture's middle (D5); a separate small part with Jump small gaps on is
+  projected onto the laid base after the relaxation (C10). The anchor is the base triangle nearest the axis, never a
+  pressed one, with the hole-style offset, so the picture's centre stays on the axis. Pressed triangles skip the bake's
+  place owner test (`WrapLayer::pressed`).
+- **Full smoothing** (S3, the user's choice 2026-11-30): every steady build whose seed is not exact relaxes to
+  convergence (Anderson-accelerated ARAP, `STEADY_ARAP_*`), so a circle comes out round on a dome with or without a
+  raised part and whatever the dome's tessellation (the legacy 12 iterations left a shear at a 48-segment dome's pole:
+  ring roundness 0.31). Exact seeds (planes, cylinders, folds, cube edges) still keep the seed: bit for bit legacy. The
+  user accepted about 2 x the wrap time on curved surfaces; measured 0.93-1.35 x over the perf list and the dome
+  fixtures, 2.01 x on ABeautifulGame's hardest placement (worst relax phase 2.09 x; the cap 2.5 x). With a steady
+  anchor the hole the axis runs through is filled for the S5 seam rule.
+- **Not yet**: levelling (S4). Islands larger than a fifth of the picture's footprint, parts running out of the base
+  fit's capsule (a rod taller than about 2.4 x the picture's half size, a ledge) and a thin text line over a tall rod
+  (the base fit refused) keep the legacy layout (D6, D8). The Rotation number, the text curve-point drag, the sticker
+  editor and the companion protocol are untouched.
 
 ### 1.7 Round 7 (brush speed)
 
@@ -524,8 +537,8 @@ A4 = `app-panels`, A5 = `app-dialogs`, A6 = `app-selftest`.
 | `wrap_tests.rs` | round 6 A | the acceptance tests WA1-WA12, WA15-WA19 of the round-6 plan and (round 8) WA4 / WA4b, WA20-WA27, WA29 (round 9) WA31-WA34, WA36, WA37 and `r8_quality_survey` (test-only module) |
 | `wrap_stable_tests.rs` | stable (w1, w2) | the regression tests of the wrap correctness fixes after round 9 (`w1_*`, `w2_*`; a child module of `wrap_tests.rs`, test-only) |
 | `footprint.rs` | steady wrap S1 | the footprint probe (5.12, STEADY_WRAP_PLAN 3.2): `FootprintProbe`, `PROBE_*`, `Document::footprint_probe` |
-| `wrap_base.rs` | steady wrap S2 | child module `wrap_param::base`: the base fit (`BaseFit`, `base_fit`), the islands' detection (`Features`, `features`), whether the legacy anchor's part is small (`part_inside_capsule`), the steady anchor (`nearest_anchor`), the `BASE_*` / `ISLAND_*` / `BLUR_*` / `TUKEY_C` constants (6.5a "Steady wrap", STEADY_WRAP_PLAN 3.3-3.5) |
-| `wrap_steady_tests.rs` | steady wrap E0, S1, S2 | the steady wrap tests and their harness (`steady_*`, ignored `measure_e0_*` / `measure_s1_*` / `measure_s2*`, `perf_steady_*`; test-only, 9.1) |
+| `wrap_base.rs` | steady wrap S2, S3 | child module `wrap_param::base`: the base fit (`BaseFit`, `base_fit`), the islands' detection (`Features`, `features`), whether the legacy anchor's part is small (`part_inside_capsule`, `part_vertices`), the steady anchor (`nearest_anchor`, off pressed triangles); S3: the separate small parts (`ProjPart`, `projected_parts`), the pressing (`Pressing`, `press`, `embed`) and the projection (`project_part`); the `BASE_*` / `ISLAND_*` / `BLUR_*` / `TUKEY_C` / `EMBED_*` constants (6.5a "Steady wrap", STEADY_WRAP_PLAN 3.3-3.5) |
+| `wrap_steady_tests.rs` | steady wrap E0, S1, S2, S3 | the steady wrap tests and their harness (`steady_*`, ignored `measure_e0_*` / `measure_s1_*` / `measure_s2*` / `measure_s3_*`, `perf_steady_*`; test-only, 9.1) |
 | `doc_stamps.rs` | C4; round 6 A; stickers P3a | stamp/text commands on `Document`, source mip cache, `stamp_at`; round 6: the wrap dispatch of `bake_and_apply`, `ensure_wrap_param`, `stamp_wrap_*`, `stamp_ink_area`; P3a: sticker sources, the styled picture path of every bake (`bake_picture`, `derived_job_picture`), the bake placement at every bake / wrap call site, `job_inputs_current` |
 | `text/mod.rs` | S | `TextSpec` (with `fx: TextFx`), `FontRef`, `TextAlign`, `Outline`, `TextLayout`, `PlacedGlyph`; round 4: `TextFx`, `Gap`, `Warp`, `WarpStyle`, `TextPath`, `PathShape`, `TextFrame`, `RasterQuality`, `TextRaster`, the limits (`GAP_MIN_EM` ... `MAX_STYLED_PIXELS`), `TextSpec::new`/`sanitize_fx`/`floats`/`floats_mut`/`differs_only_in_spacing` (complete + tests) |
 | `text/font_catalog.rs` | C4; round 4 T3 | `FontCatalog` (fontdb; the Windows font folders, file sizes read once, faces shared per file), `FontCache` (fontdue), bundled fonts, `FaceTraits`, `face_traits`, `FontCatalog::sample` (picker samples drawn with the styled painter's outline and coverage code) |
@@ -1899,12 +1912,14 @@ pub struct WrapStats { pub verts: u32, pub tris: u32, pub cut_tris: u32, pub cov
     pub gaps: f32, pub at_part: f32 }
 /// Steady wrap (STEADY_WRAP_PLAN 2.1, 1.2 C2: not in `WrapStats`, which panel tests build exhaustively and the
 /// determinism fingerprints print): all zero / false for a legacy build. S2 fills `base_ok`, `steady_anchor` (cases C,
-/// D: in S2 only D), `refused` (components with a flagged triangle that are no welded island) and `anchor_shift` (the
-/// hole offset); `islands` / `island_tris` stay 0 until S3 presses islands, `level_deg` until S4.
+/// D), `refused` (components with a flagged triangle that are no island, plus islands refused while pressing) and
+/// `anchor_shift` (the hole offset; S3: also round a pressed island); S3 `islands` (welded islands re-embedded plus
+/// separate parts projected) and `island_tris` (their stored triangles); `level_deg` stays 0 until S4.
+/// `Document::stamp_wrap_steady` gives it for the panel line "Pressed over N small raised part(s)".
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub struct SteadyInfo { pub base_ok: bool, pub steady_anchor: bool, pub islands: u32, pub island_tris: u32,
     pub refused: u32, pub anchor_shift: f32 /* world units */, pub level_deg: f32 }
-/// Steady wrap (S2, STEADY_WRAP_PLAN 3.4): the case a steady build took (6.5a "Steady wrap"); C is laid as B until S3.
+/// Steady wrap (S2, STEADY_WRAP_PLAN 3.4): the case a steady build took (6.5a "Steady wrap"); S3 presses C's islands.
 pub enum SteadyCase { A, B, C, D }
 /// Round 8 (`Document::stamp_wrap_quality`): ink area, the share of picture bins found in two places (`dup`, > 6 bins
 /// apart), the share of neighbouring bin pairs lying apart (`scatter`), the inked bins.
@@ -1917,7 +1932,10 @@ pub struct WrapQuality { pub ink_area: f32, pub dup: f32, pub scatter: f32, pub 
 // AREA_PUSH_MAX 1.5. Steady wrap S2 (STEADY_WRAP_PLAN 3.3-3.7; `wrap_base.rs`, re-exported): BASE_RADIUS 0.9 (x the
 // smaller bucketed reach: r_f), BASE_HALF_LEN 2 (x the larger: L), BASE_MIN_INLIER 0.5, BASE_MIN_DISC 0.3,
 // BASE_MAX_RMS 0.15 (x r_f), TUKEY_C 4.685, ISLAND_SIGMA 4, ISLAND_MIN_H 0.02 (x r_f), ISLAND_SLOPE_DEG 60, BLUR_CELL 0.5
-// (x r_f), BLUR_MIN 0.3, ISLAND_MAX_AREA 0.2 (x 4 reach[0] reach[1]); NEAR_SQUARE 1.25 (`wrap_param.rs`).
+// (x r_f), BLUR_MIN 0.3, ISLAND_MAX_AREA 0.2 (x 4 reach[0] reach[1]); NEAR_SQUARE 1.25 (`wrap_param.rs`). Steady wrap S3:
+// EMBED_TOL 1e-10 (x r_f), EMBED_SWEEPS 2000 (`wrap_base.rs`, not re-exported); STEADY_ARAP_ITERS 45, STEADY_ARAP_CG 20
+// (CG steps per global solve), STEADY_ARAP_STOP 5e-4 (over two steps), STEADY_CG_BUDGET 900 (1.25 x the legacy 12 x 60),
+// STEADY_ANDERSON_M 5 (`wrap_relax.rs`, pub).
 // WrapParam::src_size(), texel_world(): the inputs it was made for.
 /// None when the projector is unusable (non-finite, zero size, empty source) or no triangle lies within reach.
 pub fn wrap_param(mesh: &MeshData, bvh: &Bvh, maps: &[Arc<TexelMap>], src_size: [u32; 2], p: &Projector) -> Option<WrapParam>;
@@ -4908,8 +4926,8 @@ is the same; the coordinates depend on the reach, so equal buckets make a reused
 bit-identical. A scale that stays in the reach bucket (0-25 % to spare), a tint, a flip, a text edit that keeps the axis
 and the bucket, and every Final after a Preview reuse it; a move or a turn recomputes. Steady wrap: `Projector::steady`
 is part of the key (`serves_with` compares it by hand: it is not in `WrapOptions`); every size of the steady path comes
-from the bucketed reach, and a hole offset's grown reach and stop are functions of the key
-(`steady_reuse_equals_fresh_within_the_bucket`).
+from the bucketed reach, and a hole offset is a function of the key (S3: the reach and stop are not grown by it)
+(`steady_reuse_equals_fresh_within_the_bucket`, `steady_reuse_equals_fresh_with_an_island`).
 
 **Steady wrap (STEADY_WRAP_PLAN 3.3-3.7; package S2; `wrap_base.rs`, a child module of `wrap_param.rs`).** Runs at the
 top of `wrap_param_from` only when `p.steady` (and on the welded graph: the test-only sphere path never builds a steady
@@ -4943,21 +4961,60 @@ layout). f64, serial, ascending triangle id.
   part runs out of the capsule (`part_inside_capsule`: a vertex farther than `r_f` from the axis or `L` along it;
   check-S2, decision D6: a separate panel or decal plate larger than the picture is no small raised part). D: otherwise
   (Lg on another welded part that lies inside the capsule: a separate antenna). A and B keep the legacy collect and
-  anchor: bit for bit the legacy layout outside the near-square band (`steady_equals_legacy_without_a_feature`,
-  `steady_a_raised_plate_keeps_its_picture`).
+  anchor: bit for bit the legacy layout outside the near-square band where the seed is exact, and S3's converged
+  relaxation of it elsewhere (`steady_equals_legacy_without_a_feature`, `steady_a_raised_plate_keeps_its_picture`).
 - **Case D (3.4 steps 1-4).** `collect_grown` with `GrowSeed { centre: O*, tri: seed }`: the reach sphere and the
   anchor's offset count from O*, the growth (and with Jump the part closure) starts at the seed. Spine anchor: of the
   patch triangles of the seed's part, the nearest to O* (ties within `ANCHOR_TIE diag`: facing `out` most, lowest id) and
   its closest point A; normal = that triangle's, flipped towards `out`. **Hole offset**: when the picture-plane part `a`
-  of `A - O*` (along the turned `right` / `up`) is longer than `ANCHOR_TIE diag`, the reach grows to `bucket(reach + |a|)`
-  on both axes, the stop to `max(slack x across, stop + |a|)`, the candidate radius follows and the collect runs again;
-  the layout is built round A exactly as before (the relaxation's picture rectangle grown by `|a|`), and with one open
+  of `A - O*` (along the turned `right` / `up`) is longer than `ANCHOR_TIE diag` (S2 then grew the reach to the next
+  bucket and collected again; S3 keeps the key's reach, stop and radius, below), the layout is built round A exactly as
+  before (the relaxation's picture rectangle grown by `|a|`), and with one open
   turn every stored corner and seam-edge end is moved by `a` (before `make_layer`), so the picture's centre lies on the
   axis; with a closed spine or several turns the offset is not applied. The key's `reach` and `stop` stay the
   unshifted ones.
-- **Not in S2**: islands pressed (S3), levelling (S4). Known limit: the layout round a real hole at the anchor is torn
-  by S5 (its loop exceeds `HOLE_FILL`) and sheared by the 12-iteration relaxation (build-S2.md; test knob
-  `WTE_TEST_HOLE_FILL`).
+- **S3: the base fit's start.** The three Tukey rounds start from a level plane at the fit set's weighted median height
+  (S2 started from the least-squares fit of all of them, which an island covering 10 % or more of the footprint pulled
+  half way up: its scale took the island in and it was never flagged; D6's 20 % rule was out of reach).
+- **S3: projected parts (3.5 item 8; only with Jump small gaps, `projected_parts`).** A welded part other than the seed's
+  that lies inside the capsule (every vertex), with a flagged non-base feature triangle, at least half of its feature-set
+  area flagged and its feature triangles' projected area at most `ISLAND_MAX_AREA x 4 reach[0] reach[1]`. Its triangles
+  in the capsule's feature set are the ones stored (a closed rod's bottom is not). A projected part makes the case C.
+- **S3: case C (3.4, 3.5 items 4-8).** As case D's seeded collect, then `press`: each welded island (all its triangles in
+  the patch) is re-embedded (`embed`): rim vertices (with a triangle outside the island) keep their positions, interior
+  vertices get fit-frame `(x, y)` from the harmonic system with **uniform** weights (Gauss-Seidel in position-rank order
+  until the largest move is under `EMBED_TOL r_f` or `EMBED_SWEEPS`), then `z = fit(x, y)`; an island with a triangle of
+  non-positive area against the island's orientation in `(x, y)` is refused (nothing written). Only `pos`, `geo`,
+  `min_edge`, `max_edge` are written (`Patch::refresh_around`); `tris`, `tv`, the CSR, edge groups, parts, part boxes,
+  boundary flags and ranks are not. (build-S3.md: the plan's mean-value weights of the real 3D triangles make the map
+  conformal, so a tube of height h and radius r went into an annulus of ratio about e^(-h / r), and the S1 closure rule
+  cut the picture in that fan.) A projected part is never a jump target (`Jumper::blocking`, and entered from the start
+  in every layout). When no island is pressed the build is case B. The anchor: as case D, but never a pressed triangle
+  ("anchor off the island", main session 2026-11-30), with the same hole-style offset, so the picture's centre lies on
+  the axis over the pressed island.
+- **S3: the hole offset keeps the key's reach.** The reach, the stop and the candidate radius stay the reuse key's; the
+  collect runs once (S2 grew them to the next bucket and collected again: the larger relaxed region made the converged
+  dome round a pressed rod differ from the dome alone, ring roundness +0.024, layout max 0.12 hw). The front still lays
+  everything within the stop of the spine and its ends, the shifted picture included; only the relaxation's picture
+  rectangle grows by `|a|`.
+- **S3: after the relaxation**, per layer, each projected part's triangles get layout corners from the least-squares
+  affine map of fit-frame `(x, y)` to the layout over the corners of the laid, unpressed triangles whose centroid lies
+  within three part radii of the part's axis, depth `g` the largest of theirs (`project_part`; fewer than three such
+  triangles or a singular map: the part stays bare). Then the hole offset. In the stored layer `pressed` marks the pressed
+  and projected triangles (empty when there are none: a layer without islands is unchanged); their stretch ratio is NaN
+  (left out of `stretch`) and they never count as `flipped`.
+- **S3: the relaxation of a steady build** (`Layout::converge`, `relax_component_from` -> `arap_steady`): every steady
+  build whose seed is not exact relaxes to convergence (the user's "full smoothing"): ARAP steps of at most
+  `STEADY_ARAP_CG` CG steps each, Anderson-accelerated over the last `STEADY_ANDERSON_M` steps (Peng et al. 2018: the
+  accelerated point is kept only when its energy is not above the current one, else the plain step, history cleared),
+  until the energy falls by less than `2 STEADY_ARAP_STOP` over two steps, `STEADY_ARAP_ITERS` steps or
+  `STEADY_CG_BUDGET` CG steps per component and solve. Exact seeds keep the seed as before; legacy builds run the legacy
+  loop unchanged. With a steady anchor (`Layout::fill_axis` = O* and `nbar`) the S5 rule fills the hole whose boundary
+  loop turns round the axis (its edges' angle about the axis, in the laid triangles' orientation, sums to more than pi),
+  whatever its length.
+- **S3: the bake** (`bake_wrapped`): a fragment of a pressed triangle skips the place owner test (its 3D stretch can
+  exceed the test's scale on a tall thin part); pressed triangles are ordinary owner candidates. The real mesh is read
+  everywhere else (growth, the bury index, the owner's 3D points, `surface_of`, the level of detail).
 
 
 **Round 8 (`wrap_relax.rs`, a child module of `wrap_param.rs`; plan R8 2-3): the picture lies once, whole and smooth.**
@@ -11142,9 +11199,32 @@ candidates and the brute-force capsule), `steady_a_raised_plate_keeps_its_pictur
 a body: case B, the legacy layout, the picture on the plate), `steady_separate_tiles_keep_the_legacy_layout` (a floor
 of separate tiles: case B, the legacy layout); ignored `measure_check_s2_sweep17` (the sweep's step (10) placements
 rebuilt with the flag on and off);
-`steady_hole_under_the_centre` (S2 partial: misses its limits, build-S2.md), `measure_s2`, `measure_s2_hole`,
-`perf_steady_overhead_within_10_percent`, `perf_steady_parameterizations_within_200_ms` (WA7's and check:A's meshes,
-4.2).
+`steady_hole_under_the_centre` (the rod in a hole, Jump off: S3 made it pass with the main session's limits: the ring's
+centre within 0.04 hw of the axis, roundness at most the converged dome alone's + 0.05; with the offset off >= 0.08 hw),
+`measure_s2`, `measure_s2_hole`. S3 (islands pressed, the converged relaxation; limits of the main session's decision):
+`steady_ring_is_round_over_an_antenna` (88 rows: the welded and the separate rod x Jump off / on x tip, side, side through
+the probe, beside on the 48-segment dome; the welded rod and the separate rod with Jump on x 48 / 64 / 96 segments x h /
+r 7.5 and 25 x two frame orientations: roundness at most the converged same-mesh dome alone's + 0.02, mean within 2 %,
+no sample off the dome, no seam; the old placements' legacy rings >= 2 x the limit or off the dome),
+`steady_dome_alone_ring_is_round` (the plain dome's pole, 48 / 64 / 96 segments, two frames: <= 0.05; legacy >= 0.10 on
+48), `steady_dome_layout_equals_the_dome_alone` (p95 <= 0.05 hw, max <= 0.10 hw; legacy >= 0.10 p95),
+`steady_centre_moves_do_not_reshape` (9 cursors through the probe: the ring's centre within 0.02 hw of the origin, the
+ring's angle within 2 degrees), `steady_the_antenna_shows_the_middle_of_the_picture` (the rod's texels under the picture
+>= 0.98 inked, their picture points within 1.5 r, none dropped by the owner test; the legacy layout beside the rod
+fails), `steady_cone_tip_and_cube_corner_keep_legacy_layout` (WA23's fixtures: no island, the legacy collect and anchor,
+WA23's limits with the flag on), `steady_riveted_plate`, `steady_ledge_wall_and_big_cone_are_not_islands`,
+`steady_a_folding_rim_is_refused` (a star-section rod: no pressed triangle stored folded), `steady_sunken_island` (a
+well), `steady_island_size_limit` (a plateau at 19 % of the footprint pressed at all of 48 centres, at 21 % at none),
+`steady_text_and_sticker_stamps_over_an_antenna` (through the document: a text line's baseline straight within 2
+degrees, a sticker with a 12-px stroke round as the dome alone), `steady_overlap_and_closed_spines_with_an_island` (a
+rivet on a cylinder, Ends meet and Overlap), `steady_reuse_equals_fresh_with_an_island`,
+`steady_serial_equals_parallel_with_an_island`, `steady_never_sees_a_hidden_island`; S2's tests compare a steady case A
+/ B build with the legacy collect and anchor relaxed the same way (`converge_knob`, test builds) and stay bit-equal to
+the plain legacy layout where the seed is exact; ignored `measure_s3_rings`, `measure_s3_times`,
+`measure_s3_dome_alone`, `measure_s3_case`, `measure_s3_plateau`, `measure_s3_drag_cadence`;
+`perf_steady_overhead_within_the_cap` (S3: a relaxed steady build within 2.5 x the legacy one + 2 ms and its relax phase
+within 2.5 x + 1 ms where both lay the same surface; an exact seed within 1.10 x + 2 ms; the perf list and S3's dome
+fixtures), `perf_steady_parameterizations_within_200_ms` (WA7's and check:A's meshes and the dome fixtures, 4.2).
 
 ### 9.2 `wte_app` tests
 

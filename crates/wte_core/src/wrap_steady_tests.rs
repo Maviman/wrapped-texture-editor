@@ -542,8 +542,9 @@ pub(crate) fn dome_layout_diff(mesh_a: &MeshData, a: &WrapParam, mesh_b: &MeshDa
 /// Everything of a parameterization except its build time, hashed (`sphere_check::print_of`); S1-S3 add `SteadyInfo`
 /// and `pressed` when they exist.
 pub(crate) fn steady_fingerprint(w: &WrapParam) -> u64 {
-    // S1: plus the steady path's diagnostics (all default until S2 / S3 fill them).
-    crate::math::fnv1a64(sphere_check::print_of(Some(w)), format!("{:?}", w.steady_info()).as_bytes())
+    // S1: plus the steady path's diagnostics (all default until S2 / S3 fill them); S3: plus the layers' `pressed`.
+    let h = crate::math::fnv1a64(sphere_check::print_of(Some(w)), format!("{:?}", w.steady_info()).as_bytes());
+    crate::math::fnv1a64(h, format!("{:?}", testkit::pressed(w)).as_bytes())
 }
 
 #[test]
@@ -2276,7 +2277,10 @@ fn steady_is_part_of_the_reuse_key() {
     assert!(w_off.serves(&model.mesh, &off) && !w_off.serves(&model.mesh, &on), "made off, asked on");
     assert!(w_on.serves(&model.mesh, &on) && !w_on.serves(&model.mesh, &off), "made on, asked off");
     assert!(!w_off.steady() && w_on.steady());
-    assert_eq!(sphere_check::print_of(Some(&w_off)), sphere_check::print_of(Some(&w_on)), "case B lays the legacy layout");
+    // S3: case B is the legacy collect and anchor, relaxed to convergence as every steady build on a curved surface.
+    let converged = converged_legacy(&model, &src, &off).unwrap();
+    assert_eq!(sphere_check::print_of(Some(&converged)), sphere_check::print_of(Some(&w_on)), "case B lays the legacy collect and anchor");
+    assert!(w_off.stats().relaxed, "the ball is relaxed");
     assert_eq!(w_off.steady_info(), crate::wrap_param::SteadyInfo::default());
     assert_eq!((w_off.steady_case(), w_on.steady_case()), (None, Some(crate::wrap_param::SteadyCase::B)));
     assert_eq!(w_on.steady_info(), crate::wrap_param::SteadyInfo { base_ok: true, ..Default::default() });
@@ -2545,9 +2549,15 @@ fn steady_base_fit_refusals() {
             assert_eq!(f.ok, ok, "{what}");
         }
         if !f.ok {
-            let legacy = model.param(&src, &Projector { steady: false, ..p }).unwrap();
+            // S3: the legacy collect and anchor, relaxed to convergence (the same as the plain legacy layout where the
+            // seed is exact).
+            let legacy = converged_legacy(&model, &src, &p).unwrap();
             assert_eq!(w.steady_case(), Some(SteadyCase::A), "{what}");
             assert_eq!(layout_print(&w), layout_print(&legacy), "{what}: case A lays the legacy layout");
+            if !w.stats().relaxed {
+                let plain = model.param(&src, &Projector { steady: false, ..p }).unwrap();
+                assert_eq!(layout_print(&w), layout_print(&plain), "{what}: an exact seed is the legacy layout bit for bit");
+            }
         }
         f
     };
@@ -2592,19 +2602,31 @@ fn featureless_cases() -> Vec<(&'static str, RawMesh, Projector)> {
 
 /// `steady_equals_legacy_without_a_feature` (plan S2, before levelling exists): on every featureless fixture the steady
 /// build is case A or B and lays the legacy layout bit for bit (Jump small gaps off and on); WA1's truth holds with the
-/// flag on (99.9 % of the band's texels within 2 / 255, `Errors::assert_wa1`).
+/// flag on (99.9 % of the band's texels within 2 / 255, `Errors::assert_wa1`). S3 (the main session's decision: every
+/// steady build on a curved surface is relaxed to convergence): the plane, the flat grid, WA1's cylinder and WA5's
+/// cube edge are exact seeds (not relaxed) and stay bit-equal to the plain legacy layout; every fixture is bit-equal to
+/// the legacy collect and anchor relaxed the same way (`converged_legacy`), and a relaxed one (the ball) differs from
+/// the plain legacy layout only by that.
 #[test]
 fn steady_equals_legacy_without_a_feature() {
     let src = cells();
+    let exact = ["plane (flat_quad)", "flat grid (bumpy_plate(16, 0))", "WA1 cylinder, away from the seam", "WA1 cylinder, on the seam", "WA5 cube edge"];
     for (what, raw, p) in featureless_cases() {
         let model = Model::new(raw, 256);
         for jump in [false, true] {
             let p = Projector { wrap: WrapOptions { jump_gaps: jump, overlap: false }, ..p };
             let legacy = model.param(&src, &p).expect("a parameterization");
+            let converged = converged_legacy(&model, &src, &p).expect("a parameterization");
             let st = model.param(&src, &steady(p)).expect("a parameterization");
-            println!("{what}, Jump {jump}: case {:?}, {:?}", st.steady_case(), st.steady_info());
+            println!("{what}, Jump {jump}: case {:?}, {:?}, relaxed {}", st.steady_case(), st.steady_info(), st.stats().relaxed);
             assert!(matches!(st.steady_case(), Some(SteadyCase::A | SteadyCase::B)), "{what}: case {:?}", st.steady_case());
-            assert_eq!(layout_print(&st), layout_print(&legacy), "{what}, Jump {jump}: the steady layout differs");
+            assert_eq!(layout_print(&st), layout_print(&converged), "{what}, Jump {jump}: the steady layout differs from the converged legacy one");
+            if exact.contains(&what) {
+                assert!(!st.stats().relaxed, "{what}: an exact seed");
+                assert_eq!(layout_print(&st), layout_print(&legacy), "{what}, Jump {jump}: the steady layout differs");
+            } else if !st.stats().relaxed {
+                assert_eq!(layout_print(&st), layout_print(&legacy), "{what}, Jump {jump}: an exact seed differs");
+            }
             assert_eq!(st.steady_info().anchor_shift, 0.0);
         }
     }
@@ -2793,19 +2815,15 @@ pub(crate) fn ring_about(mesh: &MeshData, param: &WrapParam, hw: f32, rho: f32, 
 
 /// `steady_hole_under_the_centre` (plan S2; `SeparateInHole`, Jump small gaps off): the rod stands in a hole of radius
 /// 0.05 at the dome's pole. With the centre on its tip (the old frame, and through the probe from straight above: O* on
-/// the axis) and on its side (O* 0.1 hw off the axis) the steady build is case D with the hole offset: the ring's
-/// centre lies within 0.02 hw of the stamp's axis (O*), its roundness is at most the dome alone's + 0.03 (both measured
-/// about the dome's radius through O*; the dome alone is `dome_alone` centred on O*),
-/// `anchor_shift` is the distance from O* to the hole's rim within 10 % of the hole's radius. Old path: with the offset
-/// switched off (test knob) the centre is at least 0.08 hw off the axis.
-///
-/// **S2 partial** (build-S2.md, "Limits not met"): the layout round a hole at the anchor is torn by the S5 seam rule (the
-/// hole's loop is longer than `HOLE_FILL` x its edges) and sheared by the relaxation's 12 ARAP iterations (the half of
-/// the spine that starts into the hole is empty); with the tip the ring's centre is 0.80 hw off the axis. With the hole
-/// filled for S5 and the relaxation converged (test knobs `WTE_TEST_HOLE_FILL`, `WTE_TEST_ARAP_ITERS`,
-/// `WTE_TEST_CG_BUDGET`) the offset puts it 0.022 / 0.030 hw off. Ignored until the main session decides.
+/// the axis) and on its side (O* 0.1 hw off the axis) the steady build is case D with the hole offset. Limits of the main
+/// session's decision of 2026-12-01 (plan 4.1 rule 4; S2's 0.02 / +0.03 were missed, build-S2.md): the ring's centre
+/// within 0.04 hw of the stamp's axis (O*) at 0.5 and 0.8, its roundness at most the converged same-mesh dome alone's +
+/// 0.05 (both measured about the dome's radius through O*; the dome alone is `dome_alone` centred on O*, relaxed the
+/// same way), `anchor_shift` = the distance from O* to the hole's rim within 10 % of the hole's radius. Old path: with
+/// the offset switched off (test knob) the centre is at least 0.08 hw (2 x 0.04) off the axis. S3 made it pass: the
+/// steady relaxation runs to convergence, the hole the axis runs through is filled for the S5 seam rule, and the
+/// offset keeps the reuse key's reach (build-S3.md).
 #[test]
-#[ignore = "S2 partial: misses its limits (build-S2.md); run with --ignored"]
 fn steady_hole_under_the_centre() {
     let src = ring_src();
     let (r, h) = (0.04f32, 0.3f32);
@@ -2852,10 +2870,10 @@ fn steady_hole_under_the_centre() {
                 a.none,
                 a.on_rod
             );
-            if centre > 0.02 {
+            if centre > 0.04 {
                 failures.push(format!("{what} {rho}: the ring's centre is {centre} hw off O*"));
             }
-            if a.roundness > b.roundness + 0.03 {
+            if a.roundness > b.roundness + 0.05 {
                 failures.push(format!("{what} {rho}: roundness {} against {}", a.roundness, b.roundness));
             }
         }
@@ -2881,7 +2899,8 @@ fn plain_hole_dome() -> RawMesh {
 }
 
 /// `steady_plain_hole_is_legacy` (plan S2): a dome with a hole at its pole and no raised part: with the centre in the
-/// hole (on the axis, off the surface) and beside it, the steady build is case B and bit-equal to the flag off.
+/// hole (on the axis, off the surface) and beside it, the steady build is case B and bit-equal to the flag off (S3: to
+/// the flag off relaxed to convergence, `converged_legacy`).
 #[test]
 fn steady_plain_hole_is_legacy() {
     let src = ring_src();
@@ -2892,7 +2911,7 @@ fn steady_plain_hole_is_legacy() {
     for (what, at, n) in [("in the hole", Vec3::Y, Vec3::Y), ("beside it", beside, beside)] {
         for jump in [false, true] {
             let p = Projector { wrap: WrapOptions { jump_gaps: jump, overlap: false }, ..wrapped(at, n, Vec3::NEG_Z, half) };
-            let legacy = model.param(&src, &p).expect("a parameterization");
+            let legacy = converged_legacy(&model, &src, &p).expect("a parameterization");
             let st = model.param(&src, &steady(p)).expect("a parameterization");
             println!("plain hole, {what}, Jump {jump}: case {:?}, {:?}", st.steady_case(), st.steady_info());
             assert_eq!(st.steady_case(), Some(SteadyCase::B), "{what}");
@@ -3068,7 +3087,7 @@ fn steady_never_sees_a_hidden_object() {
         let p = steady(p);
         let shown = model.param(&src, &p).expect("a parameterization");
         let hidden = rod_hidden.param(&src, &p).expect("a parameterization");
-        let legacy = rod_hidden.param(&src, &Projector { steady: false, ..p }).expect("a parameterization");
+        let legacy = converged_legacy(&rod_hidden, &src, &p).expect("a parameterization");
         println!(
             "{what}: rod shown: case {:?}, {:?}; rod hidden: case {:?}, {:?}",
             shown.steady_case(),
@@ -3096,7 +3115,8 @@ fn steady_never_sees_a_hidden_object() {
 }
 
 /// `steady_old_side_normal_falls_back` (plan S2): an old stamp ticked steady whose stored `out` is the welded rod's side
-/// normal: the base fit fails (its capsule runs along the dome), case A, the legacy layout bit for bit.
+/// normal: the base fit fails (its capsule runs along the dome), case A, the legacy layout bit for bit (S3: relaxed to
+/// convergence, `converged_legacy`).
 #[test]
 fn steady_old_side_normal_falls_back() {
     let src = ring_src();
@@ -3106,7 +3126,7 @@ fn steady_old_side_normal_falls_back() {
     assert!(hit.normal.angle_between(Vec3::Y).to_degrees() > 80.0);
     for jump in [false, true] {
         let old = Projector { wrap: WrapOptions { jump_gaps: jump, overlap: false }, ..old };
-        let legacy = model.param(&src, &old).expect("a parameterization");
+        let legacy = converged_legacy(&model, &src, &old).expect("a parameterization");
         let st = model.param(&src, &steady(old)).expect("a parameterization");
         let f = fit_of(&model, &steady(old), testkit::reach(&st));
         println!("Welded side, out the side normal, Jump {jump}: case {:?}, base fit {} (rms {:.4} r_f, disc {:.3})", st.steady_case(), f.why, f.rms, f.disc_share);
@@ -3361,54 +3381,60 @@ fn perf_list() -> Vec<(String, Model, Vec<Projector>)> {
     out
 }
 
-/// `perf_steady_overhead_within_10_percent` (plan 4.2): on every placement of the perf list one parameterization with
-/// Steady wrap on takes at most 1.10 x the legacy one + 2 ms (each the best of five, interleaved; the parameterization's
-/// own time, the welded graph built per call by `Model::param` not counted). Run serially on an idle machine:
+/// `perf_steady_overhead_within_the_cap` (plan 4.2 as changed by the main session's S3 decision: the user accepted about
+/// 2 x the wrap time on curved surfaces for the converged relaxation, the worst case capped at 2.5 x): on every placement
+/// of the perf list and of S3's dome fixtures (`s3_dome_timing_cases`, the welded rod among them), each the best of five,
+/// interleaved: a steady parameterization whose layout is relaxed takes at most 2.5 x the legacy one + 2 ms, and its
+/// relax phase at most 2.5 x the legacy relax phase + 1 ms where both lay the same surface (case A or B); one that is not
+/// relaxed (an exact seed: the same work plus the analysis) at most 1.10 x + 2 ms (plan 4.2). The parameterization's own
+/// time, the welded graph built per call by `Model::param` not counted. Run serially on an idle machine:
 /// `cargo test -p wte_core --lib perf_steady_ -- --ignored --test-threads=1`.
 #[test]
 #[ignore = "perf: run serially by the gate (cargo test -p wte_core --lib perf_ -- --ignored --test-threads=1)"]
-fn perf_steady_overhead_within_10_percent() {
+fn perf_steady_overhead_within_the_cap() {
     let src = cells();
+    let ring = ring_src();
     let mut worst: (f64, String) = (f64::NEG_INFINITY, String::new());
     let (mut total_legacy, mut total_steady) = (0.0, 0.0);
-    for (name, model, ps) in perf_list() {
+    let mut lists: Vec<(String, Model, Vec<Projector>, bool)> = perf_list().into_iter().map(|e| (e.0, e.1, e.2, false)).collect();
+    lists.extend(s3_dome_timing_cases().into_iter().map(|e| (e.0, e.1, e.2, true)));
+    for (name, model, ps, dome) in lists {
+        let pic = if dome { &ring } else { &src };
         let mut mesh_worst: (f64, f64, f64) = (f64::NEG_INFINITY, 0.0, 0.0);
         for p in ps {
-            // Interleaved (legacy, steady, legacy, ...), the best of five each: both see the same machine load.
-            let sp = steady(p);
-            let ms = |q: &Projector| model.param(&src, q).map_or(f64::NAN, |w| w.stats().micros as f64 / 1e3);
-            let (mut legacy, mut st) = (f64::INFINITY, f64::INFINITY);
-            for _ in 0..5 {
-                legacy = legacy.min(ms(&p));
-                st = st.min(ms(&sp));
-            }
-            if !(legacy.is_finite() && st.is_finite()) {
-                continue;
-            }
-            total_legacy += legacy;
-            total_steady += st;
-            let over = st - (1.10 * legacy + 2.0);
+            let Some((l, s)) = best_pair(&model, pic, &p, 5) else { continue };
+            let st = model.param(pic, &steady(p)).expect("steady");
+            total_legacy += l.0;
+            total_steady += s.0;
+            let relaxed = st.stats().relaxed;
+            let same_surface = matches!(st.steady_case(), Some(SteadyCase::A | SteadyCase::B));
+            let over_total = if relaxed { s.0 - (2.5 * l.0 + 2.0) } else { s.0 - (1.10 * l.0 + 2.0) };
+            let over_relax = if relaxed && same_surface { s.1 - (2.5 * l.1 + 1.0) } else { f64::NEG_INFINITY };
+            let over = over_total.max(over_relax);
             if over > mesh_worst.0 {
-                mesh_worst = (over, legacy, st);
+                mesh_worst = (over, l.0, s.0);
             }
             if over > worst.0 {
-                worst = (over, format!("{name}: legacy {legacy:.2} ms, steady {st:.2} ms ({p:?})"));
+                worst = (over, format!("{name}: legacy {:.2} ms (relax {:.2}), steady {:.2} ms (relax {:.2}), relaxed {relaxed}, case {:?} ({p:?})", l.0, l.1, s.0, s.1, st.steady_case()));
             }
         }
-        println!("{name}: worst case legacy {:.2} ms, steady {:.2} ms (limit {:.2} ms)", mesh_worst.1, mesh_worst.2, 1.10 * mesh_worst.1 + 2.0);
+        println!("{name}: worst case legacy {:.2} ms, steady {:.2} ms (over its limit by {:.2} ms)", mesh_worst.1, mesh_worst.2, mesh_worst.0);
     }
-    println!("perf list: legacy {total_legacy:.1} ms, steady {total_steady:.1} ms in all ({:.3} x); worst over the limit by {:.2} ms: {}", total_steady / total_legacy, worst.0, worst.1);
+    println!("perf list and domes: legacy {total_legacy:.1} ms, steady {total_steady:.1} ms in all ({:.3} x); worst over the limit by {:.2} ms: {}", total_steady / total_legacy, worst.0, worst.1);
     assert!(worst.0 <= 0.0, "{}", worst.1);
 }
 
-/// `perf_steady_parameterizations_within_200_ms` (plan 4.2): the perf list with Steady wrap on stays within WA7's 200 ms
-/// per parameterization (the best of up to five runs). Serial, idle machine.
+/// `perf_steady_parameterizations_within_200_ms` (plan 4.2): the perf list and S3's dome fixtures with Steady wrap on stay
+/// within WA7's 200 ms per parameterization (the best of up to five runs). Serial, idle machine.
 #[test]
 #[ignore = "perf: run serially by the gate (cargo test -p wte_core --lib perf_ -- --ignored --test-threads=1)"]
 fn perf_steady_parameterizations_within_200_ms() {
     let src = cells();
     let mut slowest = (0.0f64, String::new());
-    for (name, model, ps) in perf_list() {
+    // S3: the perf list and S3's dome fixtures (the welded rod among them).
+    let mut lists = perf_list();
+    lists.extend(s3_dome_timing_cases());
+    for (name, model, ps) in lists {
         for p in ps {
             let p = steady(p);
             let mut best = f64::INFINITY;
@@ -3585,7 +3611,9 @@ fn own_pass(mesh: &MeshData, origin: DVec3, frame: [DVec3; 3], r_f: f64, len: f6
         return None;
     }
     let mut w = bw.clone();
-    let mut k = qr_quadric(&rows, &w);
+    // S3: the robust rounds start from the weighted median height (a level plane), as `wrap_base::fit_pass`.
+    let mut start: Vec<(f64, f64)> = rows.iter().zip(&bw).map(|(r, &b)| (r.z, b)).collect();
+    let mut k = [own_wmed(&mut start), 0.0, 0.0, 0.0, 0.0, 0.0];
     for _ in 0..3 {
         let mut dev: Vec<(f64, f64)> = rows.iter().zip(&bw).map(|(r, &b)| ((r.z - own_eval(&k, r.x, r.y)).abs(), b)).collect();
         let s = (1.4826 * own_wmed(&mut dev)).max(1e-6 * diag);
@@ -3859,7 +3887,8 @@ fn steady_case_decision_survives_odd_inputs() {
         for hw in [edge, f32::from_bits(edge.to_bits() - 1), f32::from_bits(edge.to_bits() + 1)] {
             for lift in [0.0f32, 1e-7] {
                 let p = wrapped(at + n * lift, n, Vec3::Y, Vec2::new(hw, 0.5 * hw));
-                let (legacy, st) = (model.param(&src, &p).expect("legacy"), model.param(&src, &steady(p)).expect("steady"));
+                // S3: against the legacy collect and anchor relaxed to convergence (the ball is relaxed).
+                let (legacy, st) = (converged_legacy(&model, &src, &p).expect("legacy"), model.param(&src, &steady(p)).expect("steady"));
                 println!("{name}, hw {hw:e}, lift {lift:e}: reach {:?}, case {:?}, {:?}", testkit::reach(&st), st.steady_case(), st.steady_info());
                 assert!(matches!(st.steady_case(), Some(SteadyCase::A | SteadyCase::B)), "{name}, hw {hw}, lift {lift}");
                 assert_eq!(layout_print(&st), layout_print(&legacy), "{name}, hw {hw}, lift {lift}");
@@ -3965,9 +3994,13 @@ fn steady_a_raised_plate_keeps_its_picture() {
                 // behind it, wherever the plate's triangles are in the capsule (S3 presses islands of that base).
                 let lg = cast(&model, &Ray::new(Vec3::new(ox, oy, 1.0), Vec3::NEG_Z)).expect("the plate").tri;
                 let an = base::analyse(&model.mesh, &model.bvh, &WrapMesh::build(&model.mesh), &steady(p), testkit::reach(&st), Some(lg));
+                // S3 (the base fit's robust start, build-S3.md): the fit may take the body behind as the base (the larger
+                // layer in the capsule) and the plate as an outlier; the plate then runs out of the capsule, so the case
+                // is B and the layout the legacy one (asserted below).
                 if let (Some(feat), true) = (an.features.as_ref(), plate_n >= 7) {
                     let seed = feat.seed.expect("a seed");
-                    assert!(an.fit.near[seed].t == lg && feat.base[seed], "{what}: the base's seed {} is not the plate's triangle {lg}", an.fit.near[seed].t);
+                    let on_plate = an.fit.near[seed].t == lg && feat.base[seed];
+                    assert!(on_plate || !an.lg_part_inside, "{what}: the base's seed {} is not the plate's triangle {lg}, and the plate is taken for a small part", an.fit.near[seed].t);
                 }
                 assert!(!an.lg_part_inside, "{what}: the plate is taken for a small part inside the capsule");
                 assert_eq!(layout_print(&st), layout_print(&legacy), "{what}: the steady layout differs from the legacy one");
@@ -4064,4 +4097,1364 @@ fn steady_separate_tiles_keep_the_legacy_layout() {
         }
     }
     assert_eq!(builds, 16);
+}
+
+// ======================================================================================================================
+// S3 (STEADY_WRAP_PLAN 5 S3, the main session's decisions of 2026-11-30 / 2026-12-01 in steady_s3_decision.txt):
+// islands pressed onto the base, the anchor off the islands, the converged relaxation of every steady build, the hole
+// the axis runs through filled for S5, the owner test skipped on pressed triangles.
+// ======================================================================================================================
+
+use crate::wrap_param::converge_knob;
+
+/// A legacy build of `p` relaxed to convergence as a steady build is (`converge_knob`): the legacy collect and anchor
+/// with the steady relaxation, the reference of every steady case A / B build.
+pub(crate) fn converged_legacy(model: &Model, src: &PremulMips, p: &Projector) -> Option<WrapParam> {
+    converge_knob::set(true);
+    let w = model.param(src, &Projector { steady: false, ..*p });
+    converge_knob::set(false);
+    w
+}
+
+/// The dome alone of `dome_antenna_seg(_, r, h, seg)`: the `Separate` model with its rod hidden (`dome_alone` for any
+/// tessellation).
+pub(crate) fn dome_alone_seg(r: f32, h: f32, seg: u32) -> Model {
+    let model = Model::new(samples::dome_antenna_seg(Antenna::Separate, r, h, seg), 256);
+    let hide = TriMask::from_fn(model.mesh.tri_count(), |t| on_rod(&model.mesh, t, r));
+    Model { mesh: model.mesh.clone(), bvh: model.bvh.with_hidden(Some(std::sync::Arc::new(hide))), maps: model.maps.clone() }
+}
+
+/// The steady placements of the ring picture (half 0.35) on `dome_antenna_seg(kind, r, h, _)` for S3: "tip" (the
+/// cursor on the rod's tip from straight above, where the probe keeps the tip: origin on the tip, out +Y), "side" (the
+/// cursor on the rod's side 0.15 up from 45 degrees: origin on the side, the probe's normal), "side, probe" (the same
+/// cursor through the whole probe: the origin dropped to the rod's foot), "beside" (the cursor 0.25 hw from the axis
+/// from above). A placement whose aim misses (no rod) is left out.
+pub(crate) fn s3_placements(model: &Model, kind: Antenna, r: f32, h: f32, jump: bool) -> Vec<(&'static str, Projector)> {
+    let mut out: Vec<(&'static str, Projector)> = s2_placements(model, kind, r, h.clamp(0.15, 0.3), jump).into_iter().filter(|e| e.0 != "side, old").collect();
+    if let Some((p, _, _)) = ring_placement(model, kind, r, h, Aim::Beside, jump) {
+        out.push(("beside", p));
+    }
+    // "tip" with the rod's real height (s2_placements aims at foot + h).
+    if let Some((p, _, _)) = ring_placement(model, kind, r, h, Aim::Tip, jump) {
+        out.retain(|e| e.0 != "tip");
+        out.insert(0, ("tip", p));
+    }
+    out.into_iter().map(|(w, p)| (w, steady(p))).collect()
+}
+
+/// One S3 ring row: the steady build of `p` on `model` against the converged dome alone `alone` centred on O*, both
+/// measured about the dome's radius through O* (`ring_about`).
+#[derive(Clone, Debug)]
+pub(crate) struct RingRow {
+    pub(crate) case: Option<SteadyCase>,
+    pub(crate) info: SteadyInfo,
+    pub(crate) stats: WrapStats,
+    pub(crate) ring: [Ring; 2],
+    pub(crate) alone: [Ring; 2],
+    pub(crate) o_star: DVec3,
+    pub(crate) ms: f64,
+}
+
+pub(crate) fn ring_row(model: &Model, alone: &Model, src: &PremulMips, p: &Projector, r: f32) -> RingRow {
+    let started = Instant::now();
+    let w = model.param(src, p).expect("a parameterization");
+    let ms = started.elapsed().as_secs_f64() * 1e3;
+    let o_star = fit_of(model, p, testkit::reach(&w)).o_star;
+    let q = Projector { origin: o_star.as_vec3(), ..*p };
+    let w0 = alone.param(src, &q).expect("the dome alone");
+    let c = o_star.normalize();
+    let hw = p.half_size.x.abs();
+    let ring = [0.5f32, 0.8].map(|rho| ring_about(&model.mesh, &w, hw, rho, r, c));
+    let alone_ring = [0.5f32, 0.8].map(|rho| ring_about(&alone.mesh, &w0, hw, rho, r, c));
+    RingRow { case: w.steady_case(), info: w.steady_info(), stats: w.stats(), ring, alone: alone_ring, o_star, ms }
+}
+
+/// S3 measurement: the ring rows of every fixture of `steady_ring_is_round_over_an_antenna` with the timings.
+#[test]
+#[ignore = "S3 measurement"]
+fn measure_s3_rings() {
+    let src = ring_src();
+    let r: f32 = std::env::var("WTE_S3_R").ok().and_then(|v| v.parse().ok()).unwrap_or(0.04);
+    println!("| seg | kind | h | Jump | aim | case | islands (tris) | refused | shift | roundness 0.5 / 0.8 | alone 0.5 / 0.8 | mean / alone 0.5 / 0.8 | centre off 0.5 / 0.8 | none | rod | seams | flipped | cg | ms | legacy roundness 0.5 / 0.8 (none+rod) |");
+    println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+    let segs: Vec<u32> = std::env::var("WTE_S3_SEGS").ok().map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or(vec![48]);
+    let heights: Vec<f32> = std::env::var("WTE_S3_HEIGHTS").ok().map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or(vec![0.3]);
+    for &seg in &segs {
+        for &h in &heights {
+            let alone = dome_alone_seg(r, h, seg);
+            for kind in [Antenna::Welded, Antenna::Separate] {
+                let model = Model::new(samples::dome_antenna_seg(kind, r, h, seg), 256);
+                let only = |v: &str, x: &str| std::env::var(v).map_or(true, |f| f == x);
+                if !only("WTE_S3_KIND", &format!("{kind:?}")) {
+                    continue;
+                }
+                for jump in [false, true] {
+                    if !only("WTE_S3_JUMP", &jump.to_string()) {
+                        continue;
+                    }
+                    for (what, p) in s3_placements(&model, kind, r, h, jump) {
+                        if !only("WTE_S3_AIM", what) {
+                            continue;
+                        }
+                        let row = ring_row(&model, &alone, &src, &p, r);
+                        let legacy = model.param(&src, &Projector { steady: false, ..p }).expect("legacy");
+                        let (l5, l8) = (ring_stats(&model.mesh, &legacy, 0.35, 0.5, r), ring_stats(&model.mesh, &legacy, 0.35, 0.8, r));
+                        println!(
+                            "| {seg} | {kind:?} | {h} | {jump} | {what} | {:?} | {} ({}) | {} | {:.4} | {:.4} / {:.4} | {:.4} / {:.4} | {:+.4} / {:+.4} | {:.4} / {:.4} | {} / {} | {} / {} | {} {:?} | {} | {} | {:.1} | {:.3} / {:.3} ({} / {}) |",
+                            row.case,
+                            row.info.islands,
+                            row.info.island_tris,
+                            row.info.refused,
+                            row.info.anchor_shift,
+                            row.ring[0].roundness,
+                            row.ring[1].roundness,
+                            row.alone[0].roundness,
+                            row.alone[1].roundness,
+                            row.ring[0].mean / row.alone[0].mean - 1.0,
+                            row.ring[1].mean / row.alone[1].mean - 1.0,
+                            row.ring[0].centre_off,
+                            row.ring[1].centre_off,
+                            row.ring[0].none,
+                            row.ring[1].none,
+                            row.ring[0].on_rod,
+                            row.ring[1].on_rod,
+                            row.stats.seams,
+                            row.stats.seams_by_rule,
+                            row.stats.flipped,
+                            row.stats.cg_iters,
+                            row.ms,
+                            l5.roundness,
+                            l8.roundness,
+                            l5.none + l5.on_rod,
+                            l8.none + l8.on_rod,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One timed build: (param ms from `WrapStats::micros`, relax-phase ms from `phase_times`, CG iterations).
+fn timed(model: &Model, src: &PremulMips, p: &Projector) -> Option<(f64, f64, u32)> {
+    let _ = crate::wrap_param::phase_times::take();
+    let w = model.param(src, p)?;
+    let phases = crate::wrap_param::phase_times::take();
+    Some((w.stats().micros as f64 / 1e3, phases[2] as f64 / 1e3, w.stats().cg_iters))
+}
+
+/// One timed build's (total ms, relax-phase ms, CG iterations).
+type Timed = (f64, f64, u32);
+
+/// Best of `n` interleaved (legacy, steady) runs: ((legacy total, relax, cg), (steady total, relax, cg)).
+fn best_pair(model: &Model, src: &PremulMips, p: &Projector, n: u32) -> Option<(Timed, Timed)> {
+    let sp = steady(*p);
+    let lp = Projector { steady: false, ..*p };
+    let (mut l, mut s) = ((f64::INFINITY, f64::INFINITY, 0u32), (f64::INFINITY, f64::INFINITY, 0u32));
+    for _ in 0..n {
+        let a = timed(model, src, &lp)?;
+        let b = timed(model, src, &sp)?;
+        l = (l.0.min(a.0), l.1.min(a.1), a.2);
+        s = (s.0.min(b.0), s.1.min(b.1), b.2);
+    }
+    Some((l, s))
+}
+
+/// The dome fixtures of S3's timing table: the plain dome at its pole, the welded and the separate rod (r 0.04, h 0.3)
+/// with the centre on the tip, through the probe at the side and beside, Jump off and on.
+fn s3_dome_timing_cases() -> Vec<(String, Model, Vec<Projector>)> {
+    let (r, h) = (0.04f32, 0.3f32);
+    let mut out = Vec::new();
+    let none = Model::new(samples::dome_antenna_with(Antenna::None, r, h), 256);
+    let pole: Vec<Projector> = [false, true].iter().map(|&j| Projector { wrap: WrapOptions { jump_gaps: j, overlap: false }, ..wrapped(Vec3::Y, Vec3::Y, Vec3::NEG_Z, Vec2::splat(0.35)) }).collect();
+    out.push(("dome alone (None), pole".to_owned(), none, pole));
+    for kind in [Antenna::Welded, Antenna::Separate] {
+        let model = Model::new(samples::dome_antenna_with(kind, r, h), 256);
+        let mut ps = Vec::new();
+        for jump in [false, true] {
+            ps.extend(s3_placements(&model, kind, r, h, jump).into_iter().filter(|e| e.0 != "side").map(|e| Projector { steady: false, ..e.1 }));
+        }
+        out.push((format!("dome {kind:?}"), model, ps));
+    }
+    out
+}
+
+/// S3 timing (decision: steady builds relax to convergence; the user accepted about 2x the wrap time on curved surfaces;
+/// the worst case is capped at 2.5x): per mesh of the perf list (WA7's and check:A's) and the dome fixtures, the worst
+/// steady / legacy ratio of the parameterization time and of the relax phase, best of three interleaved runs, and the
+/// totals. Serial: `cargo test -p wte_core --lib measure_s3_times -- --ignored --nocapture --test-threads=1`.
+#[test]
+#[ignore = "S3 measurement"]
+fn measure_s3_times() {
+    let src = cells();
+    let ring = ring_src();
+    let mut lists = s3_dome_timing_cases().into_iter().map(|e| (e.0, e.1, e.2, true)).collect::<Vec<_>>();
+    if std::env::var("WTE_S3_DOME_ONLY").is_err() {
+        lists.extend(perf_list().into_iter().map(|e| (e.0, e.1, e.2, false)));
+    }
+    println!("| mesh | placements | relaxed | legacy ms (sum) | steady ms (sum) | ratio | worst total ratio (legacy / steady ms) | worst relax ratio (legacy / steady relax ms, cg) |");
+    println!("|---|---|---|---|---|---|---|---|");
+    let (mut all_l, mut all_s) = (0.0, 0.0);
+    let mut worst_total = (0.0f64, String::new());
+    let mut worst_relax = (0.0f64, String::new());
+    for (name, model, ps, dome) in lists {
+        let pic = if dome { &ring } else { &src };
+        let (mut sl, mut ss, mut relaxed) = (0.0, 0.0, 0);
+        let mut wt = (0.0f64, 0.0, 0.0);
+        let mut wr = (0.0f64, 0.0, 0.0, 0u32, 0u32);
+        for p in &ps {
+            let Some((l, s)) = best_pair(&model, pic, p, 3) else { continue };
+            sl += l.0;
+            ss += s.0;
+            if l.1 > 0.0 || s.1 > 0.0 {
+                relaxed += 1;
+            }
+            let rt = s.0 / l.0;
+            if rt > wt.0 {
+                wt = (rt, l.0, s.0);
+            }
+            // The relax ratio only where the legacy relax phase took at least 1 ms (below that the clock's noise).
+            if l.1 >= 1.0 {
+                let rr = s.1 / l.1;
+                if rr > wr.0 {
+                    wr = (rr, l.1, s.1, l.2, s.2);
+                }
+            }
+            if rt > worst_total.0 {
+                worst_total = (rt, format!("{name} {:?} {:?}: {:.2} / {:.2} ms", p.half_size, p.wrap, l.0, s.0));
+            }
+            if l.1 >= 1.0 && s.1 / l.1 > worst_relax.0 {
+                worst_relax = (s.1 / l.1, format!("{name} {:?} {:?}: relax {:.2} / {:.2} ms, cg {} / {}", p.half_size, p.wrap, l.1, s.1, l.2, s.2));
+            }
+        }
+        all_l += sl;
+        all_s += ss;
+        println!(
+            "| {name} | {} | {relaxed} | {sl:.1} | {ss:.1} | {:.3} | {:.2} ({:.2} / {:.2}) | {:.2} ({:.2} / {:.2}, {} / {}) |",
+            ps.len(),
+            ss / sl,
+            wt.0,
+            wt.1,
+            wt.2,
+            wr.0,
+            wr.1,
+            wr.2,
+            wr.3,
+            wr.4
+        );
+    }
+    println!("all: legacy {all_l:.1} ms, steady {all_s:.1} ms ({:.3} x)", all_s / all_l);
+    println!("worst total ratio {:.2}: {}", worst_total.0, worst_total.1);
+    println!("worst relax ratio {:.2}: {}", worst_relax.0, worst_relax.1);
+}
+
+/// S3 measurement: the steady ring at the pole of the plain dome (`dome_antenna_seg(None, ..)`, the decision's new
+/// test) on 48 / 64 / 96 segments and two frame orientations: roundness at 0.5 / 0.8, CG iterations and the
+/// parameterization's time (run it with the `WTE_TEST_STEADY_*` knobs to see the convergence), the legacy ring next to it.
+#[test]
+#[ignore = "S3 measurement"]
+fn measure_s3_dome_alone() {
+    let src = ring_src();
+    println!("| seg | frame up | steady roundness 0.5 / 0.8 | cg | ms | relax ms | legacy roundness 0.5 / 0.8 | legacy ms |");
+    println!("|---|---|---|---|---|---|---|---|");
+    for seg in [48u32, 64, 96] {
+        let model = Model::new(samples::dome_antenna_seg(Antenna::None, 0.04, 0.3, seg), 256);
+        for up in [Vec3::NEG_Z, Vec3::new(1.0, 0.0, -1.0).normalize()] {
+            let p = steady(wrapped(Vec3::Y, Vec3::Y, up, Vec2::splat(0.35)));
+            let (mut best, mut relax_ms) = (f64::INFINITY, f64::INFINITY);
+            let mut w = None;
+            for _ in 0..3 {
+                let _ = crate::wrap_param::phase_times::take();
+                let x = model.param(&src, &p).expect("steady");
+                relax_ms = relax_ms.min(crate::wrap_param::phase_times::take()[2] as f64 / 1e3);
+                best = best.min(x.stats().micros as f64 / 1e3);
+                w = Some(x);
+            }
+            let w = w.unwrap();
+            let lp = Projector { steady: false, ..p };
+            let mut lbest = f64::INFINITY;
+            let mut l = None;
+            for _ in 0..3 {
+                let x = model.param(&src, &lp).expect("legacy");
+                lbest = lbest.min(x.stats().micros as f64 / 1e3);
+                l = Some(x);
+            }
+            let l = l.unwrap();
+            let c = DVec3::Y;
+            let (a, b) = (ring_about(&model.mesh, &w, 0.35, 0.5, 0.04, c), ring_about(&model.mesh, &w, 0.35, 0.8, 0.04, c));
+            let (la, lb) = (ring_about(&model.mesh, &l, 0.35, 0.5, 0.04, c), ring_about(&model.mesh, &l, 0.35, 0.8, 0.04, c));
+            println!(
+                "| {seg} | {up:.2} | {:.4} / {:.4} | {} | {best:.1} | {relax_ms:.1} | {:.4} / {:.4} | {lbest:.1} |",
+                a.roundness,
+                b.roundness,
+                w.stats().cg_iters,
+                la.roundness,
+                lb.roundness
+            );
+        }
+    }
+}
+
+/// `p` turned by `deg` degrees about its own `out` axis (the second frame orientation of the S3 rows).
+pub(crate) fn turned(p: Projector, deg: f32) -> Projector {
+    let out = p.axes().2;
+    Projector { rotation: (glam::Quat::from_axis_angle(out, deg.to_radians()) * p.rotation).normalize(), ..p }
+}
+
+/// Runs `f` over `items` on up to 8 scoped threads (test-side only: each row is an independent parameterization; the
+/// results come back in the items' order).
+fn par_rows<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let n = items.len();
+    let threads = 8usize.min(n.max(1));
+    let mut out: Vec<Option<R>> = (0..n).map(|_| None).collect();
+    std::thread::scope(|s| {
+        let f = &f;
+        let chunks: Vec<_> = out.chunks_mut(n.div_ceil(threads).max(1)).zip(items.chunks(n.div_ceil(threads).max(1))).collect();
+        for (o, it) in chunks {
+            s.spawn(move || {
+                for (slot, item) in o.iter_mut().zip(it) {
+                    *slot = Some(f(item));
+                }
+            });
+        }
+    });
+    out.into_iter().map(|r| r.expect("a row")).collect()
+}
+
+/// `steady_ring_is_round_over_an_antenna` (plan S3; limits of the main session's decision): the ring picture (half
+/// 0.35) on a dome with a rod, the centre on the rod's tip, on its side (the probe's normal, the origin on the side and
+/// dropped to the foot) and beside it, at 0.5 and 0.8 of the half size: roundness at most the converged same-mesh dome
+/// alone's + 0.02, the mean radius within 2 %, no sample off the surface or on the rod, no seam. Rows: the welded and
+/// the separate rod x Jump small gaps off / on x the four aims on the 48-segment dome (r 0.04, h 0.3); and the welded rod
+/// (Jump off) and the separate rod (Jump on) x 48 / 64 / 96 segments x h / r 7.5 (r 0.04) and 25 (r 0.012, h 0.3: a
+/// rod of r 0.04 and h 1.0 is taller than the base fit's capsule and is not an island, build-S3.md) x both frame
+/// orientations (as placed and turned by 45 degrees) x tip, side through the probe, beside. Old path (E0 row 5: the old
+/// placements on the tip and the side with the legacy layout): roundness at least 2 x (the dome alone's + 0.02) at both
+/// radii, or no ring sample on the dome at a radius.
+#[test]
+fn steady_ring_is_round_over_an_antenna() {
+    let src = ring_src();
+    struct Row {
+        what: String,
+        model: usize,
+        alone: usize,
+        r: f32,
+        p: Projector,
+    }
+    let mut models: Vec<Model> = Vec::new();
+    let mut alones: Vec<Model> = Vec::new();
+    let mut rows: Vec<Row> = Vec::new();
+    let h = 0.3f32;
+    let add = |seg: u32, r: f32, kinds: &[(Antenna, bool)], aims: &[&str], frames: &[f32], models: &mut Vec<Model>, alones: &mut Vec<Model>, rows: &mut Vec<Row>| {
+        alones.push(dome_alone_seg(r, h, seg));
+        let a = alones.len() - 1;
+        for &(kind, jump) in kinds {
+            let model = Model::new(samples::dome_antenna_seg(kind, r, h, seg), 256);
+            let placements = s3_placements(&model, kind, r, h, jump);
+            models.push(model);
+            let m = models.len() - 1;
+            for (what, p) in placements {
+                if !aims.contains(&what) {
+                    continue;
+                }
+                for &deg in frames {
+                    rows.push(Row { what: format!("{seg} seg, r {r}, {kind:?}, Jump {jump}, {what}, frame +{deg}"), model: m, alone: a, r, p: turned(p, deg) });
+                }
+            }
+        }
+    };
+    let all_aims = ["tip", "side", "side, probe", "beside"];
+    add(48, 0.04, &[(Antenna::Welded, false), (Antenna::Welded, true), (Antenna::Separate, false), (Antenna::Separate, true)], &all_aims, &[0.0], &mut models, &mut alones, &mut rows);
+    for seg in [48u32, 64, 96] {
+        for r in [0.04f32, 0.012] {
+            add(seg, r, &[(Antenna::Welded, false), (Antenna::Separate, true)], &["tip", "side, probe", "beside"], &[0.0, 45.0], &mut models, &mut alones, &mut rows);
+        }
+    }
+    let results = par_rows(&rows, |row| ring_row(&models[row.model], &alones[row.alone], &src, &row.p, row.r));
+    let mut failures: Vec<String> = Vec::new();
+    let mut worst = (f64::NEG_INFINITY, String::new());
+    for (row, res) in rows.iter().zip(&results) {
+        for (k, rho) in [0.5f32, 0.8].iter().enumerate() {
+            let (a, b) = (res.ring[k], res.alone[k]);
+            let over = a.roundness - b.roundness;
+            if over > worst.0 {
+                worst = (over, format!("{} ring {rho}", row.what));
+            }
+            if over > 0.02 {
+                failures.push(format!("{} ring {rho}: roundness {:.4} against the dome alone's {:.4}", row.what, a.roundness, b.roundness));
+            }
+            if (a.mean / b.mean - 1.0).abs() > 0.02 {
+                failures.push(format!("{} ring {rho}: mean {:.4} against {:.4}", row.what, a.mean, b.mean));
+            }
+            if a.none > 0 || a.on_rod > 0 {
+                failures.push(format!("{} ring {rho}: {} off the surface, {} on the rod", row.what, a.none, a.on_rod));
+            }
+        }
+        if res.stats.seams > 0 {
+            failures.push(format!("{}: seams {:?}", row.what, res.stats.seams_by_rule));
+        }
+        let pressed = row.what.contains("Welded") || row.what.contains("Separate, Jump true");
+        if pressed && (res.case != Some(SteadyCase::C) || res.info.islands != 1) {
+            failures.push(format!("{}: case {:?}, {:?} (an island pressed expected)", row.what, res.case, res.info));
+        }
+    }
+    println!("{} rows; the worst roundness over the dome alone: {:+.4} ({})", rows.len(), worst.0, worst.1);
+    // Old path: the old placements (`ring_placement`, the legacy layout) on the 48-segment fixture, h / r 7.5.
+    let (r, h) = (0.04f32, 0.3f32);
+    let alone = dome_alone_seg(r, h, 48);
+    for (kind, jump) in [(Antenna::Welded, false), (Antenna::Separate, false), (Antenna::Separate, true)] {
+        let model = Model::new(samples::dome_antenna_with(kind, r, h), 256);
+        for aim in [Aim::Tip, Aim::Side] {
+            let (old, _, _) = ring_placement(&model, kind, r, h, aim, jump).expect("a placement");
+            let w = model.param(&src, &old).expect("legacy");
+            let st = model.param(&src, &steady(old)).expect("steady");
+            let o_star = fit_of(&model, &steady(old), testkit::reach(&st)).o_star;
+            let w0 = alone.param(&src, &Projector { origin: o_star.as_vec3(), ..steady(old) }).expect("the dome alone");
+            for rho in [0.5f32, 0.8] {
+                let a = ring_stats(&model.mesh, &w, 0.35, rho, r);
+                let b = ring_about(&alone.mesh, &w0, 0.35, rho, r, o_star.normalize());
+                let gone = a.none + a.on_rod == 64;
+                println!("old path, {kind:?}, Jump {jump}, {aim:?}, ring {rho}: roundness {:.3} (limit >= {:.3}), off the dome {}", a.roundness, 2.0 * (b.roundness + 0.02), a.none + a.on_rod);
+                if !(gone || a.roundness >= 2.0 * (b.roundness + 0.02)) {
+                    failures.push(format!("old path {kind:?} Jump {jump} {aim:?} {rho}: roundness {} (dome alone {})", a.roundness, b.roundness));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// `steady_dome_alone_ring_is_round` (the main session's decision: "circles must come out round on domes WITH OR WITHOUT
+/// a raised bit"): the ring picture centred on the plain dome's pole (`dome_antenna_seg(None, ..)`), 48 / 64 / 96
+/// segments, both frame orientations: the steady ring's roundness at 0.5 and 0.8 is at most 0.05. Old path: the legacy
+/// layout of the 48-segment dome at least 0.10 (E0: 0.31; the 64- and 96-segment legacy rings are printed).
+#[test]
+fn steady_dome_alone_ring_is_round() {
+    let src = ring_src();
+    let mut failures: Vec<String> = Vec::new();
+    for seg in [48u32, 64, 96] {
+        let model = Model::new(samples::dome_antenna_seg(Antenna::None, 0.04, 0.3, seg), 256);
+        for up in [Vec3::NEG_Z, Vec3::new(1.0, 0.0, -1.0).normalize()] {
+            let p = wrapped(Vec3::Y, Vec3::Y, up, Vec2::splat(0.35));
+            let st = model.param(&src, &steady(p)).expect("steady");
+            let legacy = model.param(&src, &p).expect("legacy");
+            for rho in [0.5f32, 0.8] {
+                let (a, b) = (ring_about(&model.mesh, &st, 0.35, rho, 0.04, DVec3::Y), ring_about(&model.mesh, &legacy, 0.35, rho, 0.04, DVec3::Y));
+                println!("dome alone, {seg} segments, up {up:.2}, ring {rho}: steady {:.4} (case {:?}, cg {}), legacy {:.4}", a.roundness, st.steady_case(), st.stats().cg_iters, b.roundness);
+                if a.roundness > 0.05 || a.none > 0 {
+                    failures.push(format!("{seg} {up:?} {rho}: steady roundness {} ({} off the surface)", a.roundness, a.none));
+                }
+                if seg == 48 && b.roundness < 0.10 {
+                    failures.push(format!("{seg} {up:?} {rho}: the old path's roundness is only {}", b.roundness));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// `steady_dome_layout_equals_the_dome_alone` (plan S3; limits of the main session's decision): every dome vertex beyond
+/// the rod's radius + 10 % laid by both, the steady layout against the converged same-mesh dome alone centred on O*:
+/// p95 at most 0.05 hw, max at most 0.10 hw (the converged noise floor at a 0.01 centre shift is 0.050). Welded rod (Jump
+/// off) and separate rod (Jump on), the centre on the tip, through the probe at the side and beside, 48 / 64 / 96
+/// segments. Old path (the old tip placement, the legacy layout, against the same dome alone): p95 at least 0.10 hw.
+#[test]
+fn steady_dome_layout_equals_the_dome_alone() {
+    let src = ring_src();
+    let (r, h) = (0.04f32, 0.3f32);
+    let mut failures: Vec<String> = Vec::new();
+    for seg in [48u32, 64, 96] {
+        let alone = dome_alone_seg(r, h, seg);
+        for (kind, jump) in [(Antenna::Welded, false), (Antenna::Separate, true)] {
+            let model = Model::new(samples::dome_antenna_seg(kind, r, h, seg), 256);
+            for (what, p) in s3_placements(&model, kind, r, h, jump) {
+                if what == "side" {
+                    continue;
+                }
+                let w = model.param(&src, &p).expect("steady");
+                let q = Projector { origin: fit_of(&model, &p, testkit::reach(&w)).o_star.as_vec3(), ..p };
+                let w0 = alone.param(&src, &q).expect("the dome alone");
+                let (p95, max, n) = dome_layout_diff(&model.mesh, &w, &alone.mesh, &w0, r, 0.35);
+                println!("{seg} segments, {kind:?}, Jump {jump}, {what}: dome layout against the dome alone p95 {p95:.4} / max {max:.4} hw ({n} vertices)");
+                if !(p95 <= 0.05 && max <= 0.10 && n > 100) {
+                    failures.push(format!("{seg} {kind:?} {jump} {what}: p95 {p95} max {max} ({n})"));
+                }
+                if seg == 48 && what == "tip" {
+                    let old = model.param(&src, &Projector { steady: false, ..p }).expect("legacy");
+                    let (o95, omax, on) = dome_layout_diff(&model.mesh, &old, &alone.mesh, &w0, r, 0.35);
+                    println!("  old path: p95 {o95:.4} / max {omax:.4} hw ({on} vertices; limit p95 >= 0.10)");
+                    if !(o95 >= 0.10 || on == 0) {
+                        failures.push(format!("old path {kind:?} {jump}: p95 {o95}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// The ring's angle at local `(x, 0)`: the chord from the centre `c` (a point of the unit dome) to the surface point of
+/// `(x, 0)` (reversed for `x < 0`), in the tangent plane at `c`, as an angle (degrees) about `c` from the frame's right
+/// axis `right` (0 for a layout that keeps the picture's x axis); `None` off the surface or on the rod.
+fn ring_angle(mesh: &MeshData, w: &WrapParam, x: f32, c: DVec3, right: DVec3, r: f32) -> Option<f64> {
+    let sp = w.surface_of(mesh, Vec2::new(x, 0.0))?;
+    if on_rod(mesh, sp.tri, r) {
+        return None;
+    }
+    let v = (sp.position.as_dvec3() - c) * f64::from(x.signum());
+    let v = v - c * v.dot(c);
+    let rx = (right - c * right.dot(c)).normalize();
+    let ry = c.cross(rx);
+    (v.length() > 1e-9).then(|| v.dot(ry).atan2(v.dot(rx)).to_degrees())
+}
+
+/// `steady_centre_moves_do_not_reshape` (plan S3): the cursor at 9 points on and round the welded rod (from straight
+/// above: the axis, 0.02 off it in four directions on the rod's top, 0.1 off it in four diagonal directions on the dome),
+/// each through the probe (the Stamp tool's placement): the ring's centre within 0.02 hw of the probe's origin (about
+/// the dome's radius through it), and the ring's angle (`ring_angle`: the chords from the centre to the picture's x axis
+/// at -0.8 hw and +0.8 hw, in the tangent plane, against the frame's right axis) within 2 degrees over the 9
+/// placements.
+#[test]
+fn steady_centre_moves_do_not_reshape() {
+    let src = ring_src();
+    let (r, h) = (0.04f32, 0.3f32);
+    let model = Model::new(samples::dome_antenna_with(Antenna::Welded, r, h), 256);
+    let cam = Cam::looking(Vec3::NEG_Y, Vec3::NEG_Z);
+    let mut angles: Vec<f64> = Vec::new();
+    let mut failures: Vec<String> = Vec::new();
+    let d = 0.02f32;
+    let s = 0.1 / 2.0f32.sqrt();
+    for off in [(0.0f32, 0.0f32), (d, 0.0), (-d, 0.0), (0.0, d), (0.0, -d), (s, s), (-s, s), (s, -s), (-s, -s)] {
+        let at = Vec3::new(off.0, 2.0, off.1);
+        let ray = cam.ray_through(at, 1.0);
+        let probe = crate::footprint::footprint_probe_by(&|ray: &Ray| cast(&model, ray), &ray, cam.right, cam.up, 0.35).expect("a probe");
+        let p = steady(wrapped(probe.origin, probe.normal, cam.up, Vec2::splat(0.35)));
+        let w = model.param(&src, &p).expect("steady");
+        let c = probe.origin.as_dvec3().normalize();
+        let ring = ring_about(&model.mesh, &w, 0.35, 0.8, r, c);
+        let right = p.axes().0.as_dvec3();
+        let ang: Vec<f64> = [-0.8f32, 0.8].iter().filter_map(|&x| ring_angle(&model.mesh, &w, x * 0.35, c, right, r)).collect();
+        println!("cursor {off:?}: origin {:?}, case {:?}, islands {}, ring centre {:.4} hw off the origin's radius, angles {ang:.3?}", probe.origin, w.steady_case(), w.steady_info().islands, ring.centre_off);
+        if ring.centre_off > 0.02 {
+            failures.push(format!("{off:?}: centre {} hw off", ring.centre_off));
+        }
+        if ang.len() != 2 {
+            failures.push(format!("{off:?}: no ring angle"));
+        }
+        angles.extend(ang);
+    }
+    let spread = angles.iter().copied().fold(f64::NEG_INFINITY, f64::max) - angles.iter().copied().fold(f64::INFINITY, f64::min);
+    println!("ring angle spread over the 9 placements: {spread:.3} degrees (limit 2)");
+    if spread > 2.0 {
+        failures.push(format!("angle spread {spread}"));
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// The rod's texels under the picture (owner a rod triangle, not gutter, picture point inside the rectangle): how many,
+/// how many carry ink in `image`, and the largest distance of their picture points from the picture's centre.
+fn rod_texels(model: &Model, w: &WrapParam, image: &PixelBuf, half: Vec2, r: f32) -> (usize, usize, f32) {
+    let map = &model.maps[0];
+    let (mut under, mut inked, mut far) = (0, 0, 0.0f32);
+    for y in 0..map.height {
+        for x in 0..map.width {
+            let Some((tri, false)) = map.owner(x, y) else { continue };
+            if !on_rod(&model.mesh, tri, r) {
+                continue;
+            }
+            let Some(sp) = map.locate(&model.mesh, x, y) else { continue };
+            let Some(q) = w.local_of(sp.tri, sp.bary) else { continue };
+            if q.x.abs() <= half.x && q.y.abs() <= half.y {
+                under += 1;
+                inked += usize::from(image.get(x, y)[3] > 0);
+                far = far.max(q.length());
+            }
+        }
+    }
+    (under, inked, far)
+}
+
+/// `steady_the_antenna_shows_the_middle_of_the_picture` (plan S3, D5): the welded rod (Jump off) and the separate rod
+/// (Jump on), h / r 7.5 (r 0.04) and 25 (r 0.012), h 0.3, the centre on the tip (the steady build centres it on O*): at
+/// least 0.98 of the rod's texels under the picture carry ink, their picture points lie within 1.5 r of the centre, and
+/// the owner test drops none of them (the bake without owner grids inks the same texels: plan 3.5 item 7). Old path
+/// (legacy, the centre 0.15 hw beside the welded rod, the same fixtures): the rod's ink share under 0.98 at h / r 7.5
+/// (E0: 0.596) and a bare slit (`lost_cut` > 0) at h / r 25 or a share under 0.98 there.
+#[test]
+fn steady_the_antenna_shows_the_middle_of_the_picture() {
+    let src = cells();
+    let half = Vec2::splat(0.35);
+    let h = 0.3f32;
+    let mut failures: Vec<String> = Vec::new();
+    for r in [0.04f32, 0.012] {
+        for (kind, jump) in [(Antenna::Welded, false), (Antenna::Separate, true)] {
+            let model = Model::new(samples::dome_antenna_with(kind, r, h), 1024);
+            let (p, _, _) = ring_placement(&model, kind, r, h, Aim::Tip, jump).expect("the tip");
+            let p = steady(p);
+            let mut w = model.param(&src, &p).expect("steady");
+            let image = model.bake(&w, &src, &p, BakeQuality::Full).remove(0);
+            let (under, inked, far) = rod_texels(&model, &w, &image, half, r);
+            for l in &mut w.layers {
+                l.owner = None;
+            }
+            let free = model.bake(&w, &src, &p, BakeQuality::Full).remove(0);
+            let (_, inked_free, _) = rod_texels(&model, &w, &free, half, r);
+            let share = inked as f64 / under.max(1) as f64;
+            println!("h / r {:.1}, {kind:?}, Jump {jump}: case {:?}, {:?}; rod texels under the picture {under}, inked {inked} ({share:.4}), without the owner test {inked_free}; farthest picture point {far:.4} (1.5 r = {:.4})", h / r, w.steady_case(), w.steady_info(), 1.5 * r);
+            if !(under > 50 && share >= 0.98 && far <= 1.5 * r && inked == inked_free) {
+                failures.push(format!("h/r {} {kind:?} {jump}: under {under}, inked {inked}, free {inked_free}, far {far}", h / r));
+            }
+        }
+        // Old path.
+        let model = Model::new(samples::dome_antenna_with(Antenna::Welded, r, h), 1024);
+        let x = 0.15 * half.x;
+        let q = Vec3::new(x, (1.0 - x * x).sqrt(), 0.0);
+        let p = wrapped(q, q, Vec3::NEG_Z, half);
+        let w = model.param(&src, &p).expect("legacy");
+        let image = model.bake(&w, &src, &p, BakeQuality::Full).remove(0);
+        let (under, inked, _) = rod_texels(&model, &w, &image, half, r);
+        let share = inked as f64 / under.max(1) as f64;
+        println!("old path, h / r {:.1}, beside 0.15 hw: rod ink {share:.4} ({inked} of {under}), lost_cut {:.4}", h / r, w.stats().lost_cut);
+        let failed = share < 0.98 || w.stats().lost_cut > 0.0;
+        if !failed {
+            failures.push(format!("old path h/r {}: share {share}, lost_cut {}", h / r, w.stats().lost_cut));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// S3 debugging: one ring row from the environment (`WTE_S3_SEG`, `WTE_S3_R`, `WTE_S3_KIND` Welded / Separate,
+/// `WTE_S3_JUMP`, `WTE_S3_AIM`, `WTE_S3_DEG`).
+#[test]
+#[ignore = "S3 measurement"]
+fn measure_s3_case() {
+    let env = |k: &str, d: &str| std::env::var(k).unwrap_or(d.to_owned());
+    let seg: u32 = env("WTE_S3_SEG", "48").parse().unwrap();
+    let r: f32 = env("WTE_S3_R", "0.04").parse().unwrap();
+    let deg: f32 = env("WTE_S3_DEG", "0").parse().unwrap();
+    let jump = env("WTE_S3_JUMP", "false") == "true";
+    let kind = if env("WTE_S3_KIND", "Welded") == "Welded" { Antenna::Welded } else { Antenna::Separate };
+    let aim = env("WTE_S3_AIM", "tip");
+    let h = 0.3f32;
+    let src = ring_src();
+    let model = Model::new(samples::dome_antenna_seg(kind, r, h, seg), 256);
+    let alone = dome_alone_seg(r, h, seg);
+    for (what, p) in s3_placements(&model, kind, r, h, jump) {
+        if what != aim {
+            continue;
+        }
+        let p = turned(p, deg);
+        let row = ring_row(&model, &alone, &src, &p, r);
+        println!("{what}: case {:?}, {:?}\n  stats {:?}\n  ring {:?}\n  alone {:?}", row.case, row.info, row.stats, row.ring, row.alone);
+        let w = model.param(&src, &p).unwrap();
+        let w0 = alone.param(&src, &Projector { origin: row.o_star.as_vec3(), ..p }).unwrap();
+        let (la, lb) = (dome_layout(&model.mesh, &w, r), dome_layout(&alone.mesh, &w0, r));
+        let mut d: Vec<(f32, [u32; 3], Vec2, Vec2)> = la.iter().filter_map(|(k, a)| lb.get(k).map(|b| (a.distance(*b) / 0.35, *k, *a, *b))).collect();
+        d.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for e in d.iter().take(6) {
+            let pos = Vec3::from_array(e.1.map(f32::from_bits));
+            println!("  diff {:.4} hw at {pos:?} (radius {:.4}): steady {:?}, alone {:?}", e.0, Vec2::new(pos.x, pos.z).length(), e.2, e.3);
+        }
+    }
+}
+
+/// A copy of `wrap_tests::cone_fan` (private to that module): a cone of radius 0.5 and height 1 about +Y, `seg` fan
+/// triangles to the tip, one UV island.
+fn s3_cone_fan(seg: u32) -> RawMesh {
+    let ring = |i: u32| {
+        let a = std::f32::consts::TAU * (i % seg) as f32 / seg as f32;
+        (Vec3::new(0.5 * a.cos(), 0.0, -0.5 * a.sin()), Vec2::new(0.5 + 0.45 * a.cos(), 0.5 + 0.45 * a.sin()))
+    };
+    let tip = (Vec3::Y, Vec2::splat(0.5));
+    let triangles = (0..seg)
+        .map(|i| {
+            let (a, b) = (ring(i), ring(i + 1));
+            pl_tri([a.0, b.0, tip.0], [a.1, b.1, tip.1])
+        })
+        .collect();
+    pl_textured("Cone", triangles)
+}
+
+/// `steady_cone_tip_and_cube_corner_keep_legacy_layout` (plan S3; WA23's fixtures): a cone tip and a cube corner under a
+/// steady stamp are no islands (`islands == 0`, case A or B); the layout is the legacy collect and anchor relaxed the
+/// same way (`converged_legacy`; bit-equal to the plain legacy layout where the seed is exact), and WA23's limits hold
+/// with the flag on (one cut from the tip / corner, smear at most 0.5 %, the reachable coverage, at most 8 cut
+/// triangles).
+#[test]
+fn steady_cone_tip_and_cube_corner_keep_legacy_layout() {
+    let src = cells();
+    let cases: Vec<(&str, RawMesh, Projector)> = vec![
+        ("cone tip", s3_cone_fan(48), wrapped(Vec3::new(0.0, 1.0, 0.0), Vec3::Y, Vec3::NEG_Z, Vec2::new(0.4, 0.4))),
+        ("cube corner", samples::seam_cube(1.5), wrapped(Vec3::new(0.55, 0.55, 0.75), Vec3::Z, Vec3::Y, Vec2::new(0.45, 0.45))),
+    ];
+    for (what, raw, p) in cases {
+        let p = steady(p);
+        let model = Model::new(raw.clone(), 256);
+        let w = model.param(&src, &p).expect("steady");
+        let converged = converged_legacy(&model, &src, &p).expect("legacy");
+        println!("{what}: case {:?}, {:?}, relaxed {}", w.steady_case(), w.steady_info(), w.stats().relaxed);
+        assert_eq!(w.steady_info().islands, 0, "{what}");
+        assert!(matches!(w.steady_case(), Some(SteadyCase::A | SteadyCase::B)), "{what}: {:?}", w.steady_case());
+        assert_eq!(layout_print(&w), layout_print(&converged), "{what}: not the legacy collect and anchor");
+        assert!(testkit::pressed(&w).iter().all(|l| l.is_empty()), "{what}: a layer without islands has no pressed flags");
+        if !w.stats().relaxed {
+            let plain = model.param(&src, &Projector { steady: false, ..p }).expect("legacy");
+            assert_eq!(layout_print(&w), layout_print(&plain), "{what}: an exact seed is the legacy layout");
+        }
+        let (q, s, ink, doc, id) = crate::wrap_tests::r8_measure(raw, SIDE, p);
+        let mut smear = (0usize, 0usize);
+        for (set, layer) in doc.stamp_layers(id) {
+            let st = doc.set(set).unwrap();
+            let (a, b) = crate::wrap_tests::smear_counts(&doc.layer(layer).unwrap().to_dense(st.width, st.height));
+            smear.0 += a;
+            smear.1 += b;
+        }
+        let share = smear.1 as f64 / smear.0.max(1) as f64;
+        println!("  WA23 with Steady wrap: {}, seams {:?}, smear {:.3} %, relaxed {}", crate::wrap_tests::r8_line(what, &q, &s, ink), s.seams_by_rule, 100.0 * share, s.relaxed);
+        assert!(s.seams_by_rule[3] >= 1 || (!s.relaxed && s.cut_tris >= 1), "{what}: no cut from the tip: {s:?}");
+        let reachable = if what == "cone tip" { 0.95 * 0.5 / 1.25f64.sqrt() } else { 0.70 };
+        assert!(share <= 0.005 && s.covered as f64 >= reachable && s.cut_tris <= 8, "{what}: {s:?}");
+    }
+}
+
+/// The picture's row direction at local `(x, y)` on the surface of a document's stamp (`stamp_wrap_surface` at
+/// `x -+ d`), projected onto the plane across `n`, as an angle (degrees) about `n` from `refx`.
+fn doc_row_angle(doc: &crate::document::Document, id: crate::ids::StampId, x: f32, y: f32, d: f32, n: DVec3, refx: DVec3) -> Option<f64> {
+    let a = doc.stamp_wrap_surface(id, Vec2::new(x - d, y))?.position.as_dvec3();
+    let b = doc.stamp_wrap_surface(id, Vec2::new(x + d, y))?.position.as_dvec3();
+    let v = b - a;
+    let v = v - n * v.dot(n);
+    let ry = n.cross(refx);
+    (v.length() > 0.5 * d as f64).then(|| v.dot(ry).atan2(v.dot(refx)).to_degrees())
+}
+
+/// `steady_riveted_plate` (plan S3; WA33's plate, the centre on the middle rivet's tip): the rivets under the picture are
+/// pressed (islands), the ink lies in 0.95-1.10 of the picture's area, the picture's rows run along +X within 2 degrees
+/// (a 5 x 5 grid of row samples between the rivets), no seam.
+#[test]
+fn steady_riveted_plate() {
+    let h = 0.012f32;
+    let p = steady(wrapped(Vec3::new(0.0, 0.0, h), Vec3::Z, Vec3::Y, Vec2::new(0.3, 0.3)));
+    let (q, s, ink, doc, id) = crate::wrap_tests::r8_measure(samples::riveted_plate(h), SIDE, p);
+    let info = doc.stamp_wrap_steady(id).expect("steady info");
+    let mut worst = 0.0f64;
+    for j in 0..5 {
+        for i in 0..5 {
+            let (x, y) = (-0.25 + 0.125 * i as f32 + 0.05, -0.25 + 0.125 * j as f32 + 0.05);
+            if let Some(a) = doc_row_angle(&doc, id, x, y, 0.01, DVec3::Z, DVec3::X) {
+                worst = worst.max(a.abs());
+            }
+        }
+    }
+    println!("riveted plate, steady: {}, {info:?}, seams {:?}, rows within {worst:.3} degrees of +X", crate::wrap_tests::r8_line("rivet tip", &q, &s, ink), s.seams_by_rule);
+    assert!(info.islands >= 1, "{info:?}");
+    assert!((0.95..=1.10).contains(&ink), "ink {ink}");
+    assert!(worst <= 2.0, "rows {worst} degrees off");
+    assert_eq!(s.seams, 0, "{s:?}");
+}
+
+/// A plane (outer radius 2, `y = 0`, facing +Y) with a welded bump of rim radius `rim` and height `h` at its middle,
+/// lathed with `seg` segments; `top` = 0 for a cone (to the apex), else a flat top (a plateau). Profile steps at most
+/// 0.05.
+fn plane_with_bump(rim: f32, h: f32, top: bool, seg: u32) -> RawMesh {
+    let mut profile: Vec<(f32, f32)> = Vec::new();
+    let line = |out: &mut Vec<(f32, f32)>, a: (f32, f32), b: (f32, f32), first: bool| {
+        let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+        let n = (len / 0.05).ceil().max(1.0) as u32;
+        if first {
+            out.push(a);
+        }
+        for k in 1..=n {
+            let t = k as f32 / n as f32;
+            out.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
+        }
+    };
+    line(&mut profile, (2.0, 0.0), (rim, 0.0), true);
+    if top {
+        line(&mut profile, (rim, 0.0), (rim, h), false);
+        line(&mut profile, (rim, h), (0.0, h), false);
+    } else {
+        line(&mut profile, (rim, 0.0), (0.0, h), false);
+    }
+    samples::lathe(&profile, seg, "Bump")
+}
+
+/// `steady_ledge_wall_and_big_cone_are_not_islands` (plan S3, D6): a step (`step_corner`: the picture on the floor next to
+/// the block, whose top is a ledge running out of the picture), a wall at the picture's edge (the same block's wall 0.05
+/// inside the picture, 0.05 from its border) and a cone covering 40 % of the picture: no island is pressed, and where
+/// a part is flagged on a usable base fit (`base::features`) it is counted as refused.
+#[test]
+fn steady_ledge_wall_and_big_cone_are_not_islands() {
+    let src = cells();
+    let hw = 0.5f32;
+    let cone_rim = hw * (0.4f32 * 4.0 / std::f32::consts::PI).sqrt();
+    let cases: Vec<(&str, RawMesh, Projector)> = vec![
+        ("step: the floor next to the block", samples::step_corner(), wrapped(Vec3::new(-0.1, 0.0, -0.1), Vec3::Y, Vec3::NEG_Z, Vec2::new(0.3, 0.3))),
+        ("a wall at the picture's edge", samples::step_corner(), wrapped(Vec3::new(-0.25, 0.0, 0.5), Vec3::Y, Vec3::NEG_Z, Vec2::new(0.3, 0.3))),
+        ("a cone covering 40 % of the picture", plane_with_bump(cone_rim, 0.3, false, 64), wrapped(Vec3::new(0.0, 0.3, 0.0), Vec3::Y, Vec3::NEG_Z, Vec2::splat(hw))),
+    ];
+    for (what, raw, p) in cases {
+        let model = Model::new(raw, 256);
+        let p = steady(p);
+        let w = model.param(&src, &p).expect("steady");
+        let info = w.steady_info();
+        let fit = fit_of(&model, &p, testkit::reach(&w));
+        let flagged = if fit.ok { base::features(&fit, &WrapMesh::build(&model.mesh), testkit::reach(&w), None).flagged.iter().filter(|&&f| f).count() } else { 0 };
+        println!("{what}: case {:?}, {info:?}, flagged {flagged}", w.steady_case());
+        assert_eq!(info.islands, 0, "{what}");
+        assert!(matches!(w.steady_case(), Some(SteadyCase::A | SteadyCase::B)), "{what}: {:?}", w.steady_case());
+        if info.base_ok && flagged > 0 {
+            assert!(info.refused >= 1, "{what}: the flagged part is not counted as refused");
+        }
+    }
+}
+
+/// A flat grid plate (`n x n` quads over -1..1, facing +Z) whose vertices inside a five-pointed star (outer radius
+/// `outer`, inner radius `inner`, about the origin) are raised by `h`: a welded rod with a star-shaped section and five
+/// deep notches.
+fn star_plate(n: u32, outer: f32, inner: f32, h: f32) -> RawMesh {
+    let star = |x: f32, y: f32| -> bool {
+        let (r, a) = ((x * x + y * y).sqrt(), y.atan2(x));
+        let sector = std::f32::consts::TAU / 5.0;
+        let t = ((a.rem_euclid(sector)) / sector - 0.5).abs() * 2.0; // 0 at a point, 1 at a notch
+        r <= outer + (inner - outer) * t
+    };
+    let at = |i: u32, j: u32| {
+        let (x, y) = (-1.0 + 2.0 * i as f32 / n as f32, -1.0 + 2.0 * j as f32 / n as f32);
+        Vec3::new(x, y, if star(x, y) { h } else { 0.0 })
+    };
+    let uv = |i: u32, j: u32| Vec2::new(0.02 + 0.96 * i as f32 / n as f32, 0.98 - 0.96 * j as f32 / n as f32);
+    let mut tris = Vec::new();
+    for j in 0..n {
+        for i in 0..n {
+            pl_quad_uv(&mut tris, [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)], [uv(i, j), uv(i + 1, j), uv(i + 1, j + 1), uv(i, j + 1)]);
+        }
+    }
+    pl_textured("Star", tris)
+}
+
+fn pl_quad_uv(out: &mut Vec<crate::mesh::RawTriangle>, p: [Vec3; 4], q: [Vec2; 4]) {
+    out.push(pl_tri([p[0], p[1], p[2]], [q[0], q[1], q[2]]));
+    out.push(pl_tri([p[0], p[2], p[3]], [q[0], q[2], q[3]]));
+}
+
+/// `steady_a_folding_rim_is_refused` (plan S3, 3.5 item 5): a welded rod with a star-shaped section (five deep notches) on
+/// a plate, the picture centred on it: no pressed triangle is ever stored folded (every stored pressed triangle has the
+/// orientation of the island's majority in the layout); when the embedding would fold, the island is refused and the
+/// build is the legacy collect and anchor (`converged_legacy`).
+#[test]
+fn steady_a_folding_rim_is_refused() {
+    let src = cells();
+    for (outer, inner, h) in [(0.3f32, 0.08f32, 0.3f32), (0.3, 0.03, 0.3)] {
+        let model = Model::new(star_plate(96, outer, inner, h), 256);
+        let p = steady(wrapped(Vec3::new(0.0, 0.0, h), Vec3::Z, Vec3::Y, Vec2::splat(0.7)));
+        let w = model.param(&src, &p).expect("steady");
+        let info = w.steady_info();
+        let (mut pos, mut neg) = (0usize, 0usize);
+        for ((tris, corners), pressed) in testkit::layers(&w).into_iter().zip(testkit::pressed(&w)) {
+            for (k, c) in corners.iter().enumerate() {
+                if !pressed.get(k).copied().unwrap_or(false) {
+                    continue;
+                }
+                let _ = tris[k];
+                let q = c.map(Vec2::from);
+                let a = (q[1] - q[0]).perp_dot(q[2] - q[0]);
+                if a > 0.0 {
+                    pos += 1;
+                } else if a < 0.0 {
+                    neg += 1;
+                }
+            }
+        }
+        println!("star rod {outer} / {inner}, h {h}: case {:?}, {info:?}, pressed triangles laid {pos} one way, {neg} the other", w.steady_case());
+        if info.islands > 0 {
+            assert!(pos.min(neg) == 0, "a pressed triangle is stored folded: {pos} / {neg}");
+        } else {
+            assert!(info.refused >= 1 || !info.base_ok, "{info:?}");
+            let legacy = converged_legacy(&model, &src, &p).expect("legacy");
+            assert_eq!(layout_print(&w), layout_print(&legacy), "a refused island lays the legacy collect and anchor");
+        }
+    }
+}
+
+/// The dome of `dome_antenna_seg` with a welded well instead of a rod: the profile runs in to radius `r`, down `depth`
+/// and over the well's bottom to the axis (the antenna's profile mirrored inward), `seg` segments.
+fn dome_dimple(r: f32, depth: f32, seg: u32) -> RawMesh {
+    let span = std::f32::consts::PI / 3.0;
+    let n = (span / 0.04).ceil() as u32;
+    let rings: Vec<(f32, f32)> = (0..=n).rev().map(|k| { let t = span * k as f32 / n as f32; (t.sin(), t.cos()) }).collect();
+    let step = span / n as f32;
+    let foot = (1.0 - r * r).sqrt();
+    let mut profile: Vec<(f32, f32)> = rings.iter().copied().filter(|q| q.0 > r + 0.25 * step).collect();
+    let line = |out: &mut Vec<(f32, f32)>, a: (f32, f32), b: (f32, f32), st: f32| {
+        let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+        let k = (len / st).ceil().max(1.0) as u32;
+        for s in 1..=k {
+            let t = s as f32 / k as f32;
+            out.push(if s == k { b } else { (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t) });
+        }
+    };
+    let last = *profile.last().unwrap();
+    line(&mut profile, last, (r, foot), 0.04);
+    line(&mut profile, (r, foot), (r, foot - depth), 0.05);
+    line(&mut profile, (r, foot - depth), (0.0, foot - depth), 0.04);
+    samples::lathe(&profile, seg, "Dome")
+}
+
+/// `steady_sunken_island` (plan S3): a well (the antenna's profile mirrored inward: r 0.04, 0.3 deep) in the dome, the
+/// ring picture with the centre on the well's bottom and beside it: the well is pressed (an island), and the ring is as
+/// round as on the plain dome (`dome_antenna_seg(None, ..)`: the same dome rings, the same reach bucket) relaxed the
+/// same way: roundness at most + 0.02, mean within 2 %, no sample off the surface or
+/// in the well, no seam.
+#[test]
+fn steady_sunken_island() {
+    let src = ring_src();
+    let r = 0.04f32;
+    let foot = (1.0 - r * r).sqrt();
+    let model = Model::new(dome_dimple(r, 0.3, 48), 256);
+    let plain = Model::new(samples::dome_antenna_seg(Antenna::None, r, 0.3, 48), 256);
+    let probe = steady(wrapped(Vec3::Y, Vec3::Y, Vec3::NEG_Z, Vec2::splat(0.35)));
+    let (ra, rb) = (testkit::reach(&model.param(&src, &probe).unwrap()), testkit::reach(&plain.param(&src, &probe).unwrap()));
+    let diag_ratio = model.mesh.diag() as f64 / plain.mesh.diag() as f64;
+    assert!((ra[0] / rb[0] / diag_ratio - 1.0).abs() < 1e-6, "the same reach bucket: {ra:?} against {rb:?}");
+    let x = 0.25 * 0.35;
+    let mut failures: Vec<String> = Vec::new();
+    for (what, at, n) in [("bottom", Vec3::new(0.0, foot - 0.3, 0.0), Vec3::Y), ("beside", Vec3::new(x, (1.0 - x * x).sqrt(), 0.0), Vec3::new(x, (1.0 - x * x).sqrt(), 0.0))] {
+        let p = steady(wrapped(at, n, Vec3::NEG_Z, Vec2::splat(0.35)));
+        let row = ring_row(&model, &plain, &src, &p, r);
+        println!("well, {what}: case {:?}, {:?}, rings {:?}, plain {:?}, seams {}", row.case, row.info, row.ring.map(|g| (g.roundness, g.mean, g.none, g.on_rod)), row.alone.map(|g| (g.roundness, g.mean)), row.stats.seams);
+        if row.info.islands != 1 {
+            failures.push(format!("{what}: {:?}", row.info));
+        }
+        for k in 0..2 {
+            let (a, b) = (row.ring[k], row.alone[k]);
+            if a.roundness > b.roundness + 0.02 || (a.mean / b.mean - 1.0).abs() > 0.02 || a.none > 0 || a.on_rod > 0 {
+                failures.push(format!("{what} ring {k}: {a:?} against {b:?}"));
+            }
+        }
+        if row.stats.seams > 0 {
+            failures.push(format!("{what}: seams {:?}", row.stats.seams_by_rule));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// `steady_island_size_limit` (plan S3, D6): a welded plateau on a plane under a square picture (half 0.5) whose rim
+/// encloses 19 % of the picture's bucketed footprint `4 reach[0] reach[1]` is pressed, one of 21 % is refused; no
+/// flicker: over 48 centres on a small circle on the plateau (one reach bucket) it is pressed in all or in none.
+#[test]
+fn steady_island_size_limit() {
+    let src = cells();
+    let half = Vec2::splat(0.5);
+    let h = 0.1f32;
+    let probe = Model::new(plane_with_bump(0.25, h, true, 96), 256);
+    let w = probe.param(&src, &steady(wrapped(Vec3::new(0.0, h, 0.0), Vec3::Y, Vec3::NEG_Z, half))).expect("steady");
+    let reach = testkit::reach(&w);
+    let footprint = 4.0 * reach[0] * reach[1];
+    for (share, pressed) in [(0.19f64, true), (0.21, false)] {
+        // The rim polygon (96 segments) encloses (96 / 2) R^2 sin(2 pi / 96).
+        let poly = 48.0 * (std::f64::consts::TAU / 96.0).sin();
+        let rim = (share * footprint / poly).sqrt() as f32;
+        let model = Model::new(plane_with_bump(rim, h, true, 96), 256);
+        let mut counts = [0usize; 2];
+        for k in 0..48 {
+            let a = std::f32::consts::TAU * k as f32 / 48.0;
+            let at = Vec3::new(0.05 * a.cos(), h, 0.05 * a.sin());
+            let p = steady(wrapped(at, Vec3::Y, Vec3::NEG_Z, half));
+            let w = model.param(&src, &p).expect("steady");
+            assert_eq!(testkit::reach(&w), reach, "one reach bucket");
+            counts[usize::from(w.steady_info().islands > 0)] += 1;
+            if k == 0 {
+                println!("plateau at {:.0} % of the footprint (rim {rim:.4}): case {:?}, {:?}", 100.0 * share, w.steady_case(), w.steady_info());
+            }
+        }
+        println!("  pressed at {} of 48 centres", counts[1]);
+        assert_eq!(counts[1], if pressed { 48 } else { 0 }, "share {share}: pressed at {} of 48", counts[1]);
+    }
+}
+
+/// A cylinder (r 1, height 2: `cylinder(64, 1, 2)` subdivided three times, 512 columns of 8 rows) with one vertex of its
+/// side pushed out by `bump` (a rivet), the vertex nearest `(1, 0, 0)`.
+fn riveted_cylinder(bump: f32) -> (RawMesh, Vec3) {
+    let mut raw = subdivide(&samples::cylinder(64, 1.0, 2.0), 3);
+    let target = raw.triangles.iter().flat_map(|t| t.positions).min_by(|a, b| a.distance(Vec3::X).total_cmp(&b.distance(Vec3::X))).unwrap();
+    let moved = target + Vec3::new(target.x, 0.0, target.z).normalize() * bump;
+    for t in &mut raw.triangles {
+        for q in &mut t.positions {
+            if *q == target {
+                *q = moved;
+            }
+        }
+    }
+    (raw, moved)
+}
+
+/// `steady_overlap_and_closed_spines_with_an_island` (plan S3): a rivet on a cylinder under a picture longer than the
+/// way round (Ends meet: 1.1 x, Overlap: 1.6 x the perimeter): no panic, the rivet pressed, no coverage lost beyond 2 %
+/// against the flag off (WA16 / WA18's measure, `covered`; the converged relaxation may lay more), no hole offset (a
+/// closed spine keeps the picture's centre at A).
+#[test]
+fn steady_overlap_and_closed_spines_with_an_island() {
+    let src = cells();
+    let (raw, tip) = riveted_cylinder(0.04);
+    let model = Model::new(raw, 256);
+    let n = Vec3::new(tip.x, 0.0, tip.z).normalize();
+    let per = std::f32::consts::TAU;
+    for (what, along, overlap) in [("Ends meet", 0.55 * per, false), ("Overlap", 0.8 * per, true)] {
+        let p = Projector { wrap: WrapOptions { jump_gaps: false, overlap }, ..wrapped(tip, n, Vec3::Y, Vec2::new(along, 0.4)) };
+        let legacy = model.param(&src, &p).expect("legacy");
+        let st = model.param(&src, &steady(p)).expect("steady");
+        let (sl, ss) = (legacy.stats(), st.stats());
+        println!("{what}: case {:?}, {:?}; covered {:.4} (flag off {:.4}), turns {} ({}), met_itself {} / passed {}", st.steady_case(), st.steady_info(), ss.covered, sl.covered, ss.turns, sl.turns, ss.met_itself, ss.passed);
+        assert!(st.steady_info().islands >= 1, "{what}: the rivet is not pressed");
+        assert!(ss.covered >= sl.covered - 0.02, "{what}: covered {} against {}", ss.covered, sl.covered);
+        assert!(ss.met_itself || ss.passed, "{what}: the spine did not close");
+        assert_eq!(st.steady_info().anchor_shift, 0.0, "{what}: a closed spine takes no hole offset");
+    }
+}
+
+/// The S3 fixtures with an island for the reuse, determinism and hidden-object tests: the welded rod (Jump off and on;
+/// tip and beside), the separate rod and the rod in a hole with Jump small gaps on (tip, side through the probe).
+fn s3_feature_cases() -> Vec<(String, RawMesh, Projector)> {
+    let (r, h) = (0.04f32, 0.3f32);
+    let mut out = Vec::new();
+    for (kind, jumps) in [(Antenna::Welded, [false, true].as_slice()), (Antenna::Separate, [true].as_slice()), (Antenna::SeparateInHole, [true].as_slice())] {
+        let raw = samples::dome_antenna_with(kind, r, h);
+        let model = Model::new(raw.clone(), 64);
+        for &jump in jumps {
+            for (what, p) in s3_placements(&model, kind, r, h, jump) {
+                if what == "side" {
+                    continue;
+                }
+                out.push((format!("{kind:?}, Jump {jump}, {what}"), raw.clone(), p));
+            }
+        }
+    }
+    out
+}
+
+/// `steady_reuse_equals_fresh_with_an_island` (plan S3: S2's test extended to the welded fixture and Jump on): 5 sizes in
+/// one reach bucket reuse the parameterization, and the reused bake, statistics and `SteadyInfo` equal a fresh build's.
+#[test]
+fn steady_reuse_equals_fresh_with_an_island() {
+    use crate::document::Commit;
+    use crate::history::testkit::doc_state;
+    use crate::stamp::Placement;
+    let no_time = |s: WrapStats| WrapStats { micros: 0, ..s };
+    let cases = s3_feature_cases().into_iter().filter(|c| c.0.ends_with("tip") || c.0.ends_with("beside"));
+    let mut runs = 0;
+    for (what, raw, p) in cases {
+        let (doc0, id0) = crate::wrap_tests::doc_with_stamp(raw.clone(), 256, p);
+        let info0 = doc0.stamp_wrap_steady(id0).expect("steady info");
+        println!("{what}: {info0:?}");
+        assert!(info0.islands >= 1, "{what}: no island");
+        for f in [0.99f32, 1.03, 1.08, 1.15, 1.2] {
+            let (mut doc, id) = crate::wrap_tests::doc_with_stamp(raw.clone(), 256, p);
+            let (first, _) = doc.wrap_cache_probe(id);
+            let first = first.expect("a cached parameterization");
+            let scaled = Projector { half_size: p.half_size * f, ..p };
+            doc.set_stamp_placement(id, Placement::Projected(scaled), Commit::Final).unwrap();
+            let (now, _) = doc.wrap_cache_probe(id);
+            assert!(now.is_some_and(|w| std::sync::Arc::ptr_eq(&w, &first)), "{what} x {f}: not reused (out of the bucket)");
+            let (stats, info) = (doc.stamp_wrap_stats(id).expect("stats"), doc.stamp_wrap_steady(id).expect("info"));
+            let bake = doc_state(&mut doc);
+            let (mut fresh, fid) = crate::wrap_tests::doc_with_stamp(raw.clone(), 256, scaled);
+            assert_eq!(doc_state(&mut fresh).sets, bake.sets, "{what} x {f}: the reused and the fresh parameterization bake differently");
+            assert_eq!(no_time(stats), no_time(fresh.stamp_wrap_stats(fid).expect("stats")), "{what} x {f}: other stats");
+            assert_eq!(info, fresh.stamp_wrap_steady(fid).expect("info"), "{what} x {f}: other SteadyInfo");
+            assert_eq!(info, info0);
+            runs += 1;
+        }
+    }
+    assert_eq!(runs, 5 * 8);
+}
+
+/// `steady_serial_equals_parallel_with_an_island` (plan S3: S2's test extended): every fixture of `s3_feature_cases`, the
+/// riveted plate, the well and the riveted cylinder give the same layout, `SteadyInfo`, `pressed` and bakes (Preview and
+/// Full) on 1 and 8 threads and in a second run.
+#[test]
+fn steady_serial_equals_parallel_with_an_island() {
+    let src = cells();
+    let pools: Vec<rayon::ThreadPool> = [1, 8].iter().map(|&n| rayon::ThreadPoolBuilder::new().num_threads(n).build().unwrap()).collect();
+    let snap = |model: &Model, p: &Projector, quality: BakeQuality| -> (u64, Vec<Vec<u8>>) {
+        let w = model.param(&src, p).expect("a parameterization");
+        (steady_fingerprint(&w), model.bake(&w, &src, p, quality).into_iter().map(|b| b.data).collect())
+    };
+    let mut cases = s3_feature_cases();
+    cases.push(("riveted plate".to_owned(), samples::riveted_plate(0.012), steady(wrapped(Vec3::new(0.0, 0.0, 0.012), Vec3::Z, Vec3::Y, Vec2::new(0.3, 0.3)))));
+    let foot = (1.0f32 - 0.04 * 0.04).sqrt();
+    cases.push(("well".to_owned(), dome_dimple(0.04, 0.3, 48), steady(wrapped(Vec3::new(0.0, foot - 0.3, 0.0), Vec3::Y, Vec3::NEG_Z, Vec2::splat(0.35)))));
+    let (cyl, tip) = riveted_cylinder(0.04);
+    let n = Vec3::new(tip.x, 0.0, tip.z).normalize();
+    cases.push(("riveted cylinder, Overlap".to_owned(), cyl, steady(Projector { wrap: WrapOptions { jump_gaps: false, overlap: true }, ..wrapped(tip, n, Vec3::Y, Vec2::new(5.0, 0.4)) })));
+    for (what, raw, p) in cases {
+        let model = Model::new(raw, 256);
+        for quality in [BakeQuality::Preview, BakeQuality::Full] {
+            let a = snap(&model, &p, quality);
+            for pool in &pools {
+                assert!(pool.install(|| snap(&model, &p, quality)) == a, "{what}, {quality:?}: depends on the thread count");
+            }
+            assert!(snap(&model, &p, quality) == a, "{what}, {quality:?}: depends on the run");
+        }
+    }
+}
+
+/// `steady_never_sees_a_hidden_island` (plan S3: S2's hidden-object test with Jump on): the separate rod with Jump small
+/// gaps on is a projected island while shown; hidden, the build is case B, no feature, the legacy collect and anchor
+/// with the rod hidden (`converged_legacy`), and no rod triangle is stored or pressed.
+#[test]
+fn steady_never_sees_a_hidden_island() {
+    let src = ring_src();
+    let (r, h) = (0.04f32, 0.3f32);
+    let model = Model::new(samples::dome_antenna_with(Antenna::Separate, r, h), 256);
+    let rod_hidden = Model {
+        mesh: model.mesh.clone(),
+        bvh: model.bvh.with_hidden(Some(std::sync::Arc::new(TriMask::from_fn(model.mesh.tri_count(), |t| on_rod(&model.mesh, t, r))))),
+        maps: model.maps.clone(),
+    };
+    for (what, p) in s3_placements(&model, Antenna::Separate, r, h, true) {
+        let shown = model.param(&src, &p).expect("shown");
+        let hidden = rod_hidden.param(&src, &p).expect("hidden");
+        println!("{what}: shown {:?} {:?}; hidden {:?} {:?}", shown.steady_case(), shown.steady_info(), hidden.steady_case(), hidden.steady_info());
+        assert_eq!(shown.steady_info().islands, 1, "{what}: the shown rod is a projected island");
+        assert_eq!(hidden.steady_case(), Some(SteadyCase::B), "{what}");
+        assert_eq!(hidden.steady_info(), SteadyInfo { base_ok: true, ..SteadyInfo::default() }, "{what}: the hidden rod is no feature");
+        let legacy = converged_legacy(&rod_hidden, &src, &p).expect("legacy");
+        assert_eq!(layout_print(&hidden), layout_print(&legacy), "{what}");
+        for (tris, _) in testkit::layers(&hidden) {
+            assert!(tris.iter().all(|&t| !on_rod(&model.mesh, t, r)), "{what}: a hidden rod triangle stored");
+        }
+        assert!(testkit::pressed(&hidden).iter().all(|l| l.is_empty()), "{what}: pressed flags without an island");
+    }
+}
+
+/// S3 debugging: the features of a plateau (`plane_with_bump`) under a square picture (`WTE_S3_RIM`, half 0.5).
+#[test]
+#[ignore = "S3 measurement"]
+fn measure_s3_plateau() {
+    let rim: f32 = std::env::var("WTE_S3_RIM").ok().and_then(|v| v.parse().ok()).unwrap_or(0.3);
+    let h = 0.1f32;
+    let model = Model::new(plane_with_bump(rim, h, true, 96), 256);
+    let p = steady(wrapped(Vec3::new(0.0, h, 0.0), Vec3::Y, Vec3::NEG_Z, Vec2::splat(0.5)));
+    let w = model.param(&cells(), &p).unwrap();
+    let reach = testkit::reach(&w);
+    let g = WrapMesh::build(&model.mesh);
+    let fit = base::base_fit(&model.mesh, &model.bvh, &g, &p, reach);
+    let f = base::features(&fit, &g, reach, None);
+    let flagged = f.flagged.iter().filter(|&&x| x).count();
+    let comps: Vec<usize> = f.refused_comps.iter().map(|c| c.len()).collect();
+    let far = f.refused_comps.iter().flat_map(|c| c.iter()).map(|&i| DVec2::new(fit.near[i].c.x, fit.near[i].c.z).length()).fold(0.0f64, f64::max);
+    println!("rim {rim}: reach {reach:?}, r_f {:.4}, case {:?}, {:?}; near {}, flagged {flagged}, islands {:?}, refused components {comps:?} (farthest centroid {far:.4}), sigma_h {:.2e}", fit.r_f, w.steady_case(), w.steady_info(), fit.near.len(), f.islands.iter().map(|c| c.len()).collect::<Vec<_>>(), fit.sigma_h);
+}
+
+/// `ring_angle` for a document's stamp (`stamp_wrap_surface`).
+fn doc_ring_angle(doc: &crate::document::Document, id: crate::ids::StampId, x: f32, c: DVec3, right: DVec3, r: f32) -> Option<f64> {
+    let sp = doc.stamp_wrap_surface(id, Vec2::new(x, 0.0))?;
+    if on_rod(&doc.mesh, sp.tri, r) {
+        return None;
+    }
+    let v = (sp.position.as_dvec3() - c) * f64::from(x.signum());
+    let v = v - c * v.dot(c);
+    let rx = (right - c * right.dot(c)).normalize();
+    let ry = c.cross(rx);
+    (v.length() > 1e-9).then(|| v.dot(ry).atan2(v.dot(rx)).to_degrees())
+}
+
+/// `ring_about` for a document's stamp: 64 samples at `rho x hw` about the dome's radius through `c`.
+fn doc_ring_about(doc: &crate::document::Document, id: crate::ids::StampId, hw: f32, rho: f32, r: f32, c: DVec3) -> Ring {
+    let mut out = Ring::default();
+    let (mut lo, mut hi, mut sum, mut n) = (f64::INFINITY, 0.0f64, 0.0f64, 0u32);
+    for k in 0..64 {
+        let a = std::f32::consts::TAU * k as f32 / 64.0;
+        let Some(sp) = doc.stamp_wrap_surface(id, Vec2::new(a.cos(), a.sin()) * rho * hw) else {
+            out.none += 1;
+            continue;
+        };
+        if on_rod(&doc.mesh, sp.tri, r) {
+            out.on_rod += 1;
+        }
+        let d = sp.position.as_dvec3().normalize().dot(c).clamp(-1.0, 1.0).acos();
+        lo = lo.min(d);
+        hi = hi.max(d);
+        sum += d;
+        n += 1;
+    }
+    if n > 0 {
+        out.mean = sum / n as f64;
+        out.roundness = (hi - lo) / out.mean.max(1e-12);
+    }
+    out
+}
+
+/// `steady_text_and_sticker_stamps_over_an_antenna` (plan S3, D12): through the document, on the welded rod (r 0.04, h
+/// 0.3) with the centre at the rod's foot:
+/// - a text stamp ("STEADY", half 1.0 x 0.3): the rod is pressed (`islands == 1`), and the text's baseline runs
+///   straight over it: the chords from the centre to the baseline at -+0.2 .. 0.8 hw, in the tangent plane, keep the
+///   frame's right axis within a spread of 2 degrees (the legacy layout's spread is printed). (A thinner line, half
+///   height 0.15, is case A: the base fit's RMS over its whole fit set counts the rod's top against a capsule of radius
+///   0.17 and refuses the fit, build-S3.md; it keeps the legacy layout.);
+/// - a sticker stamp (the ring picture with a 12-px outside stroke, half 0.35): its parameterization is made for the
+///   bake placement (the stroke grows it), the rod is pressed, and the ring at 0.5 and 0.8 of the stored half size is
+///   as round as the same sticker on the dome alone (the same document's dome with the rod object hidden, centred on the
+///   pole): roundness at most + 0.02, the mean within 2 %, no sample off the surface or on the rod.
+#[test]
+fn steady_text_and_sticker_stamps_over_an_antenna() {
+    use crate::ids::TextureSetId;
+    use crate::stamp::{Placement, StampSource};
+    use crate::sticker::style::{Stroke, StrokePos, StyleStack};
+    let (r, h) = (0.04f32, 0.3f32);
+    let foot = (1.0f32 - r * r).sqrt();
+    let c = DVec3::Y;
+    let mut failures: Vec<String> = Vec::new();
+    // The text.
+    for st in [true, false] {
+        let mut doc = crate::testutil::doc_from_raw(samples::dome_antenna_with(Antenna::Welded, r, h), 512);
+        let spec = crate::text::TextSpec::new("STEADY", doc.default_font());
+        let p = Projector { steady: st, ..wrapped(Vec3::new(0.0, foot, 0.0), Vec3::Y, Vec3::NEG_Z, Vec2::new(1.0, 0.3)) };
+        let id = doc.add_stamp("Text", StampSource::Text(spec), Placement::Projected(p), TextureSetId(0)).unwrap();
+        doc.ensure_wrap_param(id).expect("a parameterization");
+        let placed = match doc.stamp(id).unwrap().placement {
+            Placement::Projected(q) => q,
+            Placement::Uv(_) => unreachable!(),
+        };
+        let hw = placed.half_size.x.abs();
+        let right = placed.axes().0.as_dvec3();
+        let angles: Vec<f64> = [-0.8f32, -0.6, -0.4, -0.2, 0.2, 0.4, 0.6, 0.8].iter().filter_map(|&x| doc_ring_angle(&doc, id, x * hw, c, right, r)).collect();
+        let spread = angles.iter().copied().fold(f64::NEG_INFINITY, f64::max) - angles.iter().copied().fold(f64::INFINITY, f64::min);
+        let info = doc.stamp_wrap_steady(id).unwrap();
+        println!("text, steady {st}: half {:?}, {info:?}, baseline angles {angles:.3?}, spread {spread:.3} degrees", placed.half_size);
+        if st && (info.islands != 1 || angles.len() < 8 || spread > 2.0) {
+            failures.push(format!("text: {info:?}, {} angles, spread {spread}", angles.len()));
+        }
+    }
+    // The sticker, and the same sticker on the dome alone.
+    let styles = StyleStack { stroke: Some(Stroke { on: true, width: 12.0, position: StrokePos::Outside, color: [0, 0, 0, 255], opacity: 1.0 }), ..StyleStack::default() };
+    let ring_png = crate::wrap_tests::png_of(&samples::ring_picture(256));
+    let make = |doc: &mut crate::document::Document, at: Vec3| -> crate::ids::StampId {
+        let blob = doc.add_image_blob("ring.png", ring_png.clone()).unwrap();
+        let p = steady(wrapped(at, Vec3::Y, Vec3::NEG_Z, Vec2::splat(0.35)));
+        let id = doc.add_stamp_styled("Ring", StampSource::Image { blob }, Placement::Projected(p), TextureSetId(0), styles.clone()).unwrap();
+        doc.ensure_wrap_param(id).expect("a parameterization");
+        id
+    };
+    let mut doc = crate::testutil::doc_from_raw(samples::dome_antenna_with(Antenna::Welded, r, h), 512);
+    let id = make(&mut doc, Vec3::new(0.0, foot, 0.0));
+    let (raw, objects, _) = dome_and_rod_objects();
+    let mut alone = crate::testutil::doc_from_raw_objects(raw, &objects, 512);
+    alone.set_hidden_objects(&[false, true]).unwrap();
+    let aid = make(&mut alone, Vec3::Y);
+    let bake = match doc.bake_placement(id).unwrap() {
+        Placement::Projected(q) => q,
+        Placement::Uv(_) => unreachable!(),
+    };
+    let info = doc.stamp_wrap_steady(id).unwrap();
+    println!("sticker: stored half 0.35, bake half {:?}, {info:?}", bake.half_size);
+    if !(bake.half_size.x > 0.35 && info.islands == 1) {
+        failures.push(format!("sticker: bake half {:?}, {info:?}", bake.half_size));
+    }
+    for rho in [0.5f32, 0.8] {
+        let (a, b) = (doc_ring_about(&doc, id, 0.35, rho, r, c), doc_ring_about(&alone, aid, 0.35, rho, r, c));
+        println!("sticker ring {rho}: roundness {:.4} (dome alone {:.4}), mean {:.4} ({:.4}), none {}, on the rod {}", a.roundness, b.roundness, a.mean, b.mean, a.none, a.on_rod);
+        if a.roundness > b.roundness + 0.02 || (a.mean / b.mean - 1.0).abs() > 0.02 || a.none > 0 || a.on_rod > 0 {
+            failures.push(format!("sticker ring {rho}: {a:?} against {b:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// S3 measurement (the main session's decision: "the preview while dragging updates less often"): the work of one drag
+/// Preview (a fresh parameterization plus the Preview bake, as the drag's preview job does per new position) along 24
+/// positions of a drag line, legacy against steady, best of three per position: on the plain dome (pole to 0.5 off),
+/// on the welded dome across the rod, and on the Sphere sample (`uv_sphere(64, 32)`). Prints the median and the largest
+/// time per Preview. `cargo test -p wte_core --lib measure_s3_drag_cadence -- --ignored --nocapture --test-threads=1`.
+#[test]
+#[ignore = "S3 measurement"]
+fn measure_s3_drag_cadence() {
+    let ring = ring_src();
+    let fixtures: Vec<(&str, RawMesh)> = vec![
+        ("plain dome", samples::dome_antenna(Antenna::None)),
+        ("welded dome", samples::dome_antenna(Antenna::Welded)),
+        ("Sphere sample", samples::uv_sphere(64, 32, 1.0)),
+    ];
+    println!("| fixture | legacy median / max ms | steady median / max ms | ratio of medians |");
+    println!("|---|---|---|---|");
+    for (name, raw) in fixtures {
+        let model = Model::new(raw, 1024);
+        let cam = Cam::looking(Vec3::NEG_Y, Vec3::NEG_Z);
+        let hits = drag_line(&|ray: &Ray| cast(&model, ray), &cam, Vec3::new(-0.25, 2.0, -0.1), Vec3::new(0.25, 2.0, 0.1), 24);
+        let (mut lt, mut st) = (Vec::new(), Vec::new());
+        for (_, hit) in &hits {
+            let p = wrapped(hit.position, hit.normal, cam.up, Vec2::splat(0.35));
+            for (steady_on, out) in [(false, &mut lt), (true, &mut st)] {
+                let q = Projector { steady: steady_on, ..p };
+                let mut best = f64::INFINITY;
+                for _ in 0..3 {
+                    let t = Instant::now();
+                    let w = model.param(&ring, &q).expect("a parameterization");
+                    let _ = model.bake(&w, &ring, &q, BakeQuality::Preview);
+                    best = best.min(t.elapsed().as_secs_f64() * 1e3);
+                }
+                out.push(best);
+            }
+        }
+        let med = |v: &mut Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            (v[v.len() / 2], v[v.len() - 1])
+        };
+        let (lm, lx) = med(&mut lt);
+        let (sm, sx) = med(&mut st);
+        println!("| {name} ({} positions) | {lm:.1} / {lx:.1} | {sm:.1} / {sx:.1} | {:.2} |", hits.len(), sm / lm);
+    }
+}
+
+/// S3 measurement (the decision's ABeautifulGame line): placements from a sweep's logs (`WTE_S3_REBUILD`, the list
+/// format of `measure_check_s2_sweep17`) rebuilt with Steady wrap off and on, best of three each: the case, the
+/// parameterization's time and the CG steps (test profile: the ratio is the number to read).
+#[test]
+#[ignore = "S3 measurement (needs the sweep's models)"]
+fn measure_s3_rebuild() {
+    use crate::doc_build::TextureChoice;
+    let Ok(list) = std::env::var("WTE_S3_REBUILD") else {
+        eprintln!("WTE_S3_REBUILD not set, skipped");
+        return;
+    };
+    let src = cells();
+    for line in std::fs::read_to_string(list).expect("the list").lines().filter(|l| !l.trim().is_empty()) {
+        let f: Vec<&str> = line.split('|').collect();
+        let model = crate::import::import_from_path(std::path::Path::new(f[0]), &Default::default(), &crate::progress::NoProgress).expect("the model");
+        let n = model.mesh.sets.len();
+        let doc = crate::document::Document::from_import(model, vec![TextureChoice::Detected; n], &crate::progress::NoProgress).expect("a document");
+        let graph = WrapMesh::build(&doc.mesh);
+        let g: Vec<Vec<f32>> = f[1].split(';').map(|g| g.split(',').map(|v| f32::from_bits(v.trim().parse::<u32>().unwrap())).collect()).collect();
+        let mut p = wrapped(Vec3::ZERO, Vec3::Y, Vec3::X, Vec2::ONE);
+        p.origin = Vec3::new(g[0][0], g[0][1], g[0][2]);
+        p.rotation = glam::Quat::from_xyzw(g[1][0], g[1][1], g[1][2], g[1][3]);
+        p.half_size = Vec2::new(g[2][0], g[2][1]);
+        p.wrap = WrapOptions { jump_gaps: f[2] == "true", overlap: false };
+        let maps = doc.texel_maps();
+        let run = |q: &Projector| -> (f64, Option<WrapParam>) {
+            let mut best = (f64::INFINITY, None);
+            for _ in 0..3 {
+                let t = Instant::now();
+                let w = crate::wrap_param::wrap_param_in(&doc.mesh, &doc.bvh, &graph, &maps, src.size(), q);
+                let ms = t.elapsed().as_secs_f64() * 1e3;
+                if ms < best.0 {
+                    best = (ms, w);
+                }
+            }
+            best
+        };
+        let (off_ms, off) = run(&Projector { steady: false, ..p });
+        let (on_ms, on) = run(&steady(p));
+        println!(
+            "{} Jump {}: legacy {off_ms:.1} ms (cg {}), steady {on_ms:.1} ms (cg {}, case {:?}, relaxed {}) = {:.2} x",
+            std::path::Path::new(f[0]).file_name().unwrap().to_string_lossy(),
+            f[2],
+            off.as_ref().map_or(0, |w| w.stats().cg_iters),
+            on.as_ref().map_or(0, |w| w.stats().cg_iters),
+            on.as_ref().and_then(|w| w.steady_case()),
+            on.as_ref().is_some_and(|w| w.stats().relaxed),
+            on_ms / off_ms
+        );
+    }
 }

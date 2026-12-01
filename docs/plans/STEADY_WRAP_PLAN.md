@@ -635,6 +635,22 @@ Test names start `steady_` (core), `perf_steady_` (ignored perf), `measure_e0_` 
 ### S3 - Islands pressed onto the base (highest risk)
 
 - **Precondition.** E0's spike verdict is "go", or the main session has answered its findings.
+- **The main session's answer (2026-11-30 / 2026-12-01; DESIGN.md section 8; binding for S3 and recorded by its
+  builder).** The user chose *full smoothing*: every steady build on a curved surface relaxes to convergence (a
+  relative-change stop with an iteration / CG cap; legacy keeps its 12 iterations; exact seeds still early-out); about
+  2 x the wrap time on curved surfaces accepted, the worst case capped at 2.5 x the legacy relax time; measured and
+  recorded on the dome, WA7 / check:A, ABeautifulGame (Final within its 1.0 s line) and the drag preview cadence. A
+  plain dome's pole ring must be round too (new test `steady_dome_alone_ring_is_round`: <= 0.05 on 48 / 64 / 96
+  segments, both frames; legacy fails on 48 at 0.31). The anchor is the base triangle nearest O*, never a pressed one,
+  with S2's hole-style offset. Pressed triangles skip the owner test. Limits replacing e0.md section 5: ring roundness
+  <= the converged same-mesh dome alone + 0.02 (48 / 64 / 96 segments, both frames, h / r 7.5 and 25);
+  `steady_dome_layout_equals_the_dome_alone` p95 <= 0.05 hw, max <= 0.10 hw against the converged dome alone (old path
+  >= 2 x). The hole case: the hole the axis runs through is filled for S5 in a steady build with a steady anchor;
+  `steady_hole_under_the_centre` with centre <= 0.04 hw, roundness <= converged dome alone + 0.05, `anchor_shift` within
+  10 %, the old side >= 2 x; un-ignored. Every comparison uses the same-mesh dome with the antenna hidden, relaxed the
+  same way. Item 8 of 3.5 reads "the part's triangles inside the capsule's feature set". S3's build note
+  (`docs/notes/wraplock/build-S3.md`) lists what was built against each line and its deviations (uniform embedding
+  weights instead of mean-value ones, the base fit's robust start, the hole offset without a grown reach).
 - **Files.** `wrap_base.rs` (3.5 items 4-8), `wrap_param.rs` (apply the embedding after the collect, the projected
   parts after the relaxation, `pressed` into the layer, NaN stretch, the jump pre-mark), `wrap_relax.rs` (only if the
   projected parts need the laid base triangles exposed: read-only accessor), `wrap_bake.rs` (the `pressed` exemption:

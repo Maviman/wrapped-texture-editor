@@ -389,6 +389,18 @@ with an antenna). Decisions D1-D12 in section 6; design `docs/notes/wraplock/`; 
   the base fit's capsule (a small part, D6); a long text line's capsule queried one sphere round it (4.4 x the legacy
   collect): now at most 65 spheres. The hole case goes to S3 (main session's decision, `steady_hole_under_the_centre`
   stays ignored); with Jump on a separate antenna is still case D and the spine jumps onto it (S3's projected island).
+- **S3** (islands pressed, full smoothing; `docs/notes/wraplock/build-S3.md`): case C presses a welded island onto the
+  base (uniform harmonic embedding through `Patch.pos`) and, with Jump small gaps, projects a separate small part onto
+  the laid base; the anchor is the base triangle nearest the axis, never a pressed one, with the hole-style offset;
+  pressed triangles skip the bake's owner test. Every steady build on a curved surface relaxes to convergence
+  (Anderson-accelerated ARAP, 20 CG steps a step, at most 45 steps / 900 CG steps; the decision's cap is 2.5 x): rings
+  on a dome with or without an antenna come out as round as the converged dome alone (worst +0.007 over 88 rows; the
+  plain dome's pole 0.022-0.027 against legacy 0.31 on 48 segments). Steady is 0.93-1.35 x legacy over the perf list
+  and the dome fixtures, 2.01 x on ABeautifulGame's hardest placement (worst relax phase 2.09 x). With a steady
+  anchor the hole the axis runs through is filled for S5; `steady_hole_under_the_centre` passes with the main session's limits. Deviations: uniform embedding weights, the
+  base fit's Tukey rounds start from the median height (D6's 20 % was unreachable), the hole offset keeps the key's
+  reach. Limits found: a rod taller than about 2.4 x the picture's half size, and a thin text line over a tall rod (the
+  base fit refuses), keep the legacy layout.
 
 ### 5.1 Round 8 (branch `round8-wip`) — failed its gate, kept for a round 9
 
@@ -497,10 +509,9 @@ shares texels with its mirror half); ABeautifulGame's blobs on other pieces come
    Photoshop CC 2019 (plan 13.7 A1-A8) is unverified until those tests; S1 (GrabCut) / S2 (live PNG copy, watch folder)
    are not built; the gate has not run. Open minors are in `docs/notes/sticker/check-P*.md`.
 
-8. **Steady wrap (branch `stickers`, 5.5):** S2 partial (the hole case, build-S2.md; checked: check-S2.md, the hole case
-   goes to S3 with the converged relaxation the user chose); S3-S6 and the gate to come; the
-   S3 go / no-go is with the main session
-   (e0.md section 4); S5 (free solve) is not built without the user's OK; hand tests 26-29 come with S6. S1 leftovers:
+8. **Steady wrap (branch `stickers`, 5.5):** S2 partial (the hole case, build-S2.md; checked: check-S2.md); S3 built
+   (build-S3.md: islands pressed, the converged relaxation the user chose, the hole case passes; its checker to come);
+   S4-S6 and the gate to come; S5 (free solve) is not built without the user's OK; hand tests 26-29 come with S6. S1 leftovers:
    the probe's dead band holds bit for bit only for views within about 20 degrees of the surface normal (at 45 degrees
    the probe's normal is up to 1.1 degrees off the hit's on a smooth ball; the frozen test is head-on); `Bvh::raycast`
    misses a ray running exactly along a shared edge (E0's smooth-ball point 12, the dome's z = 0 meridian), which the

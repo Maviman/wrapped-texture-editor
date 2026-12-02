@@ -66,10 +66,9 @@ pub const LEVEL_WINDOW: f64 = 0.5;
 pub const LEVEL_MIN_DEG: f64 = 0.25;
 /// S4: the turn is at most this many degrees (and at most `asin(min(1, 0.5 across / along))` of the bucketed reach).
 pub const LEVEL_MAX_DEG: f64 = 15.0;
-/// S4b spike (test builds only, build-S4b.md; levelling seen along the lock's view): the sample grid's points per window
-/// radius (the grid's spacing is the window's radius over this; about `pi LEVEL_GRID^2` points lie in the window).
-#[cfg(test)]
-pub(crate) const LEVEL_GRID: u32 = 8;
+/// S4b (levelling seen along the lock's view): the sample grid's points per window radius (the grid's spacing is the
+/// window's radius over this; about `pi LEVEL_GRID^2` points lie in the window).
+pub const LEVEL_GRID: u32 = 8;
 /// The fit set takes the triangles facing the axis (`geo . z > 0`); the feature set also those within this of
 /// edge-on (`geo . z > -0.2`: an antenna's sides belong to it, the far side of a shell does not).
 const FEATURE_FACING: f64 = -0.2;
@@ -832,14 +831,13 @@ pub(super) fn anchor_normal(patch: &Patch, t: u32, out: DVec3) -> DVec3 {
     }
 }
 
-/// S4b spike (test builds only, build-S4b.md): the anchor frame's `(right, up)` on the anchor triangle's plane (normal `nu`) carried by the oblique
+/// S4b: the anchor frame's `(right, up)` on the anchor triangle's plane (normal `nu`) carried by the oblique
 /// projection along the lock's view `v` (unit): `up_a = up - v (up . nu) / (v . nu)` normalised, `right_a = up_a x nu`.
 /// `up` (as `Projector::moved_locked` makes it) is itself the projection of the screen direction along the ray, so
 /// `up_a` shows the same direction on the screen as the frame's up, on whichever facet the anchor lies. When the up
 /// points along the view the right is carried instead (`right_a = right - v (right . nu) / (v . nu)`, `up_a = nu x
 /// right_a`), as the lock does. `None` when the plane is seen edge-on (`|v . nu| < LOCK_MIN_FACING`) or no direction
 /// is left: the caller takes the shortest arc (plan C8).
-#[cfg(test)]
 pub(super) fn oblique_axes(right: DVec3, up: DVec3, nu: DVec3, v: DVec3) -> Option<(DVec3, DVec3)> {
     let vn = v.dot(nu);
     if vn.is_nan() || vn.abs() < f64::from(crate::stamp_bake::LOCK_MIN_FACING) {
@@ -1166,10 +1164,9 @@ pub(super) fn level(patch: &Patch, tris: &mut [(u32, [DVec2; 3], [f64; 3])], sea
     theta
 }
 
-/// S4b spike: the screen of the lock's view `v` (unit, into the screen) as two unit directions `(e_right, e_up)`: `e_up` =
+/// S4b: the screen of the lock's view `v` (unit, into the screen) as two unit directions `(e_right, e_up)`: `e_up` =
 /// the frame's `up` seen along `v` (its part perpendicular to `v`), `e_right = e_up x (-v)`. When the up points along
 /// the view the frame's right is used (`e_right` = its part perpendicular to `v`, `e_up = (-v) x e_right`).
-#[cfg(test)]
 fn view_screen(right: DVec3, up: DVec3, v: DVec3) -> Option<(DVec3, DVec3)> {
     let flat = |a: DVec3| {
         let b = a - v * a.dot(v);
@@ -1183,9 +1180,8 @@ fn view_screen(right: DVec3, up: DVec3, v: DVec3) -> Option<(DVec3, DVec3)> {
     Some((r, (-v).cross(r)))
 }
 
-/// S4b spike: one stored triangle the view levelling can sample: its layout corners, the surface images of the layout's x and
+/// S4b: one stored triangle the view levelling can sample: its layout corners, the surface images of the layout's x and
 /// y axes (world units per layout unit) and its weight factor (its facing of the view).
-#[cfg(test)]
 struct ViewTri {
     q: [DVec2; 3],
     x3: DVec3,
@@ -1193,10 +1189,9 @@ struct ViewTri {
     facing: f64,
 }
 
-/// S4b spike: levelling seen along the lock's view: the picture's screen angle at a fixed grid of picture points in the window
+/// S4b: levelling seen along the lock's view: the picture's screen angle at a fixed grid of picture points in the window
 /// (`LEVEL_GRID` per window radius; picture-space area weights, independent of the tessellation) and the triangles
 /// under them.
-#[cfg(test)]
 pub(super) struct ViewLevel {
     tris: Vec<ViewTri>,
     /// Uniform cells over `[-rho, rho]^2` (side `cell`), each with the candidates whose layout box meets it, in stored order.
@@ -1212,7 +1207,6 @@ pub(super) struct ViewLevel {
     v: DVec3,
 }
 
-#[cfg(test)]
 impl ViewLevel {
     /// The view levelling of layout `tris` (picture centre at (0, 0)) against the frame `[right, up, out]` seen along `v`
     /// (unit), window radius `rho`. Candidates: laid, non-degenerate, unpressed stored triangles with finite corners
@@ -1349,14 +1343,16 @@ impl ViewLevel {
     }
 }
 
-/// S4b spike: levelling measured along the lock's view (`ViewLevel`): the windowed mean screen angle of the picture's up at
+/// S4b: levelling measured along the lock's view (`ViewLevel`): the windowed mean screen angle of the picture's up at
 /// the fixed sample grid; the skip and the ramp of `level_turn` on it; the turn that zeroes it (`zeroing_turn`, so the
 /// angle measured again after the turn is zero though the screen is not conformal to the layout), clamped as
 /// `level_turn` clamps; applied by `turn_layout`. Returns the turn (radians, 0 when skipped) and the mean angle before.
-#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn level_view(patch: &Patch, tris: &mut [(u32, [DVec2; 3], [f64; 3])], seams: &mut [SeamEdge], laid: &[bool], pressed: &[bool], frame: [DVec3; 3], v: DVec3, reach: [f64; 2], diag: f64) -> (f64, LevelAngle) {
+    #[cfg(test)]
     let window = Some(s4b_knob::get().window).filter(|w| *w > 0.0).unwrap_or(LEVEL_WINDOW);
+    #[cfg(not(test))]
+    let window = LEVEL_WINDOW;
     let rho = window * reach[0].min(reach[1]);
     let Some(view) = ViewLevel::new(patch, tris, laid, pressed, frame, v, rho) else { return (0.0, LevelAngle::default()) };
     let m = view.angle(0.0);
@@ -1377,27 +1373,22 @@ pub(super) fn level_view(patch: &Patch, tris: &mut [(u32, [DVec2; 3], [f64; 3])]
     (theta, m)
 }
 
-/// Test builds (S4b spike): per calling thread the lock's view a steady build uses (`None`: S4 as committed) and which
-/// of the two S4b parts run: the anchor frame carried along the view (`carry`) and the levelling seen along the view
-/// (`level`).
+/// Test builds (S4b, build-S4b.md): per calling thread the measuring variants of a steady build with a lock's view: the
+/// carry alone (the levelling as S4 built it, `carry_only`), another levelling window over the smaller reach (`window`;
+/// 0: `LEVEL_WINDOW`), exact seeds levelled too (`exact`). Default: the production path.
 #[cfg(test)]
 pub(crate) mod s4b_knob {
     use std::cell::Cell;
 
-    use glam::DVec3;
-
     #[derive(Copy, Clone, Debug, Default, PartialEq)]
     pub(crate) struct S4b {
-        pub(crate) view: Option<DVec3>,
-        pub(crate) carry: bool,
-        pub(crate) level: bool,
-        /// Spike variants: the levelling window over the smaller reach (0: `LEVEL_WINDOW`) and exact seeds levelled too.
+        pub(crate) carry_only: bool,
         pub(crate) window: f64,
         pub(crate) exact: bool,
     }
 
     thread_local! {
-        static K: Cell<S4b> = const { Cell::new(S4b { view: None, carry: false, level: false, window: 0.0, exact: false }) };
+        static K: Cell<S4b> = const { Cell::new(S4b { carry_only: false, window: 0.0, exact: false }) };
     }
 
     pub(crate) fn set(k: S4b) {

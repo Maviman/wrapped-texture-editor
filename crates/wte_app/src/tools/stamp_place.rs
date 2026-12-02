@@ -313,19 +313,21 @@ impl StampPlaceTool {
 
     /// The projector of a decal clicked at `hit` (8.6), the pointer at `pos`. Steady wrap (STEADY_WRAP_PLAN 2.2,
     /// 3.2): in Wrap with the tools' Steady wrap on, the frame sits on the footprint probe's origin and normal (the
-    /// surface under the whole picture: on a small raised part under the cursor, at its foot) and the stamp is steady;
-    /// a projected stamp never carries the flag.
+    /// surface under the whole picture: on a small raised part under the cursor, at its foot) and the stamp is steady,
+    /// with the click's ray as its lock's view (S4b, `Projector::lock_view`; the hover outline's frame is the same);
+    /// a projected stamp never carries the flag or a view.
     fn projector(state: &AppState, xf: &ViewXform, hit: &wte_core::Hit, m: &Measured, pos: egui::Pos2) -> Option<Projector> {
         let doc = state.doc()?;
         let diag = doc.mesh.bounds.diagonal();
         let half = projected_half_size(state, diag, m);
         let (_, up, _) = xf.camera.basis();
         let steady = state.tools.stamp.mode == SurfaceMode::Wrap && state.tools.stamp.steady;
-        let (position, normal) = if steady {
+        let (position, normal, view) = if steady {
             let ray = xf.camera.ray(pos, xf.rect, xf.scene_radius);
-            crate::tools::steady_frame(doc, xf, &ray, half.x.abs().min(half.y.abs())).unwrap_or((hit.position, hit.normal))
+            let (position, normal) = crate::tools::steady_frame(doc, xf, &ray, half.x.abs().min(half.y.abs())).unwrap_or((hit.position, hit.normal));
+            (position, normal, Some(ray.dir))
         } else {
-            (hit.position, hit.normal)
+            (hit.position, hit.normal, None)
         };
         let mut p = Projector::from_surface(position, normal, up, half, half.max_element())
             .rotated(state.tools.stamp.rotation_deg.to_radians());
@@ -334,6 +336,7 @@ impl StampPlaceTool {
         p.mode = state.tools.stamp.mode;
         p.wrap = state.tools.stamp.wrap;
         p.steady = steady;
+        p.lock_view = view;
         if p.mode == SurfaceMode::Wrap {
             return Some(p);
         }
@@ -1289,6 +1292,9 @@ mod tests {
                 let doc = state.doc().unwrap();
                 let Placement::Projected(pr) = doc.stamp(id).unwrap().placement else { panic!("projected") };
                 assert_eq!((pr.mode, pr.steady), (mode, steady), "{source}, {mode:?}, WTE_WRAP_LAYOUT {layout:?}");
+                // S4b: a steady stamp takes the click's ray as its lock's view; no other stamp has one.
+                let ray = xf.camera.ray(at(&xf, 0.47, 0.46), xf.rect, xf.scene_radius);
+                assert_eq!(pr.lock_view, steady.then_some(ray.dir), "{source}, {mode:?}: the lock's view");
                 let reader = wte_core::project::required_reader(&doc.snapshot());
                 if source == "image" && mode == SurfaceMode::Project {
                     assert_eq!(reader, 1, "a projected image stamp needs no newer reader");

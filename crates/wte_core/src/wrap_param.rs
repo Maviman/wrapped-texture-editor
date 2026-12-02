@@ -95,7 +95,7 @@ pub(crate) fn relax_develop_for_tests() -> &'static std::thread::LocalKey<std::c
 // module: it reads the welded graph and the patch).
 #[path = "wrap_base.rs"]
 pub(crate) mod base;
-pub use base::{BASE_HALF_LEN, BASE_MAX_RMS, BASE_MIN_DISC, BASE_MIN_INLIER, BASE_RADIUS, BLUR_CELL, BLUR_MIN, ISLAND_MAX_AREA, ISLAND_MIN_H, ISLAND_SIGMA, ISLAND_SLOPE_DEG, LEVEL_MAX_DEG, LEVEL_MIN_DEG, LEVEL_WINDOW, TUKEY_C};
+pub use base::{BASE_HALF_LEN, BASE_MAX_RMS, BASE_MIN_DISC, BASE_MIN_INLIER, BASE_RADIUS, BLUR_CELL, BLUR_MIN, ISLAND_MAX_AREA, ISLAND_MIN_H, ISLAND_SIGMA, ISLAND_SLOPE_DEG, LEVEL_GRID, LEVEL_MAX_DEG, LEVEL_MIN_DEG, LEVEL_WINDOW, TUKEY_C};
 /// Steady wrap (STEADY_WRAP_PLAN 3.7): a steady picture whose height is at most this times its width lays its spine
 /// along x (a circle stays on x after an uneven scale); legacy pictures take y as soon as `hh > hw`.
 pub const NEAR_SQUARE: f64 = 1.25;
@@ -272,6 +272,9 @@ pub struct WrapParam {
     /// Steady wrap (STEADY_WRAP_PLAN 2.1): `Projector::steady` of the placement it was made for. Part of the reuse key
     /// (`serves_with` compares it by hand: the flag is not in `WrapOptions`, plan 1.2 C1).
     steady: bool,
+    /// Steady wrap S4b: the lock's view (bits) of a steady placement (`None` for a legacy one: the view is ignored there).
+    /// Part of the reuse key.
+    view_bits: Option<[u32; 3]>,
     /// Steady wrap: what the steady path did (all zero / false for a legacy build).
     steady_info: SteadyInfo,
     /// Steady wrap (S2): the case of plan 3.4 (`None` for a legacy build).
@@ -1714,14 +1717,22 @@ struct Trace {
     turn: i32,
 }
 
-/// S4b spike (test builds only; build-S4b.md): the anchor frame `(right_n, up_n)` (the shortest arc of 6.5a step 2,
-/// plan C8) replaced, for a steady build with the lock's view `view`, by the stamp frame's `(right, up)` carried onto
-/// the anchor triangle's plane along that view (`base::oblique_axes`: the picture's up then shows on the screen of the
-/// view exactly as the frame's up, on whichever facet the anchor lies); the shortest arc where the plane is seen
-/// edge-on.
-#[cfg(test)]
-fn s4b_axes(shortest: (DVec3, DVec3), right: DVec3, up: DVec3, nu: DVec3, view: Option<DVec3>) -> (DVec3, DVec3) {
-    view.and_then(|v| base::oblique_axes(right, up, nu, v)).unwrap_or(shortest)
+/// The stamp frame's `(right, up)` turned onto the anchor triangle's plane (normal `nu`, facing `out`): by the shortest
+/// arc from `out` (6.5a step 2, plan C8), or, for a steady stamp with the lock's view `view` (S4b), carried onto the
+/// plane along that view (`base::oblique_axes`: the picture's up then shows on the screen of the view exactly as the
+/// frame's up, on whichever facet the anchor lies; the shortest arc where the plane is seen edge-on).
+fn anchor_axes(right: DVec3, up: DVec3, out: DVec3, nu: DVec3, view: Option<DVec3>) -> (DVec3, DVec3) {
+    if let Some(axes) = view.and_then(|v| base::oblique_axes(right, up, nu, v)) {
+        return axes;
+    }
+    let right_n = DQuat::from_rotation_arc(out, nu) * right;
+    (right_n, nu.cross(right_n))
+}
+
+/// Steady wrap S4b: the lock's view of a steady placement as the reuse key holds it (bits; `None` without the flag, whose
+/// layout ignores the view).
+fn steady_view_bits(p: &Projector) -> Option<[u32; 3]> {
+    p.lock_view.filter(|_| p.steady).map(|v| v.to_array().map(f32::to_bits))
 }
 
 /// The anchor of a wrapped stamp: its triangle, point, oriented normal and spine direction (4.3 step 2).
@@ -2498,14 +2509,17 @@ fn wrap_param_from(
     };
     let (right, up, out) = p.axes();
     let (right, up, out) = (dvec(right), dvec(up), dvec(out));
-    // S4b spike (test builds only, build-S4b.md): the lock's view of a steady build from the test knob; the anchor frame
-    // carried along it (`carry_view`) and the levelling measured along it (`level_view`).
+    // Steady wrap S4b: the lock's view of a steady stamp (`Projector::lock_view`; `None`: S4's layout, the view along
+    // `out`). The anchor frame is carried onto the anchor facet along it (`anchor_axes`) and the levelling measures the
+    // picture's up as seen along it (`base::level_view`). Test builds: `base::s4b_knob` switches the view levelling off
+    // (the carry alone) or changes its window, for the measurements of build-S4b.md.
+    let view = p.lock_view.filter(|_| p.steady).and_then(|v| v.as_dvec3().try_normalize());
     #[cfg(test)]
-    let s4b = base::s4b_knob::get();
+    let variant = base::s4b_knob::get();
     #[cfg(test)]
-    let view = s4b.view.filter(|_| p.steady).and_then(DVec3::try_normalize);
-    #[cfg(test)]
-    let (carry_view, level_view) = (view.filter(|_| s4b.carry), view.filter(|_| s4b.level));
+    let level_view = view.filter(|_| !variant.carry_only);
+    #[cfg(not(test))]
+    let level_view = view;
     // Steady wrap (3.4): the case, and in cases C and D the patch grown from the base, the islands pressed (C, S3), the
     // steady anchor off the islands and the hole offset. `key_stop` is the reuse key's stop (S3: the hole offset no
     // longer grows the reach or the stop; only the relaxation's picture rectangle grows by it, `grow`).
@@ -2537,10 +2551,7 @@ fn wrap_param_from(
                         let part = c.patch.part[c.patch.tv[l][0] as usize];
                         let (t, a) = base::nearest_anchor(&c.patch, part, o_star, out, ANCHOR_TIE * diag, &pressing.pressed)?;
                         let nu = base::anchor_normal(&c.patch, t, out);
-                        let right_n = DQuat::from_rotation_arc(out, nu) * right;
-                        let up_n = nu.cross(right_n);
-                        #[cfg(test)]
-                        let (right_n, up_n) = s4b_axes((right_n, up_n), right, up, nu, carry_view);
+                        let (right_n, up_n) = anchor_axes(right, up, out, nu, view);
                         let shift = DVec2::new((a - o_star).dot(right_n), (a - o_star).dot(up_n));
                         Some((c, pressing, t, a, shift))
                     };
@@ -2639,11 +2650,7 @@ fn wrap_param_from(
     };
     #[cfg(test)]
     opposite_arcs::count(out, nu);
-    let turn = DQuat::from_rotation_arc(out, nu);
-    let right_n = turn * right;
-    let up_n = nu.cross(right_n);
-    #[cfg(test)]
-    let (right_n, up_n) = s4b_axes((right_n, up_n), right, up, nu, carry_view);
+    let (right_n, up_n) = anchor_axes(right, up, out, nu, view);
     let (dir3, e) = if reach.spine_y { (up_n, DVec2::Y) } else { (right_n, DVec2::X) };
     let d = (dir3 - nu * dir3.dot(nu)).normalize_or_zero();
     let anchor = Anchor { tri: anchor_l, point, d, nu, e };
@@ -2848,15 +2855,16 @@ fn wrap_param_from(
         // Steady wrap (S4, plan 3.6): levelling, a rigid turn about the picture's centre that zeroes the relaxed layout's
         // mean angle against the stamp's frame near the centre; only for a relaxed (not exact) single open turn (an
         // exact seed, Overlap turns and a closed spine are never turned), after the hole offset, before `make_layer`.
-        // S4b spike (test builds): a variant that levels exact seeds too.
+        // S4b: with the lock's view, the mean screen angle of the picture's up seen along it (`base::level_view`).
+        // Test builds (build-S4b.md): a measuring variant that levels exact seeds too.
         #[cfg(test)]
-        let exact = exact && !(level_view.is_some() && s4b.exact && !multi);
+        let exact = exact && !(level_view.is_some() && variant.exact && !multi);
         if converge && !exact && !(spine.met_itself || spine.passed) {
             let frame = [right, up, out];
             #[cfg(test)]
-            let rho = Some(s4b.window).filter(|w| *w > 0.0 && level_view.is_some()).unwrap_or(base::LEVEL_WINDOW) * along_r.min(across_r);
-            // S4b spike (test builds): with the knob's view the angle is measured on the screen of that view at a fixed
-            // grid of picture points (`base::level_view`); without one as S4 built it.
+            let rho = Some(variant.window).filter(|w| *w > 0.0 && level_view.is_some()).unwrap_or(base::LEVEL_WINDOW) * along_r.min(across_r);
+            // S4b: with the lock's view the angle is measured on the screen of that view at a fixed grid of picture
+            // points (`base::level_view`); without one (a steady stamp made before S4b) as S4 built it.
             #[cfg(test)]
             let measure = |tris: &[(u32, [DVec2; 3], [f64; 3])]| match level_view {
                 Some(v) => base::ViewLevel::new(&patch, tris, &laid, &pressing.pressed, frame, v, rho).map(|l| l.angle(0.0)).unwrap_or_default(),
@@ -2876,9 +2884,6 @@ fn wrap_param_from(
             };
             #[cfg(not(test))]
             let skip = false;
-            #[cfg(not(test))]
-            let theta = if skip { 0.0 } else { base::level(&patch, &mut tris, &mut seam_edges, &laid, &pressing.pressed, frame, reach.reach, diag) };
-            #[cfg(test)]
             let theta = match (skip, level_view) {
                 (true, _) => 0.0,
                 (false, Some(v)) => base::level_view(&patch, &mut tris, &mut seam_edges, &laid, &pressing.pressed, frame, v, reach.reach, diag).0,
@@ -2999,6 +3004,7 @@ fn wrap_param_from(
         spine_y: reach.spine_y,
         options: opts,
         steady: p.steady,
+        view_bits: steady_view_bits(p),
         steady_info,
         steady_case,
         reach: reach.reach,
@@ -4238,6 +4244,7 @@ impl WrapParam {
             || p.rotation.to_array().map(f32::to_bits) != self.rotation_bits
             || p.wrap != self.options
             || p.steady != self.steady
+            || steady_view_bits(p) != self.view_bits
         {
             return false;
         }

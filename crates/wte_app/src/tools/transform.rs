@@ -94,7 +94,9 @@ fn lock_of(state: &AppState, xf: &ViewXform, id: StampId, placement: &Placement,
 /// Steady wrap (STEADY_WRAP_PLAN 3.1): a wrapped stamp's body drag frame under the screen lock: the surface point and
 /// normal under the ray (a steady stamp: the footprint probe's, `steady_frame`; else the hit's), the frame
 /// `Projector::moved_locked` makes there. `None` when the ray hits nothing (no move, as before); `Some(None)` when the
-/// surface is seen edge-on there (the stamp stays where the last good frame put it).
+/// surface is seen edge-on there (the stamp stays where the last good frame put it). S4b: a steady stamp stores the
+/// frame's ray (to the gizmo's centre) as its lock's view (`Projector::lock_view`): every Preview frame's own, the drag's
+/// last one in the Final.
 fn locked_move(state: &AppState, xf: &ViewXform, start: &Projector, lock: &Lock, ray: &wte_core::Ray) -> Option<Option<Projector>> {
     let doc = state.doc()?;
     let (position, normal) = if start.steady {
@@ -105,11 +107,13 @@ fn locked_move(state: &AppState, xf: &ViewXform, start: &Projector, lock: &Lock,
     };
     let (cr, cu, _) = xf.camera.basis();
     let w = cr * lock.s.x + cu * lock.s.y;
-    Some(if lock.from_right {
-        start.moved_locked_right(position, normal, w, ray.dir)
-    } else {
-        start.moved_locked(position, normal, w, ray.dir)
-    })
+    let moved = if lock.from_right { start.moved_locked_right(position, normal, w, ray.dir) } else { start.moved_locked(position, normal, w, ray.dir) };
+    Some(moved.map(|mut p| {
+        if p.steady {
+            p.lock_view = Some(ray.dir);
+        }
+        p
+    }))
 }
 
 /// True when `placement` is projected and its depth range is the automatic one (`Document::stamp_depth_is_auto`).
@@ -1226,6 +1230,30 @@ mod tests {
                 let Placement::Projected(end) = placement(&state, id) else { panic!() };
                 assert_eq!((end.mode, end.steady), (SurfaceMode::Wrap, steady), "the drag keeps the mode and the flag");
             }
+        }
+    }
+
+    /// Steady wrap S4b (`a_steady_drag_stores_its_view_and_undo_restores_it`): a steady wrapped stamp's body drag stores
+    /// the ray of its last frame (to the gizmo's centre) as the lock's view (`Projector::lock_view`); a legacy one stores
+    /// none. One undo puts the start placement back, its view included; redo the dragged one.
+    #[test]
+    fn a_steady_drag_stores_its_view_and_undo_restores_it() {
+        let path = |t: f32| egui::vec2(200.0 * t, 140.0 * t);
+        for steady in [true, false] {
+            let doc = wte_core::testutil::doc_from_raw(samples::faceted(&samples::uv_sphere(8, 6, 1.0)), 256);
+            let (mut state, id, xf) = wrapped_on(doc, 0.2, 0.15, (0.40, 0.38), 0.25, 0.0, steady);
+            let Placement::Projected(start) = placement(&state, id) else { panic!("projected") };
+            assert_eq!(start.lock_view, None, "placed without a view by the test");
+            let shape = gizmo::gizmo_shape(&Placement::Projected(start), &xf).unwrap();
+            let run = locked_run(&mut state, id, &xf, 12, &path);
+            assert_eq!((run.made, run.entries), (12, 1), "steady {steady}: every frame moved the stamp, one entry");
+            let Placement::Projected(end) = placement(&state, id) else { panic!("projected") };
+            let ray = xf.camera.ray(shape.center + path(1.0), xf.rect, xf.scene_radius);
+            assert_eq!(end.lock_view, steady.then_some(ray.dir), "steady {steady}: the last frame's ray is the view");
+            state.doc_mut().unwrap().undo().expect("an entry to undo");
+            assert_eq!(placement(&state, id), Placement::Projected(start), "steady {steady}: undo restores the placement and its view");
+            state.doc_mut().unwrap().redo().expect("an entry to redo");
+            assert_eq!(placement(&state, id), Placement::Projected(end), "steady {steady}: redo the dragged one");
         }
     }
 

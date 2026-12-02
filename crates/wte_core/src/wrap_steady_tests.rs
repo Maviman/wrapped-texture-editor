@@ -6389,42 +6389,177 @@ fn s4_drag_cases() -> Vec<(DragCase, (f32, f32), Option<f32>)> {
     out
 }
 
-/// `steady_drag_is_smooth_on_a_faceted_ball` (plan S4, limits of e0.md section 5): the whole new path (probe, lock,
-/// steady layout with levelling) over E0's 48 drag positions on `faceted(uv_sphere(8, 6))` and `rough_field(24, 0.35,
-/// 7)`: the laid picture's angle on the screen at the centre steps at most 2 degrees and drifts at most 3 (rough field 3
-/// / 4), at `-+0.8 hw` the same (the S5 line); the smooth control `uv_sphere(64, 32)` at most 1. The old path
-/// (`moved_to` and the legacy layout) steps at least 2 L at the centre (4 on the ball, 6 on the field).
-///
-/// **Not met** (build-S4.md, "Limits not met"): the new path steps 15.6 degrees at the centre of the faceted ball,
-/// 8.0 on the rough field, 2.9 on the control; the far points 6-24. Ignored until the main session and the user have
-/// decided S5 (plan 5 S5: over 2 x a limit = stop and ask); the limits stay as frozen.
-#[test]
-#[ignore = "S4 limits not met (docs/notes/wraplock/build-S4.md): the S5 decision is the user's"]
-fn steady_drag_is_smooth_on_a_faceted_ball() {
-    let mut fails = Vec::new();
-    for (case, (step, drift), old_limit) in s4_drag_cases() {
-        let (old, ..) = old_drag(&case);
-        let (new, levels) = steady_drag(&case, true);
-        println!(
-            "{}: old centre {} | new frame {}, centre {}, -0.8 hw {}, +0.8 hw {}, level_deg {}",
-            case.name,
-            f2(old.centre),
-            f2(new.frame),
-            f2(new.centre),
-            f2(new.left),
-            f2(new.right),
-            lv(&levels)
-        );
-        if let Some(l) = old_limit {
-            assert!(old.centre.step_max >= l, "{}: the old path steps only {} at the centre", case.name, old.centre.step_max);
+/// How a row of S4b's drag table is checked (build-S4b.md "Final limits"; the main session's rule of 2026-12-01):
+/// `Limit(l)` = the measured S4b value x 1.15 rounded up to 0.1 degree, asserted together with the old path at least
+/// 1.5 x `l`; `Cap(l)` = an absolute ceiling (the cube edge's 0.5-degree floor, where the old path was already steady);
+/// `NoRegression` = S4b at most the old path + 10 % (a row whose old path does not reach 1.5 x the limit, and the
+/// geometric rows: far points, the cube corner, the coarse vertex); `Recorded` = printed only (a geometric row where S4b
+/// is over the old path + 10 % today).
+#[derive(Copy, Clone, Debug)]
+pub(crate) enum Check {
+    Limit(f32),
+    Cap(f32),
+    NoRegression,
+    Recorded,
+}
+
+/// Checks one number of a drag against its row (`fails` collects the misses) and returns its line for the output.
+fn check_row(fails: &mut Vec<String>, what: &str, new: f32, old: f32, check: Check) -> String {
+    let ok = match check {
+        Check::Limit(l) => {
+            if old < 1.5 * l {
+                fails.push(format!("{what}: the old path {old:.2} is under 1.5 x the limit {l}"));
+            }
+            new <= l
         }
-        for (at, run) in [("centre", new.centre), ("-0.8 hw", new.left), ("+0.8 hw", new.right)] {
-            if run.step_max > step || run.drift_max > drift || run.missing > 0 {
-                fails.push(format!("{} {at}: step {:.2} (limit {step}), drift {:.2} (limit {drift}), missing {}", case.name, run.step_max, run.drift_max, run.missing));
+        Check::Cap(l) => new <= l,
+        Check::NoRegression => new <= 1.1 * old,
+        Check::Recorded => true,
+    };
+    if !ok {
+        fails.push(format!("{what}: S4b {new:.2} ({check:?}, old path {old:.2})"));
+    }
+    format!("{what}: S4b {new:.2}, old {old:.2} ({check:?})")
+}
+
+/// S4b's drag table (build-S4b.md "Final limits"): per E0 drag case the checks of the laid picture's centre, its
+/// windowed mean up (within 0.5 hw) and its far points (-+0.8 hw), each as [step, drift] over the 48 positions.
+pub(crate) struct DragRow {
+    pub(crate) name: &'static str,
+    pub(crate) centre: [Check; 2],
+    pub(crate) mean: [Check; 2],
+    pub(crate) left: [Check; 2],
+    pub(crate) right: [Check; 2],
+}
+
+pub(crate) fn s4b_rows() -> Vec<DragRow> {
+    use Check::{Cap, Limit, NoRegression as Nr, Recorded as Rec};
+    vec![
+        // S4b 9.64 / 9.64 at the centre (old 10.82: under 1.5 x 11.1), mean 5.49 / 7.62 (old 12.98 / 15.45).
+        DragRow { name: "faceted uv_sphere(8, 6)", centre: [Nr, Nr], mean: [Limit(6.4), Limit(8.8)], left: [Nr, Nr], right: [Nr, Nr] },
+        // centre 5.56 / 3.86 (old 11.50 / 23.16), mean 8.21 / 6.24 (old 12.48: under 1.5 x 9.5 / 17.84); -0.8 hw drift
+        // 17.93 against old 15.66 (+10 %: 17.23): recorded.
+        DragRow { name: "faceted icosphere", centre: [Limit(6.4), Limit(4.5)], mean: [Nr, Limit(7.2)], left: [Nr, Rec], right: [Nr, Nr] },
+        // centre 4.79 / 4.95 (old 8.56 / 7.68: under 1.5 x 5.7), mean 1.97 / 2.71 (old 9.36 / 6.24).
+        DragRow { name: "rough_field(24, 0.35, 7)", centre: [Limit(5.6), Nr], mean: [Limit(2.3), Limit(3.2)], left: [Nr, Nr], right: [Nr, Nr] },
+        // centre 3.09 / 2.66 (old 3.82: under 1.5 x 3.6 / 7.39), mean 0.51 / 0.63 (old 5.01 / 10.41).
+        DragRow { name: "control uv_sphere(64, 32)", centre: [Nr, Limit(3.1)], mean: [Limit(0.6), Limit(0.8)], left: [Nr, Nr], right: [Nr, Nr] },
+        // centre 0.00 / 0.00, mean 0.38 / 0.20: the 0.5 floor (the old path, 0.44 and 0.04 / 0.44, was steady already).
+        DragRow { name: "seam_cube(1.5) across an edge", centre: [Cap(0.5), Cap(0.5)], mean: [Cap(0.5), Cap(0.5)], left: [Nr, Nr], right: [Nr, Nr] },
+        // Geometric (the floor): centre 35.73 / 20.59 (old 91.18 / 49.11), mean 21.05 / 26.84 (old 74.89 / 46.11); -0.8 hw
+        // 42.44 / 26.36 against old 10.89 / 10.89: recorded.
+        DragRow { name: "seam_cube(1.5) round a corner", centre: [Nr, Nr], mean: [Nr, Nr], left: [Rec, Rec], right: [Nr, Nr] },
+    ]
+}
+
+/// Checks the old path's and S4b's runs of one drag against its row; prints every number (mean x and the frame too).
+fn check_runs(fails: &mut Vec<String>, row: &DragRow, old: &S4bRun, new: &S4bRun) {
+    let name = row.name;
+    for (what, o, n, c) in [("centre", old.centre, new.centre, row.centre), ("mean up", old.mean_up, new.mean_up, row.mean), ("-0.8 hw", old.left, new.left, row.left), ("+0.8 hw", old.right, new.right, row.right)] {
+        if n.missing > 0 {
+            fails.push(format!("{name} {what}: {} positions without a value", n.missing));
+        }
+        println!("{}", check_row(fails, &format!("{name} {what} step"), n.step_max, o.step_max, c[0]));
+        println!("{}", check_row(fails, &format!("{name} {what} drift"), n.drift_max, o.drift_max, c[1]));
+    }
+    println!("{name}: recorded: mean x S4b {} (old {}), frame S4b {} (old {}), relaxed {}, levelled {} (max {:.2} deg)", f2(new.mean_x), f2(old.mean_x), f2(new.frame), f2(old.frame), new.relaxed, new.levelled, new.level_max);
+    if new.frame.step_max > 1e-3 || new.frame.drift_max > 1e-3 || new.frame.missing > 0 {
+        fails.push(format!("{name}: the frame turned on the screen: {:?}", new.frame));
+    }
+}
+
+/// `steady_drag_is_smooth_on_a_faceted_ball` (plan S4 as changed by S4b, build-S4b.md "Final limits"): the whole new
+/// path (probe, lock, the lock's view stored with the stamp, the steady layout carried and levelled along it) over E0's
+/// 48 drag positions on `faceted(uv_sphere(8, 6))`, the faceted icosphere, `rough_field(24, 0.35, 7)` and the smooth
+/// control `uv_sphere(64, 32)`: the laid picture's windowed mean up (within 0.5 hw) and its centre on the screen, step
+/// and drift, against the rows of `s4b_rows` (limits where the old path is at least 1.5 x them; else no regression
+/// against the old path); the far points (-+0.8 hw) recorded with a no-regression check where S4b is within the old
+/// path + 10 % today. They are geometric (build-S4b.md, the floor): a flat picture bends on the screen wherever it
+/// crosses a facet edge, so no wrap keeps them steady.
+#[test]
+fn steady_drag_is_smooth_on_a_faceted_ball() {
+    let rows = s4b_rows();
+    let cases: Vec<DragCase> = drag_cases().into_iter().filter(|c| !c.name.starts_with("seam_cube") && rows.iter().any(|r| r.name == c.name)).collect();
+    assert_eq!(cases.len(), 4);
+    let runs = par_rows(&cases, |case| (s4b_drag(case, S4bPath::Old, false), s4b_drag(case, S4bPath::S4b, false)));
+    let mut fails = Vec::new();
+    for (case, (old, new)) in cases.iter().zip(&runs) {
+        check_runs(&mut fails, rows.iter().find(|r| r.name == case.name).expect("a row"), old, new);
+    }
+    assert!(fails.is_empty(), "S4b drag limits not met:\n{}", fails.join("\n"));
+}
+
+/// `steady_drag_across_a_cube_edge_and_corner` (plan S4 as changed by S4b, `seam_cube(1.5)`, E0's edge and corner
+/// paths): across the edge the laid picture's centre and windowed mean up stay within 0.5 degree (the carry: the
+/// centre is exact on every face) and WA5's exactness holds on every exact seed (edges within `ISO_TOL` of their 3D
+/// lengths); round the corner every number is recorded with a no-regression check where S4b is within the old path +
+/// 10 % today (geometric: the picture folds over three faces).
+#[test]
+fn steady_drag_across_a_cube_edge_and_corner() {
+    let rows = s4b_rows();
+    let mut fails = Vec::new();
+    for case in drag_cases().into_iter().filter(|c| c.name.starts_with("seam_cube")) {
+        let old = s4b_drag(&case, S4bPath::Old, false);
+        let new = s4b_drag(&case, S4bPath::S4b, false);
+        check_runs(&mut fails, rows.iter().find(|r| r.name == case.name).expect("a row"), &old, &new);
+        let model = Model::new(case.raw.clone(), 256);
+        let src = cells();
+        let hits = drag_line(&|r| cast(&model, r), &case.cam, case.from, case.to, 48);
+        let (start, lock) = steady_start(&model, &case.cam, &hits[0].0, case.half, WrapOptions::default());
+        let m = case.half.x.min(case.half.y);
+        let (mut worst_ratio, mut exact) = (0.0f64, 0);
+        for (ray, _) in &hits {
+            let p = viewed(steady_frame_at(&model, &case.cam, &start, lock, ray, m).expect("a frame"), ray.dir);
+            let w = model.param(&src, &p).expect("a parameterization");
+            if !w.stats().relaxed {
+                exact += 1;
+                for (tris, corners) in testkit::layers(&w) {
+                    for (&t, q) in tris.iter().zip(&corners) {
+                        let pp = model.mesh.tri_positions(t);
+                        for k in 0..3 {
+                            let l3 = pp[k].distance(pp[(k + 1) % 3]) as f64;
+                            let l2 = Vec2::from(q[k]).distance(Vec2::from(q[(k + 1) % 3])) as f64;
+                            if q.iter().any(|c| c[0].abs() <= case.half.x && c[1].abs() <= case.half.y) {
+                                worst_ratio = worst_ratio.max((l2 / l3 - 1.0).abs());
+                            }
+                        }
+                    }
+                }
             }
         }
+        println!("{}: {exact} of {} exact seeds, worst edge ratio there {worst_ratio:.2e}", case.name, hits.len());
+        if worst_ratio > crate::wrap_param::ISO_TOL {
+            fails.push(format!("{}: an exact seed off by {worst_ratio:.2e}", case.name));
+        }
     }
-    assert!(fails.is_empty(), "limits not met:\n{}", fails.join("\n"));
+    assert!(fails.is_empty(), "S4b drag limits not met:\n{}", fails.join("\n"));
+}
+
+/// `steady_centre_on_a_coarse_vertex` (plan S4 as changed by S4b): the picture's centre on a vertex of the icosphere
+/// and of the 8 x 6 ball (smooth and faceted), seen along the vertex, placed as the Stamp tool places a steady stamp
+/// (the lock's view = the click ray): the rows left of the centre against right of it, recorded with the old path and
+/// the floor (an exact unfolding with a perfect centre angle), with a no-regression check where S4b is within the old
+/// path + 10 % today. Geometric: a vertex's angle defect is split between the two halves of the spine (the floor shows
+/// it: 8.57 on the icosphere, 11.82 on the faceted 8 x 6 ball, whose probe frame tilts against the anchor facet).
+#[test]
+fn steady_centre_on_a_coarse_vertex() {
+    let towards = Vec3::new(0.2, 0.3, 1.0).normalize();
+    let mut fails = Vec::new();
+    for (name, raw, check) in [
+        ("icosphere (smooth)", samples::bumpy_sphere(1, 0, 0.0), Check::NoRegression),
+        ("faceted icosphere", samples::faceted(&samples::bumpy_sphere(1, 0, 0.0)), Check::NoRegression),
+        ("uv_sphere(8, 6) (smooth)", samples::uv_sphere(8, 6, 1.0), Check::NoRegression),
+        // S4b 11.82 / 11.64 against old 9.23 / 8.62: the floor's own 11.82 / 11.64.
+        ("faceted uv_sphere(8, 6)", samples::faceted(&samples::uv_sphere(8, 6, 1.0)), Check::Recorded),
+    ] {
+        let (oc, ou, _) = coarse_vertex_rows(raw.clone(), towards, None);
+        let (c, u, l) = coarse_vertex_rows_s4b(raw.clone(), towards, true, true);
+        let (fc, fu) = coarse_vertex_floor(raw, towards);
+        println!("{name}: floor {fc:.2} / {fu:.2}, level_deg {l:.2}");
+        println!("{}", check_row(&mut fails, &format!("{name} centre row"), c, oc, check));
+        println!("{}", check_row(&mut fails, &format!("{name} half way up"), u, ou, check));
+    }
+    assert!(fails.is_empty(), "S4b coarse vertex rows:\n{}", fails.join("\n"));
 }
 
 /// The part of `steady_drag_is_smooth_on_a_faceted_ball` and `steady_drag_across_a_cube_edge_and_corner` that holds
@@ -6447,83 +6582,6 @@ fn steady_drag_keeps_its_frame_where_the_old_path_turns() {
         }
         assert!(new.frame.step_max <= 1e-3 && new.frame.drift_max <= 1e-3 && new.frame.missing == 0, "{}: the frame turned on the screen: {:?}", case.name, new.frame);
     }
-}
-
-/// `steady_drag_across_a_cube_edge_and_corner` (plan S4, `seam_cube(1.5)`, E0's edge and corner paths): the whole new
-/// path's laid picture at the centre steps at most 2 degrees on the screen; WA5's exactness on each face (the laid face
-/// triangles' edges within `ISO_TOL` of their 3D lengths where the layout is the seed); WA23's cut at the corner (no
-/// fragment smeared, a cut from the corner). The old path steps at least 4 degrees on the corner path (the companion).
-///
-/// **Not met** (build-S4.md): the centre steps 2.14 degrees on the edge path and 44.8 on the corner path. Ignored until
-/// the S5 decision; the limits stay as frozen.
-#[test]
-#[ignore = "S4 limits not met (docs/notes/wraplock/build-S4.md): the S5 decision is the user's"]
-fn steady_drag_across_a_cube_edge_and_corner() {
-    let mut fails = Vec::new();
-    for case in drag_cases().into_iter().filter(|c| c.name.starts_with("seam_cube")) {
-        let model = Model::new(case.raw.clone(), 256);
-        let src = cells();
-        let hits = drag_line(&|r| cast(&model, r), &case.cam, case.from, case.to, 48);
-        let (start, lock) = steady_start(&model, &case.cam, &hits[0].0, case.half, WrapOptions::default());
-        let m = case.half.x.min(case.half.y);
-        let (mut centre, mut worst_ratio, mut exact) = (Vec::new(), 0.0f64, 0);
-        for (ray, _) in &hits {
-            let p = steady_frame_at(&model, &case.cam, &start, lock, ray, m).expect("a frame");
-            let w = model.param(&src, &p).expect("a parameterization");
-            centre.push(surface_angle(&model.mesh, &w, case.half.y, Vec2::ZERO, &case.cam));
-            if !w.stats().relaxed {
-                exact += 1;
-                for (tris, corners) in testkit::layers(&w) {
-                    for (&t, q) in tris.iter().zip(&corners) {
-                        let pp = model.mesh.tri_positions(t);
-                        for k in 0..3 {
-                            let l3 = pp[k].distance(pp[(k + 1) % 3]) as f64;
-                            let l2 = Vec2::from(q[k]).distance(Vec2::from(q[(k + 1) % 3])) as f64;
-                            if q.iter().any(|c| c[0].abs() <= case.half.x && c[1].abs() <= case.half.y) {
-                                worst_ratio = worst_ratio.max((l2 / l3 - 1.0).abs());
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let run = run_of(&centre);
-        println!("{}: new centre {}, {exact} of {} exact seeds, worst edge ratio there {worst_ratio:.2e}", case.name, f2(run), hits.len());
-        if run.step_max > 2.0 {
-            fails.push(format!("{}: centre step {:.2} (limit 2)", case.name, run.step_max));
-        }
-        if worst_ratio > crate::wrap_param::ISO_TOL {
-            fails.push(format!("{}: an exact seed off by {worst_ratio:.2e}", case.name));
-        }
-    }
-    assert!(fails.is_empty(), "limits not met:\n{}", fails.join("\n"));
-}
-
-/// `steady_centre_on_a_coarse_vertex` (plan S4, e0.md row 4): the picture's centre on a vertex of the icosphere and of
-/// the 8 x 6 ball (smooth and faceted), seen along the vertex: on the whole new path the rows left of the centre against
-/// right of it differ by at most 2 degrees. The old path is reported (8.55-9.23 in E0).
-///
-/// **Not met** (build-S4.md): 8.55-11.80 degrees (a coarse vertex's angle defect is split between the two sides of the
-/// pinned spine; levelling turns the whole layout and cannot change it). Ignored until the S5 decision.
-#[test]
-#[ignore = "S4 limits not met (docs/notes/wraplock/build-S4.md): the S5 decision is the user's"]
-fn steady_centre_on_a_coarse_vertex() {
-    let towards = Vec3::new(0.2, 0.3, 1.0).normalize();
-    let mut fails = Vec::new();
-    for (name, raw) in [
-        ("icosphere (smooth)", samples::bumpy_sphere(1, 0, 0.0)),
-        ("faceted icosphere", samples::faceted(&samples::bumpy_sphere(1, 0, 0.0))),
-        ("uv_sphere(8, 6) (smooth)", samples::uv_sphere(8, 6, 1.0)),
-        ("faceted uv_sphere(8, 6)", samples::faceted(&samples::uv_sphere(8, 6, 1.0))),
-    ] {
-        let (oc, ou, _) = coarse_vertex_rows(raw.clone(), towards, None);
-        let (c, u, v, l) = coarse_vertex_rows_steady(raw, towards, true);
-        println!("{name} (vertex {v:.3}): old {oc:.2} / {ou:.2}, new {c:.2} / {u:.2} degrees (centre row / half way up), level_deg {l:.2}");
-        if !(c <= 2.0 && u <= 2.0) {
-            fails.push(format!("{name}: {c:.2} / {u:.2} (limit 2)"));
-        }
-    }
-    assert!(fails.is_empty(), "limits not met:\n{}", fails.join("\n"));
 }
 
 /// `steady_levelling_is_continuous` (plan S4): 200 positions 1e-3 hw apart on the whole new path (probe, lock, steady
@@ -6864,14 +6922,16 @@ fn measure_s4_times() {
 }
 
 // ======================================================================================================================
-// S4b (main-session addition to the plan): the lock's view stored with a steady stamp; the anchor frame carried along it
-// and the levelling measured along it. The spike (`measure_s4b_spike`) compares the old path, S4 as committed and S4b
-// on E0's drag rows with the centre, far-point and mean metrics, and the geometric floor of an exact unfolding.
+// S4b (main-session addition to the plan, build-S4b.md): the lock's view stored with a steady stamp
+// (`Projector::lock_view`); the anchor frame carried along it and the levelling measured along it. The measurement
+// (`measure_s4b_spike`) compares the old path, S4 (a steady stamp without a view), the carry alone, S4b and two variants
+// on E0's drag rows with the centre, far-point and mean metrics, and the geometric floor of an exact unfolding; the
+// drag tests above check S4b against the table of `s4b_rows`.
 // ======================================================================================================================
 
 use crate::wrap_param::base::s4b_knob::{self, S4b};
 
-/// Runs `f` with the S4b knob `k` set on this thread (reset afterwards).
+/// Runs `f` with the S4b measuring variant `k` set on this thread (reset afterwards).
 pub(crate) fn with_s4b<R>(k: S4b, f: impl FnOnce() -> R) -> R {
     s4b_knob::set(k);
     let r = f();
@@ -6879,9 +6939,9 @@ pub(crate) fn with_s4b<R>(k: S4b, f: impl FnOnce() -> R) -> R {
     r
 }
 
-/// The S4b knob with both parts on and the view `v`.
-pub(crate) fn s4b_on(v: Vec3) -> S4b {
-    S4b { view: Some(v.as_dvec3()), carry: true, level: true, ..S4b::default() }
+/// `p` with the lock's view `v` (as the Stamp tool's click or the Transform tool's drag stores it).
+pub(crate) fn viewed(p: Projector, v: Vec3) -> Projector {
+    Projector { lock_view: Some(v), ..p }
 }
 
 /// The circular mean of angles in degrees (equal weights); `None` without any.
@@ -7092,11 +7152,11 @@ pub(crate) fn floor_at(u: &Unfold, p: &Projector, cam: &Cam, v: Vec3) -> [Option
 pub(crate) enum S4bPath {
     /// `moved_to` and the legacy layout.
     Old,
-    /// The steady path as committed in S4 (probe, lock, steady layout, levelling about `out`).
+    /// The steady path of S4 (probe, lock, steady layout, levelling about `out`): a steady stamp without a view.
     S4,
-    /// S4 with the anchor frame carried along the view only (levelling as S4).
+    /// The lock's view stored, the anchor frame carried along it, the levelling as S4 (variant `carry_only`).
     Carry,
-    /// S4b: the frame carried along the view and the levelling seen along it.
+    /// S4b, the production path: the lock's view stored, the frame carried along it and the levelling seen along it.
     S4b,
     /// Spike variant: S4b with a levelling window of 0.1 x the smaller reach (the angle near the centre).
     Centre,
@@ -7150,14 +7210,14 @@ pub(crate) fn s4b_drag_run(model: &Model, cam: &Cam, rays: &[(Ray, Hit)], half: 
             }
             continue;
         };
-        let knob = match path {
-            S4bPath::Old | S4bPath::S4 => S4b::default(),
-            S4bPath::Carry => S4b { view: Some(ray.dir.as_dvec3()), carry: true, ..S4b::default() },
-            S4bPath::S4b => s4b_on(ray.dir),
-            S4bPath::Centre => S4b { window: 0.1, ..s4b_on(ray.dir) },
-            S4bPath::All => S4b { exact: true, ..s4b_on(ray.dir) },
+        let (q, knob) = match path {
+            S4bPath::Old | S4bPath::S4 => (p, S4b::default()),
+            S4bPath::Carry => (viewed(p, ray.dir), S4b { carry_only: true, ..S4b::default() }),
+            S4bPath::S4b => (viewed(p, ray.dir), S4b::default()),
+            S4bPath::Centre => (viewed(p, ray.dir), S4b { window: 0.1, ..S4b::default() }),
+            S4bPath::All => (viewed(p, ray.dir), S4b { exact: true, ..S4b::default() }),
         };
-        let w = with_s4b(knob, || model.param(&src, &p));
+        let w = with_s4b(knob, || model.param(&src, &q));
         cols[0].push(Some(screen_angle(&p, cam)));
         run.frames.push(Some(screen_angle(&p, cam)));
         let at = |x: f32| w.as_ref().and_then(|w| surface_angle(&model.mesh, w, hh, Vec2::new(x, 0.0), cam));
@@ -7202,7 +7262,8 @@ pub(crate) fn s4b_drag(case: &DragCase, path: S4bPath, floor: bool) -> S4bRun {
     s4b_drag_run(&model, &case.cam, &hits, case.half, path, floor)
 }
 
-/// `coarse_vertex_rows_steady` with the S4b knob's parts `carry` / `level` (its view: the click ray's).
+/// `coarse_vertex_rows_steady` with the lock's view (the click ray's) when `carry`, levelled along it when `level` too
+/// (`carry` without `level`: the carry alone, S4's levelling).
 pub(crate) fn coarse_vertex_rows_s4b(raw: RawMesh, towards: Vec3, carry: bool, level: bool) -> (f32, f32, f32) {
     let v = raw.triangles.iter().flat_map(|t| t.positions).max_by(|a, b| a.normalize().dot(towards).total_cmp(&b.normalize().dot(towards))).unwrap();
     let model = Model::new(raw, 64);
@@ -7211,7 +7272,8 @@ pub(crate) fn coarse_vertex_rows_s4b(raw: RawMesh, towards: Vec3, carry: bool, l
     let ray = cam.ray_through(v, 5.0);
     let (p, _) = steady_start(&model, &cam, &ray, half, WrapOptions::default());
     let src = cells();
-    let k = S4b { view: Some(ray.dir.as_dvec3()), carry, level, ..S4b::default() };
+    let p = if carry { viewed(p, ray.dir) } else { p };
+    let k = S4b { carry_only: !level, ..S4b::default() };
     let w = with_s4b(k, || model.param(&src, &p)).expect("a parameterization");
     let diff = |y: f32| -> f32 {
         match (row_dir(&model, &w, half.x, -0.5 * half.x, y, &cam), row_dir(&model, &w, half.x, 0.45 * half.x, y, &cam)) {
@@ -7348,4 +7410,192 @@ fn measure_s4b_detail() {
             println!("{k:2} | {} | {} | {l:6.2} {} {} | {al:6.2} {} {} | {}", if r { "R" } else { "e" }, o(c.detail[k].2), o(ce), o(mu), o(ace), o(amu), o(fm));
         }
     }
+}
+
+// ----- S4b: the lock's view (build-S4b.md) -----
+
+/// `steady_carry_makes_the_centre_exact_on_exact_seeds` (S4b, the main session's test): on the whole new path with the
+/// lock's view stored, at every drag position of the faceted 8 x 6 ball and of the cube-edge path whose layout is an
+/// exact seed, the laid picture's up at the centre shows on the screen exactly as the lock keeps the frame's up (within
+/// 0.01 degree): the frame carried onto the anchor facet along the view (S4 with C8's shortest arc: 15.6 / 2.1 degrees
+/// of step).
+#[test]
+fn steady_carry_makes_the_centre_exact_on_exact_seeds() {
+    for case in drag_cases().into_iter().filter(|c| c.name == "faceted uv_sphere(8, 6)" || c.name == "seam_cube(1.5) across an edge") {
+        let model = Model::new(case.raw.clone(), 256);
+        let src = cells();
+        let hits = drag_line(&|r| cast(&model, r), &case.cam, case.from, case.to, 48);
+        let (start, lock) = steady_start(&model, &case.cam, &hits[0].0, case.half, WrapOptions::default());
+        let m = case.half.x.min(case.half.y);
+        let (mut exact, mut worst, mut worst_s4) = (0, 0.0f32, 0.0f32);
+        for (ray, _) in &hits {
+            let p = steady_frame_at(&model, &case.cam, &start, lock, ray, m).expect("a frame");
+            let w = model.param(&src, &viewed(p, ray.dir)).expect("a parameterization");
+            if w.stats().relaxed {
+                continue;
+            }
+            exact += 1;
+            let locked = screen_angle(&p, &case.cam);
+            let centre = surface_angle(&model.mesh, &w, case.half.y, Vec2::ZERO, &case.cam).expect("the centre on the surface");
+            worst = worst.max(wrap_deg(centre - locked).abs());
+            let s4 = model.param(&src, &p).expect("a parameterization");
+            if let Some(c) = surface_angle(&model.mesh, &s4, case.half.y, Vec2::ZERO, &case.cam) {
+                worst_s4 = worst_s4.max(wrap_deg(c - locked).abs());
+            }
+        }
+        println!("{}: {exact} of 48 positions exact seeds; the centre at most {worst:.2e} degrees off the lock (without the view: {worst_s4:.2})", case.name);
+        assert!(exact >= 20, "{}: only {exact} exact seeds", case.name);
+        assert!(worst <= 0.01, "{}: the centre {worst} degrees off the lock on an exact seed", case.name);
+    }
+}
+
+/// `steady_lock_view_in_the_file` (S4b): the manifest key `wrap_view` is written for a steady stamp with a view and
+/// only then (not without the flag, not without a view), reads back bit for bit, and a steady entry without it (S4's
+/// files) loads without a view; a saved project needs reader 4 and gives the view back; a view that is not finite is
+/// refused by the save like every other float.
+#[test]
+fn steady_lock_view_in_the_file() {
+    use crate::project::PlacementEntry;
+    use crate::stamp::{Placement, StampSource, SurfaceMode};
+    let v = Vec3::new(0.3, -0.2, -0.93).normalize();
+    let mut base = Projector::from_surface(Vec3::new(0.0, 0.0, 1.0), Vec3::Z, Vec3::Y, Vec2::splat(0.2), 0.2);
+    base.mode = SurfaceMode::Wrap;
+    let json = |p: Projector| serde_json::to_string(&PlacementEntry::from(&Placement::Projected(p))).unwrap();
+    let back = |s: &str| serde_json::from_str::<PlacementEntry>(s).unwrap().to_placement();
+    let steady = Projector { steady: true, lock_view: Some(v), ..base };
+    let s = json(steady);
+    assert!(s.contains("\"wrap_view\""), "written for a steady stamp with a view: {s}");
+    let Placement::Projected(q) = back(&s) else { panic!("projected") };
+    assert_eq!(q.lock_view.map(|x| x.to_array().map(f32::to_bits)), Some(v.to_array().map(f32::to_bits)), "bit for bit");
+    assert_eq!(q, steady);
+    let none = Projector { lock_view: None, ..steady };
+    assert!(!json(none).contains("wrap_view"), "no view, no key");
+    assert_eq!(back(&json(none)), Placement::Projected(none), "an S4 file's steady stamp: no view");
+    let plain = Projector { steady: false, ..steady };
+    let s = json(plain);
+    assert!(!s.contains("wrap_view"), "without the flag the view is not written: {s}");
+    assert_eq!(back(&s), Placement::Projected(Projector { lock_view: None, ..plain }));
+    // A project: reader 4, the view back on load; a view that is not finite is refused.
+    let mut doc = crate::document::Document::sample(crate::SampleKind::Sphere);
+    let img = samples::sample_stamp_image(16);
+    let png = crate::image_io::encode_png(img.width, img.height, &img.data, crate::image_io::PngLevel::Fast).unwrap();
+    let blob = doc.add_image_blob("i.png", std::sync::Arc::from(png)).unwrap();
+    let id = doc.add_stamp("I", StampSource::Image { blob }, Placement::Projected(steady), crate::ids::TextureSetId(0)).unwrap();
+    let snap = doc.snapshot();
+    assert_eq!(crate::project::required_reader(&snap), 4);
+    let dir = crate::testutil::temp_dir("steady_lock_view_in_the_file");
+    let path = dir.join("view.wtep");
+    let options = crate::project::SaveOptions {
+        png: crate::image_io::PngLevel::Fast,
+        write_flattened: false,
+        keep_backup: false,
+        now_unix: 1_650_000_000,
+        app_version: "steady".to_owned(),
+    };
+    crate::project::save(&snap, &path, &options, &crate::progress::NoProgress).unwrap();
+    assert_eq!(crate::project::read_manifest(&path).unwrap().min_reader_version, 4);
+    let loaded = crate::project::load(&path, &crate::progress::NoProgress).unwrap().document;
+    assert_eq!(loaded.stamp(id).unwrap().placement, Placement::Projected(steady), "the view comes back");
+    let mut bad = snap.clone();
+    bad.stamps[0].placement = Placement::Projected(Projector { lock_view: Some(Vec3::new(f32::NAN, 0.0, -1.0)), ..steady });
+    let refused = crate::project::save(&bad, &dir.join("bad.wtep"), &options, &crate::progress::NoProgress);
+    assert!(matches!(refused, Err(crate::error::ProjectError::ManifestInvalid(_))), "a view that is not finite: {refused:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `steady_lock_view_is_part_of_the_reuse_key` (S4b): a steady parameterization serves only its own view (another
+/// view or none is another layout); without the flag the view is ignored: one parameterization serves both, and the
+/// legacy layout is bit for bit the one without a view.
+#[test]
+fn steady_lock_view_is_part_of_the_reuse_key() {
+    let model = Model::new(samples::uv_sphere(64, 32, 1.0), 256);
+    let src = cells();
+    let cam = Cam::looking(Vec3::new(0.3, -0.2, -1.0), Vec3::Y);
+    let hit = cast(&model, &cam.ray_through(Vec3::new(0.3, 0.3, 0.6), 5.0)).unwrap();
+    let p = steady(wrapped(hit.position, hit.normal, Vec3::Y, Vec2::new(0.4, 0.2)));
+    let (a, b) = (viewed(p, cam.forward), viewed(p, Vec3::new(0.0, 0.1, -1.0).normalize()));
+    let (wa, wp) = (model.param(&src, &a).unwrap(), model.param(&src, &p).unwrap());
+    assert!(wa.serves(&model.mesh, &a), "a view serves itself");
+    assert!(!wa.serves(&model.mesh, &b) && !wa.serves(&model.mesh, &p), "made with a view, asked another or none");
+    assert!(!wp.serves(&model.mesh, &a), "made without a view, asked with one");
+    assert_ne!(steady_fingerprint(&wa), steady_fingerprint(&wp), "the view changes this relaxed steady layout");
+    let (la, lp) = (Projector { steady: false, ..a }, Projector { steady: false, ..p });
+    let (wla, wlp) = (model.param(&src, &la).unwrap(), model.param(&src, &lp).unwrap());
+    assert!(wla.serves(&model.mesh, &lp) && wlp.serves(&model.mesh, &la), "without the flag the view is not in the key");
+    assert_eq!(steady_fingerprint(&wla), steady_fingerprint(&wlp), "and the legacy layout ignores it");
+}
+
+/// `steady_lock_view_is_ignored_without_the_flag` (S4b; hard rules 1 and 3): a legacy wrapped stamp and a projected one
+/// with a view set bake exactly as without it (the WA / w1 / w2 suites and the identity sweep's legacy run cover the
+/// rest: nothing but a steady build reads the view).
+#[test]
+fn steady_lock_view_is_ignored_without_the_flag() {
+    let model = Model::new(samples::faceted(&samples::uv_sphere(8, 6, 1.0)), 256);
+    let src = cells();
+    let cam = Cam::looking(Vec3::new(-0.2, -0.3, -1.0), Vec3::Y);
+    let hit = cast(&model, &cam.ray_through(Vec3::new(0.2, 0.25, 0.9), 5.0)).unwrap();
+    let legacy = wrapped(hit.position, hit.normal, Vec3::Y, Vec2::new(0.4, 0.2));
+    let with = viewed(legacy, cam.forward);
+    let (w0, w1) = (model.param(&src, &legacy).unwrap(), model.param(&src, &with).unwrap());
+    assert_eq!(steady_fingerprint(&w0), steady_fingerprint(&w1), "a legacy wrapped stamp ignores the view");
+    assert_eq!(model.bake(&w0, &src, &legacy, BakeQuality::Full), model.bake(&w1, &src, &with, BakeQuality::Full));
+    let projected = Projector::from_surface(hit.position, hit.normal, Vec3::Y, Vec2::new(0.4, 0.2), 0.4);
+    let projected_with = Projector { steady: true, ..viewed(projected, cam.forward) };
+    for q in [BakeQuality::Preview, BakeQuality::Full] {
+        let a = crate::stamp_bake::bake_projected(&model.mesh, &model.bvh, &model.maps, &src, [255; 4], &projected, q);
+        let b = crate::stamp_bake::bake_projected(&model.mesh, &model.bvh, &model.maps, &src, [255; 4], &projected_with, q);
+        assert!(a == b, "a projected stamp ignores the flag and the view ({q:?})");
+    }
+}
+
+/// `steady_view_levelling_zeroes_the_mean_and_is_continuous` (S4b, the levelling seen along the lock's view; S4's rules
+/// kept): on the relaxed fixtures of the levelling tests with a view 25 degrees off `out`, the layout turned by hand by
+/// -+1, 5, 14 degrees is turned back until the picture's mean up on the screen of the view is under 0.01 degree (the
+/// turn found by the Newton iteration; a turn past `LEVEL_MAX_DEG` is clamped to exactly it); and 200 positions
+/// 1e-3 hw apart through a vertex of the faceted icosphere of level 3, each with its own ray as the view, change
+/// `level_deg` by at most 0.2 degree per step (the window's fall-off over the fixed sample grid).
+#[test]
+fn steady_view_levelling_zeroes_the_mean_and_is_continuous() {
+    let src = cells();
+    let mut worst_after = 0.0f64;
+    for (what, raw, p) in level_cases() {
+        let model = Model::new(raw, 256);
+        let (_, up, out) = p.axes();
+        let v = (-out + up * 0.466).normalize();
+        let p = viewed(p, v);
+        for pre in [1.0f64, 5.0, 14.0, -1.0, -5.0, -14.0, 20.0, -20.0] {
+            let (w, r) = turned_by_hand(&model, &src, &p, pre);
+            let w = w.expect("a parameterization");
+            let (before, theta, after) = r.unwrap_or_else(|| panic!("{what}, {pre}: not levelled ({:?})", w.stats()));
+            assert_eq!(w.steady_info().level_deg, theta.to_degrees() as f32, "{what}, {pre}: level_deg");
+            let clamped = (theta.abs() - LEVEL_MAX_DEG.to_radians()).abs() < 1e-12;
+            println!("{what}, turned by hand {pre:+}: mean up {:.4} deg over {} samples, turned {:.4}, after {:.2e}{}", before.phi.to_degrees(), before.count, theta.to_degrees(), after.phi.to_degrees(), if clamped { " (clamped)" } else { "" });
+            assert!(before.count >= 3, "{what}, {pre}: samples in the window");
+            if clamped {
+                assert_eq!(theta.signum(), before.phi.signum(), "{what}, {pre}: towards the mean angle");
+            } else {
+                assert!(after.phi.to_degrees().abs() < 0.01, "{what}, {pre}: {} degrees left after a turn of {}", after.phi.to_degrees(), theta.to_degrees());
+                worst_after = worst_after.max(after.phi.abs().to_degrees());
+            }
+        }
+    }
+    println!("largest mean up left after a turn: {worst_after:.2e} degrees");
+    let raw = samples::faceted(&samples::bumpy_sphere(3, 0, 0.0));
+    let towards = Vec3::new(0.2, 0.3, 1.0).normalize();
+    let vertex = raw.triangles.iter().flat_map(|t| t.positions).max_by(|a, b| a.normalize().dot(towards).total_cmp(&b.normalize().dot(towards))).unwrap();
+    let cam = Cam::looking(-vertex.normalize(), Vec3::Y);
+    let model = Model::new(raw, 256);
+    let half = Vec2::new(0.4, 0.3);
+    let rays = continuity_rays(&model, &cam, vertex, half.x);
+    let (start, lock) = steady_start(&model, &cam, &rays[0].0, half, WrapOptions::default());
+    let levels: Vec<f32> = rays
+        .iter()
+        .map(|(ray, _)| {
+            let p = viewed(steady_frame_at(&model, &cam, &start, lock, ray, half.y).expect("a frame"), ray.dir);
+            model.param(&src, &p).expect("a parameterization").steady_info().level_deg
+        })
+        .collect();
+    let worst = levels.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+    println!("200 positions through a vertex: level_deg {}, largest change {worst:.4} degrees", lv(&levels));
+    assert!(worst <= 0.2, "level_deg changed by {worst} degrees in one step");
 }

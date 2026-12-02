@@ -841,12 +841,14 @@ fn placement_fields(
     let wrapped = matches!(placement, Placement::Projected(pr) if pr.mode == SurfaceMode::Wrap);
     if let Placement::Projected(pr) = placement {
         let final_edit = |p: Projector| AppAction::UpdateStampPlacement(id, Placement::Projected(p), wte_core::Commit::Final);
+        // S4b: the lock's view is kept only with the flag (the file writes it only then), so a stamp unticked and
+        // ticked again lays as after a reload: without a view until its next drag.
         if let Some(mode) = mode_selector(ui, pr.mode) {
             let steady = if mode == SurfaceMode::Wrap { steady_default } else { pr.steady };
-            actions.push(final_edit(Projector { mode, steady, ..pr }));
+            actions.push(final_edit(Projector { mode, steady, lock_view: pr.lock_view.filter(|_| steady), ..pr }));
         }
         if let Some(steady) = steady_control(ui, pr.mode, pr.steady) {
-            actions.push(final_edit(Projector { steady, ..pr }));
+            actions.push(final_edit(Projector { steady, lock_view: pr.lock_view.filter(|_| steady), ..pr }));
         }
         if let Some(wrap) = wrap_option_controls(ui, pr.mode, pr.wrap, probe) {
             actions.push(final_edit(Projector { wrap, ..pr }));

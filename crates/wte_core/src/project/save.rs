@@ -145,7 +145,8 @@ pub fn required_reader(snapshot: &DocumentSnapshot) -> u32 {
         .any(|s| matches!(s.source, StampSource::Sticker { .. }) || !s.styles.is_default())
         || !saved_stickers(snapshot).is_empty()
         || has_layer_links(snapshot);
-    // Steady wrap (STEADY_WRAP_PLAN 2.1): an older build would drop the flag on its next save.
+    // Steady wrap (STEADY_WRAP_PLAN 2.1): an older build would drop the flag on its next save (and S4b's `wrap_view`,
+    // written only with the flag).
     let uses_steady = snapshot.stamps.iter().any(|s| matches!(&s.placement, Placement::Projected(p) if p.steady));
     if uses_stickers || uses_steady {
         return 4;
@@ -177,6 +178,10 @@ fn stamp_floats(stamp: &StampObject) -> Vec<(&'static str, f32)> {
             out.push(("the back depth", p.depth_back));
             out.push(("the start angle", p.angle_start_deg));
             out.push(("the end angle", p.angle_end_deg));
+            // Steady wrap S4b: the lock's view, written only for a steady stamp (`wrap_view`).
+            if let Some(v) = p.lock_view.filter(|_| p.steady) {
+                out.extend(v.to_array().map(|x| ("the view direction", x)));
+            }
         }
         Placement::Uv(p) => {
             out.extend(p.center_px.to_array().map(|v| ("the centre", v)));

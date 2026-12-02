@@ -214,15 +214,18 @@ layout); each package adds its part here and in the sections it names.
   measure under 0.25 degree), and the steps come from elsewhere: the anchor triangle's tilt against the probe's averaged
   normal, seen obliquely (the plan's C8 rule), the unfolding across facets, and a vertex's angle defect split by the
   pinned spine. The S5 decision (plan 5 S5: over 2 x a limit = stop and ask) is the user's.
-- **S4b outcome (2026-12-01, `docs/notes/wraplock/build-S4b.md`, not built):** the main session's S4b (store the lock's
-  view with a steady stamp, carry the anchor frame onto the anchor facet along it, level along it at fixed picture
-  points) was spiked with test knobs only. The carry works (the centre's screen angle equals the lock on every exact
-  seed; the cube edge 2.14 -> 0.00, the faceted ball's centre 15.6 -> 4.5), but the go condition (centre **and** windowed
-  mean steady on the faceted ball, the icosphere, the rough field and the smooth control) is out of reach of any
-  levelling rule: on facets the centre's and the window's angle on the screen differ by an amount set by the laid
-  picture's shape, which a rigid turn does not change (faceted ball: at least 7.6 degrees either way; smooth control
-  1.5 against its 1-degree limit), and exact seeds (33 of the ball line's 48 positions) carry the exact unfolding's
-  mean, which drifts 9.7 degrees. Production code is unchanged; the decision is the main session's.
+- **S4b, the lock's view (2026-12-01, a main-session addition, `docs/notes/wraplock/build-S4b.md`):** a steady stamp
+  stores the view its lock was made along (`Projector::lock_view`: the click's ray, or the ray of a drag's last frame;
+  manifest key `wrap_view`, only with `wrap_steady`). Its layout carries the frame onto the anchor facet along that view
+  (instead of C8's shortest arc: the picture's up at the centre then shows on the screen exactly as the lock keeps it, on
+  every exact seed; the cube edge's centre steps 0.00 instead of 2.14) and levels the picture's mean up as seen along it
+  at a fixed grid of picture points (so it acts on coarse meshes too). Against the old path the mean up near the centre
+  drifts 2-16 x less on E0's drags (faceted 8 x 6 ball 15.45 -> 7.62 degrees, icosphere 17.84 -> 6.24, rough field 6.24
+  -> 2.71, smooth control 10.41 -> 0.63). The plan's 2-degree limits are not reachable on facets (the centre's and the
+  window's angle differ by the laid picture's shape, which no turn changes; exact seeds carry the exact unfolding's
+  mean): the limits are the measured values + 15 % where the old path is at least 1.5 x them, else no regression
+  against the old path; far points, the cube corner and coarse vertices are geometric and recorded. A steady stamp
+  without a view (made before S4b) keeps S4's layout. Main-session decision, S5 not built.
 - **Not yet**: islands larger than a fifth of the picture's footprint, parts running out of the base
   fit's capsule (a rod taller than about 2.4 x the picture's half size, a ledge) and a thin text line over a tall rod
   (the base fit refused) keep the legacy layout (D6, D8). The Rotation number, the text curve-point drag, the sticker
@@ -557,7 +560,7 @@ A4 = `app-panels`, A5 = `app-dialogs`, A6 = `app-selftest`.
 | `wrap_tests.rs` | round 6 A | the acceptance tests WA1-WA12, WA15-WA19 of the round-6 plan and (round 8) WA4 / WA4b, WA20-WA27, WA29 (round 9) WA31-WA34, WA36, WA37 and `r8_quality_survey` (test-only module) |
 | `wrap_stable_tests.rs` | stable (w1, w2) | the regression tests of the wrap correctness fixes after round 9 (`w1_*`, `w2_*`; a child module of `wrap_tests.rs`, test-only) |
 | `footprint.rs` | steady wrap S1 | the footprint probe (5.12, STEADY_WRAP_PLAN 3.2): `FootprintProbe`, `PROBE_*`, `Document::footprint_probe` |
-| `wrap_base.rs` | steady wrap S2, S3, S4 | child module `wrap_param::base`: the base fit (`BaseFit`, `base_fit`), the islands' detection (`Features`, `features`), whether the legacy anchor's part is small (`part_inside_capsule`, `part_vertices`), the steady anchor (`nearest_anchor`, off pressed triangles); S3: the separate small parts (`ProjPart`, `projected_parts`), the pressing (`Pressing`, `press`, `embed`) and the projection (`project_part`); S4: levelling (`LevelAngle`, `level_angle`, `level_turn`, `turn_layout`, `level`); test builds only, the S4b spike (`oblique_axes`, `ViewLevel`, `level_view`, `s4b_knob`, build-S4b.md); the `BASE_*` / `ISLAND_*` / `BLUR_*` / `TUKEY_C` / `EMBED_*` / `LEVEL_*` constants (6.5a "Steady wrap", STEADY_WRAP_PLAN 3.3-3.6) |
+| `wrap_base.rs` | steady wrap S2, S3, S4 | child module `wrap_param::base`: the base fit (`BaseFit`, `base_fit`), the islands' detection (`Features`, `features`), whether the legacy anchor's part is small (`part_inside_capsule`, `part_vertices`), the steady anchor (`nearest_anchor`, off pressed triangles); S3: the separate small parts (`ProjPart`, `projected_parts`), the pressing (`Pressing`, `press`, `embed`) and the projection (`project_part`); S4: levelling (`LevelAngle`, `level_angle`, `level_turn`, `turn_layout`, `level`); S4b: the anchor frame carried along the lock's view (`oblique_axes`) and the levelling seen along it (`ViewLevel`, `level_view`; test builds: the measuring variants `s4b_knob`); the `BASE_*` / `ISLAND_*` / `BLUR_*` / `TUKEY_C` / `EMBED_*` / `LEVEL_*` constants (6.5a "Steady wrap", STEADY_WRAP_PLAN 3.3-3.6) |
 | `wrap_steady_tests.rs` | steady wrap E0, S1, S2, S3, S4, S4b | the steady wrap tests and their harness (`steady_*`, ignored `measure_e0_*` / `measure_s1_*` / `measure_s2*` / `measure_s3_*` / `measure_s4_*` / `measure_s4b_*`, `perf_steady_*`; test-only, 9.1) |
 | `doc_stamps.rs` | C4; round 6 A; stickers P3a | stamp/text commands on `Document`, source mip cache, `stamp_at`; round 6: the wrap dispatch of `bake_and_apply`, `ensure_wrap_param`, `stamp_wrap_*`, `stamp_ink_area`; P3a: sticker sources, the styled picture path of every bake (`bake_picture`, `derived_job_picture`), the bake placement at every bake / wrap call site, `job_inputs_current` |
 | `text/mod.rs` | S | `TextSpec` (with `fx: TextFx`), `FontRef`, `TextAlign`, `Outline`, `TextLayout`, `PlacedGlyph`; round 4: `TextFx`, `Gap`, `Warp`, `WarpStyle`, `TextPath`, `PathShape`, `TextFrame`, `RasterQuality`, `TextRaster`, the limits (`GAP_MIN_EM` ... `MAX_STYLED_PIXELS`), `TextSpec::new`/`sanitize_fx`/`floats`/`floats_mut`/`differs_only_in_spacing` (complete + tests) |
@@ -1774,6 +1777,10 @@ pub struct Projector {
     pub steady: bool,                 // steady wrap (STEADY_WRAP_PLAN 2.1): used only in Wrap, kept (and ignored) in
                                       // Project; false in `from_surface`, in files without `wrap_steady` and for every
                                       // stamp made before 0.4.0; part of the wrap reuse key (6.5a "Reuse")
+    pub lock_view: Option<Vec3>,      // steady wrap S4b: the lock's view (the ray to the picture's centre at the click
+                                      // or a drag's last frame); used only with `steady` (then in the reuse key);
+                                      // None in `from_surface`, for older steady stamps (S4's layout) and every other
+                                      // stamp; manifest `wrap_view`, written only with `steady`
 }
 
 /// Round 6: how a 3D stamp reaches the surface. `from_surface` gives Project.
@@ -1958,7 +1965,8 @@ pub struct WrapQuality { pub ink_area: f32, pub dup: f32, pub scatter: f32, pub 
 // (CG steps per global solve), STEADY_ARAP_STOP 5e-4 (over two steps), STEADY_CG_BUDGET 900 (1.25 x the legacy 12 x 60),
 // STEADY_ANDERSON_M 5 (`wrap_relax.rs`, pub). Steady wrap S4 (`wrap_base.rs`, re-exported): LEVEL_WINDOW 0.5 (x the
 // smaller bucketed reach), LEVEL_MIN_DEG 0.25 (no turn at or below it; the turn ramps up to the whole mean angle at twice
-// it), LEVEL_MAX_DEG 15.
+// it), LEVEL_MAX_DEG 15. Steady wrap S4b: LEVEL_GRID 8 (sample points per window radius of the levelling seen along the
+// lock's view).
 // WrapParam::src_size(), texel_world(): the inputs it was made for.
 /// None when the projector is unusable (non-finite, zero size, empty source) or no triangle lies within reach.
 pub fn wrap_param(mesh: &MeshData, bvh: &Bvh, maps: &[Arc<TexelMap>], src_size: [u32; 2], p: &Projector) -> Option<WrapParam>;
@@ -1971,7 +1979,7 @@ impl WrapParam {
     pub fn stats_for(&self, p: &Projector) -> WrapStats;
     pub fn stats_for_src(&self, p: &Projector, src_size: [u32; 2]) -> WrapStats;
     /// Same mesh Arc, origin and rotation bit-equal, same spine axis and options, same bucketed reach and (round 9)
-    /// the same front stop (6.5a "Reuse"); steady wrap: the same `Projector::steady`.
+    /// the same front stop (6.5a "Reuse"); steady wrap: the same `Projector::steady` (and, steady, `lock_view`, S4b).
     pub fn serves(&self, mesh: &Arc<MeshData>, p: &Projector) -> bool;
     /// Steady wrap (STEADY_WRAP_PLAN 2.1): what the steady path did (the default for a legacy build); the flag of the
     /// placement it was made for; S2: the case (`None` for a legacy build) and the `steady: case X: ...` log text
@@ -4948,7 +4956,8 @@ first; one layer takes the single-layer path.
 is the same; the coordinates depend on the reach, so equal buckets make a reused and a fresh parameterization
 bit-identical. A scale that stays in the reach bucket (0-25 % to spare), a tint, a flip, a text edit that keeps the axis
 and the bucket, and every Final after a Preview reuse it; a move or a turn recomputes. Steady wrap: `Projector::steady`
-is part of the key (`serves_with` compares it by hand: it is not in `WrapOptions`); every size of the steady path comes
+is part of the key (`serves_with` compares it by hand: it is not in `WrapOptions`), and with it `lock_view` (S4b; bits,
+ignored without the flag); every size of the steady path comes
 from the bucketed reach, and a hole offset is a function of the key (S3: the reach and stop are not grown by it)
 (`steady_reuse_equals_fresh_within_the_bucket`, `steady_reuse_equals_fresh_with_an_island`).
 
@@ -5056,6 +5065,22 @@ layout). f64, serial, ascending triangle id.
   along)))`. Every stored corner and every seam-edge end is turned by `theta` about (0, 0): lengths, areas, depths,
   flips and the centre are unchanged (`edge_pts` are seed positions and stay, plan C3). `SteadyInfo::level_deg` =
   `theta`. f64, serial, stored-triangle order; every size from the bucketed reach (reuse stays exact).
+- **S4b: the lock's view (`Projector::lock_view`, `v`, normalised; build-S4b.md).** Only for a steady stamp with a view
+  (without one: S4 above, bit for bit). (a) **The anchor frame** (step 2, and the steady anchor's offset of 3.4 step 4)
+  is carried onto the anchor triangle's plane along `v` instead of the shortest arc: `up_a = up - v (up . nu) / (v .
+  nu)` normalised, `right_a = up_a x nu` (`wrap_base::oblique_axes`; the right instead when the up points along the
+  view; the shortest arc where `|v . nu| < LOCK_MIN_FACING`). `up` is itself the lock's direction carried along the
+  drag's ray (`moved_locked`), so the picture's up at the centre shows on the screen of `v` exactly as the lock keeps
+  it, whichever facet the anchor lies on; an exact seed keeps it at the centre. (b) **The levelling** measures, instead
+  of the map's rotation about `out`, the picture's up on the screen of `v` (the plane perpendicular to `v`, against the
+  frame's up seen there) at a fixed grid of picture points (`LEVEL_GRID` per window radius, the window as S4's; each
+  point through the layout's own picture -> surface map: the first stored laid, unpressed, view-facing triangle that
+  contains it), weighted by picture area x S4's fall-off x the triangle's facing of `-v`; S4's skip, ramp and clamp
+  apply; the turn that zeroes the angle is found by a Newton iteration (at most 16 steps; the screen is not conformal
+  to the layout); exact seeds, several turns and closed spines are never turned, as in S4 (`wrap_base::level_view`).
+  The angles near the centre and over the window differ on facets by an amount set by the laid picture's shape (a flat
+  picture shows another up on each facet seen at another tilt): no turn changes it, so the levelling serves the mean,
+  the user's perceived angle, and the carry keeps exact seeds' centres.
 
 
 **Round 8 (`wrap_relax.rs`, a child module of `wrap_param.rs`; plan R8 2-3): the picture lies once, whole and smooth.**
@@ -6168,7 +6193,10 @@ pub enum PlacementEntry {
                 // steady wrap (STEADY_WRAP_PLAN 2.1; format 4, no version change): Projector::steady, written only
                 // when true; absent = off (every stamp of an older file). An older stickers build ignores the key
                 // and drops the flag when it saves (no such build was released, D11).
-                #[serde(default, skip_serializing_if = "is_false")] wrap_steady: bool },
+                #[serde(default, skip_serializing_if = "is_false")] wrap_steady: bool,
+                // steady wrap S4b (format 4, no version change): Projector::lock_view, written only for a steady
+                // stamp that has one; absent = None (S4's layout). Older stickers builds ignore it.
+                #[serde(default, skip_serializing_if = "Option::is_none")] wrap_view: Option<[f32; 3]> },
     Uv { set: TextureSetId, center_px: [f32; 2], size_px: [f32; 2], rotation: f32 /* radians, UvPlacement.rotation verbatim */,
          flip_x: bool, flip_y: bool, clip_to_islands: bool },
 }
@@ -6265,6 +6293,8 @@ manifest like any malformed field.
 - Steady wrap (STEADY_WRAP_PLAN S1): `wrap_steady` is a placement key of format 4 (no `FORMAT_VERSION` change, no
   migration step); the three frozen fixtures open with every stamp's flag off and the v3 fixture re-saves to the same
   manifest bytes as before the flag (`steady_old_files_open_off`, `E0_V3_RESAVE_MANIFEST`).
+- Steady wrap S4b: `wrap_view` is a placement key of format 4, written only together with `wrap_steady` (so
+  `required_reader` is 4 whenever it is written; no change to the rule); the save's float check covers it.
 - Stickers S2: the live PNG copies and the watched folder live in `ui_state` too (`live_copies`, `watch_folder`, written
   only while used). No version change: older builds ignore the keys; `required_reader` is unchanged.
 - objects-tabs (1.9): the names of the hidden objects live in `ui_state` (`UiState::hidden_objects`, written only when
@@ -7798,7 +7828,8 @@ the line).
 **Steady wrap (STEADY_WRAP_PLAN 2.2, 3.1, 3.2; package S1).** *Stamp / Text*: in Wrap with `tools.stamp.steady` the new
 projector is built on the footprint probe's origin and normal instead of the hit's (`tools::steady_frame(doc, xf, ray,
 m)`, `m` = the smaller of the tool's half sizes; the probe of the cursor ray with the camera's right and up), and gets
-`steady = true`; a Project stamp never gets the flag (a plain projected project keeps its `min_reader_version`). The hover
+`steady = true` and the click's ray as its lock's view (`lock_view`, S4b); a Project stamp never gets the flag or a view
+(a plain projected project keeps its `min_reader_version`). The hover
 outline is built by the same `StampPlaceTool::projector`, so hover, click and a drag of zero length agree; a text's
 anchor shift (`anchored`) applies after the probe. With the cursor on a small raised part the outline and the stamp sit
 at the part's foot (C7). *Transform*: the body drag of a **wrapped** stamp (steady or not, D3) is screen-locked: at the
@@ -7806,14 +7837,16 @@ press `TransformTool::start` takes `Drag::lock = Lock { s, from_right, m }` (`lo
 gizmo's centre, `w0 = a - v0 (a . f) / (v0 . f)` of the start frame's up `a`, `s = (w0 . cr, w0 . cu)` normalised; the
 right instead when the up points along the view; `m` from `Document::bake_placement`); each drag frame casts the ray at
 the cursor plus the grab offset, takes the probe's origin and normal (steady) or the hit's (not steady) and returns
-`start.moved_locked(position, normal, cr s.x + cu s.y, ray.dir)` (`moved_locked_right` with `from_right`); no hit = no
+`start.moved_locked(position, normal, cr s.x + cu s.y, ray.dir)` (`moved_locked_right` with `from_right`; a steady
+stamp stores `ray.dir` as its `lock_view`, S4b: each Preview its own, the Final the last frame's); no hit = no
 move (as before); `None` (edge-on) = the last good frame (`d.current`); the press position itself returns the start
 placement (a click without motion is no edit). The depth auto-fit, the Previews and the one Final, Esc and the wheel are
 as before. Projected stamps: the existing lines, verbatim (`moved_to`). *Panel*: `tool_options::steady_control` draws the
 checkbox "Steady wrap" (hover `STEADY_HOVER`: "Keeps the picture's angle while you drag it and lays it around small
 raised parts instead of over them. Off: the layout of earlier versions.") directly under the mode selector:
 `tool_surface_options` (the tools; no action) and `placement_fields` of a selected 3D stamp (one `UpdateStampPlacement`
-Final per click; Project -> Wrap sets `steady` to the tools' setting in the same edit, Wrap -> Project keeps it; greyed
+Final per click; Project -> Wrap sets `steady` to the tools' setting in the same edit, Wrap -> Project keeps it; an edit
+that turns the flag off drops `lock_view` (the file writes it only with the flag, S4b); greyed
 out in Project with "Used in Wrap mode"; disabled with the other fields on a locked stamp). A selected steady stamp whose
 `stamp_wrap_steady` reports `islands > 0` gets the weak line "Pressed over 1 small raised part" / "Pressed over N small
 raised parts" (`tool_options::pressed_text`) after the wrap stats lines (none in S1: the layout does not press yet).
@@ -11282,14 +11315,24 @@ fresh build, 1 and 8 threads equal), `steady_closed_spines_and_overlap_are_not_l
 WA3, WA32's sample helix with and without Overlap: no levelling, the flag-off layout),
 `steady_drag_keeps_its_frame_where_the_old_path_turns` (the old path's centre steps >= 2 L on the faceted ball, the rough
 field and the cube corner; the new path's frame keeps its screen angle). Ignored, their frozen limits **not met**
-(build-S4.md; the S5 decision is the user's): `steady_drag_is_smooth_on_a_faceted_ball`,
-`steady_drag_across_a_cube_edge_and_corner`, `steady_centre_on_a_coarse_vertex`. Ignored measurements
+(build-S4.md) at the time: `steady_drag_is_smooth_on_a_faceted_ball`, `steady_drag_across_a_cube_edge_and_corner`,
+`steady_centre_on_a_coarse_vertex` (rewritten by S4b, below). Ignored measurements
 `measure_s4_drag`, `measure_s4_drag_detail`, `measure_s4_continuity`, `measure_s4_times`.
-S4b spike (a main-session addition, **blocked**, build-S4b.md; test builds only: `wrap_base::s4b_knob` and the
-prototypes it switches): ignored `measure_s4b_spike` (E0's drag rows on the old path, S4, S4 with the anchor frame
-carried along the lock's view, S4b and two variants: frame, centre, far points, the new windowed mean of the picture's up
-and x on the screen, the geometric floor of an exact facet unfolding with a perfect centre angle, the centre-minus-mean
-difference no levelling changes, the coarse vertex rows) and `measure_s4b_detail` (per position of the faceted balls).
+S4b (the lock's view, build-S4b.md; the main session's limits of 2026-12-01: the measured S4b value x 1.15 rounded up
+to 0.1 degree where the old path is at least 1.5 x it, else no regression against the old path; geometric rows
+recorded): S4's three drag tests rewritten and un-ignored (`s4b_rows`, `Check`): `steady_drag_is_smooth_on_a_faceted_ball`
+(the faceted 8 x 6 ball, the faceted icosphere, the rough field, the smooth control: the windowed mean up and the centre,
+step and drift; far points recorded with a no-regression check where it holds), `steady_drag_across_a_cube_edge_and_corner`
+(the edge within the 0.5-degree floor, WA5's exactness on exact seeds; the corner recorded),
+`steady_centre_on_a_coarse_vertex` (old, S4b and the floor's rows recorded; no regression where it holds);
+`steady_carry_makes_the_centre_exact_on_exact_seeds` (the faceted ball and the cube edge: the centre within 0.01 degree
+of the lock at every exact seed), `steady_lock_view_in_the_file` (`wrap_view` only with the flag, bit for bit back,
+reader 4, a non-finite view refused), `steady_lock_view_is_part_of_the_reuse_key`, `steady_lock_view_is_ignored_without_the_flag`
+(legacy wrapped and projected bakes equal with and without a view), `steady_view_levelling_zeroes_the_mean_and_is_continuous`
+(hand turns zeroed below 0.01 degree; 200 positions through a vertex: `level_deg` steps <= 0.2). Ignored
+`measure_s4b_spike` (E0's drag rows on the old path, S4, the carry alone, S4b and two variants: frame, centre, far
+points, the windowed mean of the picture's up and x on the screen, the floor of an exact facet unfolding with a perfect
+centre angle, the centre-minus-mean difference no levelling changes, the coarse vertex rows) and `measure_s4b_detail`.
 
 ### 9.2 `wte_app` tests
 
@@ -11297,10 +11340,12 @@ Steady wrap S1 (STEADY_WRAP_PLAN 5 S1): `tools::transform::tests` `a_wrapped_dra
 (a 24-frame zigzag over `faceted(uv_sphere(8, 6))` and a drag across an edge of the Cube sample with the arrow turned 30
 degrees, steady and legacy: the frame's screen angle within 0.1 degree, one entry, no parameterization in a frame, the
 gizmo within 3 px where the centre is kept; the old rule turns >= 0.2 degree on the same rays),
-`a_projected_drag_is_unchanged` (24 frames equal `moved_to` bit for bit), `a_drag_over_an_antenna_centres_on_its_foot`
+`a_projected_drag_is_unchanged` (24 frames equal `moved_to` bit for bit), S4b's
+`a_steady_drag_stores_its_view_and_undo_restores_it` (the last frame's ray is a steady stamp's `lock_view`, a legacy one
+gets none; undo / redo restore the placements with their views), `a_drag_over_an_antenna_centres_on_its_foot`
 (the cursor on the rod's tip and side: the centre within 1.5 r of the axis on the dome; the gizmo's distance from the
 cursor logged, C7), ignored `perf_steady_drag_frame` (4.2 line 1; `WTE_HIGH_POLY_SPHERE`); `tools::stamp_place::tests`
-`new_wrapped_stamps_are_steady_and_projected_ones_are_not` (image, tray sticker and text; Project never; with
+`new_wrapped_stamps_are_steady_and_projected_ones_are_not` (image, tray sticker and text, S4b: with the click's ray as `lock_view`; Project never; with
 `WTE_WRAP_LAYOUT=centre` none), `hover_click_and_drag_agree` (on the rod's tip and beside it: hover outline = placed
 frame = the frame after a zero-length drag, no entry), `a_projected_stamp_placed_after_wrap_was_tried_needs_reader_1`
 (check-S1: the tools set to Wrap and back to Project before the click: no flag, reader 1);

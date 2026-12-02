@@ -415,14 +415,16 @@ with an antenna). Decisions D1-D12 in section 6; design `docs/notes/wraplock/`; 
   (plan C8; with the lock and the hit's own normal the ball's centre steps 4.9, the cube edge 0), the unfolding across
   facets, and a vertex's angle defect split by the pinned spine; B4 (S5) addresses none of the centre's causes. The three
   limit tests are ignored with their limits; the main session asks the user.
-- **S4b** (main-session addition: the lock's view stored with a steady stamp; status **blocked**, not built,
-  `docs/notes/wraplock/build-S4b.md`): spiked with test knobs only (production code unchanged). Carrying the anchor frame
-  along the view makes the centre exact on exact seeds (cube edge 2.14 -> 0.00, faceted ball centre 15.6 -> 4.5 with the
-  carry alone), but S4b's go condition fails: faceted ball centre 9.64 / mean up 5.49 / 7.62 (limits 2 / 3), icosphere
-  5.56 / 8.21, rough field centre 4.79 (mean 1.97 / 2.71 meets 3 / 4), smooth control centre 3.09 (mean 0.51 / 0.63 meets
-  1 / 1). The centre-minus-mean difference is set by the picture's shape on the facets, so no levelling rule meets both
-  (faceted ball: at least 7.6 degrees either way); exact seeds carry the exact unfolding's mean (9.7 degrees of drift on
-  the ball). Options (carry alone; one metric per surface; limits from the floor) are the main session's.
+- **S4b** (main-session addition: the lock's view stored with a steady stamp; **built**, `docs/notes/wraplock/build-S4b.md`):
+  the spike (09202be) missed the plan's 2-degree limits; the main session adopted it anyway (it is the best path against
+  the old one: the mean up near the centre drifts 2-16 x less) with limits from what is reachable. `Projector::lock_view`
+  (manifest `wrap_view`, only with `wrap_steady`; reuse key; undo) is the click's ray or a drag's last frame's; a steady
+  layout carries its frame onto the anchor facet along it (exact centre on exact seeds: cube edge 2.14 -> 0.00) and
+  levels the picture's mean up as seen along it at a fixed grid of picture points. S4's three drag tests run again with
+  the new limits (mean up on the faceted ball 6.4 / 8.8, icosphere drift 7.2, rough field 2.3 / 3.2, control 0.6 / 0.8;
+  centre limits or no regression; far points, the cube corner and coarse vertices recorded: geometric). A steady stamp
+  without a view keeps S4's layout. The user is to be told that on low-poly models a flat picture must look different
+  on each facet.
 
 ### 5.1 Round 8 (branch `round8-wip`) — failed its gate, kept for a round 9
 
@@ -534,8 +536,9 @@ shares texels with its mirror half); ABeautifulGame's blobs on other pieces come
 8. **Steady wrap (branch `stickers`, 5.5):** S2 partial (the hole case, build-S2.md; checked: check-S2.md); S3 built
    (build-S3.md: islands pressed, the converged relaxation the user chose, the hole case passes; checked: check-S3.md);
    S4 built but **blocked** (build-S4.md: levelling works; the drag-smoothness limits are missed by more than 2 x, the S5
-   decision and what to do about the centre's step are the user's); S4b (the lock's view) spiked and **blocked**, not
-   built (build-S4b.md: the centre and the windowed mean cannot both be steady on facets); S6 and the gate to come; S5 (free solve) is not
+   decision and what to do about the centre's step are the user's); S4b (the lock's view) built after the main
+   session's decision (build-S4b.md: limits from what is reachable; on facets the centre and the windowed mean cannot
+   both be steady, the levelling serves the mean; S5 not built); S6 and the gate to come; S5 (free solve) is not
    built without the user's OK; hand tests 26-29 come with S6. S1 leftovers:
    the probe's dead band holds bit for bit only for views within about 20 degrees of the surface normal (at 45 degrees
    the probe's normal is up to 1.1 degrees off the hit's on a smooth ball; the frozen test is head-on); `Bvh::raycast`

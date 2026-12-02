@@ -364,6 +364,10 @@ pub enum PlacementEntry {
         /// `true` (a file without it loads with the flag off: every stamp made before 0.4.0).
         #[serde(default, skip_serializing_if = "is_false")]
         wrap_steady: bool,
+        /// Steady wrap S4b (format 4, no version change): `Projector::lock_view`, the lock's view (world, unit),
+        /// written only for a steady stamp that has one (a file without it: `None`, the layout of S4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wrap_view: Option<[f32; 3]>,
     },
     Uv {
         set: TextureSetId,
@@ -505,6 +509,7 @@ impl From<&Placement> for PlacementEntry {
                 wrap_gaps: p.wrap.jump_gaps,
                 wrap_overlap: p.wrap.overlap,
                 wrap_steady: p.steady,
+                wrap_view: p.lock_view.filter(|_| p.steady).map(|v| v.to_array()),
             },
             Placement::Uv(p) => PlacementEntry::Uv {
                 set: p.set,
@@ -539,6 +544,7 @@ impl PlacementEntry {
                 wrap_gaps,
                 wrap_overlap,
                 wrap_steady,
+                wrap_view,
             } => Placement::Projected(Projector {
                 origin: Vec3::from_array(origin),
                 rotation: Quat::from_array(rotation),
@@ -554,6 +560,7 @@ impl PlacementEntry {
                 mode: mode_of_key(mode).unwrap_or_default(),
                 wrap: WrapOptions { jump_gaps: wrap_gaps, overlap: wrap_overlap },
                 steady: wrap_steady,
+                lock_view: wrap_view.map(Vec3::from_array),
             }),
             PlacementEntry::Uv { set, center_px, size_px, rotation, flip_x, flip_y, clip_to_islands } => {
                 Placement::Uv(UvPlacement {
@@ -629,6 +636,7 @@ mod tests {
                 mode: SurfaceMode::Project,
                 wrap: WrapOptions::default(),
                 steady: false,
+                lock_view: None,
             }),
             tint: [255, 128, 0, 200],
             home_set: TextureSetId(1),

@@ -1,27 +1,130 @@
 # Build note: package S4b (main-session addition to STEADY_WRAP_PLAN: the lock's view stored with a steady stamp)
 
 Branch `stickers` (worktree `_stk`), on 5551e34 (S4, status blocked). Binding inputs: the main session's S4b brief
-(design points 1-3, the spike and its go condition), `steady_common.txt`, the S3 decisions file, `build-S4.md`
-("Why the levelling does not reach them"), `build-S3.md`, `check-S3.md`, the plan's S1 / S4 / S5 sections and `e0.md`
-section 5. Builds and tests used `CARGO_TARGET_DIR` on C: (`<scratchpad>\cargo-target\s1`); the machine was loaded by
-the user's own jobs (a first test build took 10.5 minutes). No timing was measured in this package. Raw outputs:
-`target\wraplock\s4b\` (`measure_s4b.txt`: both measurements, the per-position detail included).
+(design points 1-3, the spike and its go condition), then its decision on the spike's report (2026-12-01: adopt S4b as
+spiked, limits from what is reachable), `steady_common.txt`, the S3 decisions file, `build-S4.md` ("Why the levelling
+does not reach them"), `build-S3.md`, `check-S3.md`, the plan's S1 / S4 / S5 sections and `e0.md` section 5. Builds and
+tests used `CARGO_TARGET_DIR` on C: (`<scratchpad>\cargo-target\s1`); the machine was loaded by the user's own jobs (a
+test build took 10-14 minutes). No timing was measured in this package. Raw outputs: `target\wraplock\s4b\`
+(`measure_s4b.txt`: the spike's measurements with the per-position detail; `measure_s4b_impl.txt`: the same table on
+the real implementation, identical; `s4b_tests.txt`: the new tests' output).
 
 ## Status
 
-**Blocked: the spike does not meet its go condition, so S4b is not implemented** (no `Projector` field, no manifest
-key, no app change, no ARCHITECTURE 5.12 / 6.5a / 7 contract change). The spike's prototypes stay in the tree as
-**test-only** code (every S4b item is `#[cfg(test)]`; the non-test path of `wrap_param_from` is S4's, the frame's `up`
-now read once at the top instead of in the levelling block), so the numbers below can be re-run:
-`cargo test -p wte_core --lib measure_s4b_ -- --ignored --nocapture --test-threads=1`.
+**Built.** Two steps:
 
-In one sentence: the carry (design point 2) does exactly what it promises (the centre's screen angle equals the lock on
-every exact seed: the cube edge 2.14 -> 0.00), but the limits ask for the centre **and** the windowed mean to be steady
-on facets, and on a faceted or coarse surface the difference between the two is a property of the laid picture's
-shape, which no rigid turn (levelling, design point 3, or any other rule) changes; the measured difference alone puts
-the faceted ball, the icosphere, the rough field and even the smooth control over their limits.
+1. **Spike (commit 09202be, status blocked).** Design points 1-3 as test-only prototypes, measured on E0's drag rows:
+   the go condition (centre **and** windowed mean steady within 2 / 3 degrees on the faceted ball and icosphere) is out
+   of reach of any levelling rule (sections "Spike table" to "Why" below).
+2. **Implementation (main session's decision, 2026-12-01, binding).** "Adopt S4b as spiked (carry along v + view-plane
+   levelling aimed at the MEAN of the picture's up with the 0.5 window; exact seeds still never turned). It is the best
+   path overall against the old path: the user's complaint is the sticker turning on its own, and the drift of the
+   mean up drops 2-16 x. S5 is not built; the limits come from what is reachable (option c)." New limits: the measured
+   S4b value x 1.15 rounded up to 0.1 degree, absolute, where the old path is at least 1.5 x it; otherwise the row is
+   recorded with a no-regression check (S4b <= old + 10 %); far points, coarse vertex rows and the cube corner recorded
+   with a no-regression check only where it holds today; one test that the carry makes the centre exact on exact seeds.
 
-## What the spike built (test builds only)
+The real implementation reproduces the spike's table to every printed digit (`measure_s4b_impl.txt`).
+
+## What was built (production)
+
+| File | What |
+|---|---|
+| `wte_core/src/stamp.rs` | `Projector::lock_view: Option<Vec3>`: the lock's view, the ray to the picture's centre at the click or at a drag's last frame; used only with `steady`; `None` for every older stamp |
+| `wte_core/src/stamp_bake.rs` | `from_surface`: `lock_view: None`; `is_finite` checks the view |
+| `wte_core/src/project/manifest.rs` (CRLF kept) | `PlacementEntry::Projected::wrap_view: Option<[f32; 3]>`, `#[serde(default, skip_serializing_if = "Option::is_none")]`, written only for a steady stamp with a view; read back verbatim; the test helper's literal gets `lock_view: None` |
+| `wte_core/src/project/save.rs` (CRLF kept) | `stamp_floats`: the view's three floats when it is written (a non-finite view is refused like every other float); `required_reader` unchanged (the key is written only with `wrap_steady`, which already needs 4) |
+| `wte_core/src/wrap_param.rs` | `anchor_axes` (both places the anchor frame is made: the steady anchor's offset and the spine; the shortest arc without a view, bit for bit the old expression); the view `p.lock_view` of a steady stamp, normalised; the levelling `level_view` when there is a view, S4's `level` otherwise; `WrapParam::view_bits` and `steady_view_bits` in the reuse key (ignored without the flag); `LEVEL_GRID` re-exported |
+| `wte_core/src/wrap_base.rs` | `oblique_axes`, `view_screen`, `ViewTri`, `ViewLevel` (`new`, `under`, `angle`, `zeroing_turn`), `level_view`, `LEVEL_GRID` 8: production code now; `s4b_knob` (test builds) keeps only the measuring variants `carry_only`, `window`, `exact` (the spike's view knob is gone: production covers it) |
+| `wte_app/src/tools/transform.rs` | `locked_move`: a steady stamp stores the frame's ray (`ray.dir`, through the gizmo's centre) as `lock_view`: every Preview frame its own, the Final the drag's last frame's (undo restores the start's, as any placement) |
+| `wte_app/src/tools/stamp_place.rs` | `StampPlaceTool::projector`: a steady stamp takes the click's ray as `lock_view` (the hover outline is built by the same function: the same view) |
+| `wte_app/src/panels/tool_options.rs` | an edit of a selected stamp that turns Steady wrap off (the checkbox, or the mode selector with the tools' setting off) drops `lock_view`, so the stamp lays as it would after a save and reload (the file writes the view only with the flag) |
+| `ARCHITECTURE.md` | 1.6e (S4b), 2.1 (`wrap_base.rs`), 5.12 (`lock_view`, `serves`, `LEVEL_GRID`), 6.5a (the reuse key; "S4b: the lock's view"), 7.2 (`wrap_view`), 7.3, 8.6 (placement, drag, panel), 9.1 / 9.2 (the tests) |
+| `HANDOFF.md` | 5.5 the S4b line; section 8 item 8 |
+| `docs/notes/wraplock/DESIGN.md` | section 8: the main session's S4b decision |
+
+**A steady stamp without a view** (made before S4b, or unticked and ticked again until its next drag) keeps S4's
+layout: C8's shortest arc and S4's levelling about `out`, i.e. the view along `out` as S4 measures it. The main
+session wrote "None = out"; read as S4's path rather than an oblique carry along `out` because the two differ only in
+second order and S4's keeps every exact seed of such a stamp bit for bit the legacy one
+(`steady_equals_legacy_without_a_feature` and every S2 / S3 / S4 test, which build steady stamps without a view, stay
+as they are).
+
+## Final limits (measured S4b / check / old path; step and drift in degrees over E0's 48 drag positions)
+
+Rule (main session): limit = S4b x 1.15 rounded up to 0.1, asserted with old >= 1.5 x limit; else no regression
+(S4b <= old + 10 %); geometric rows (far points, corner, coarse vertex) recorded, with no regression where it holds.
+`steady_drag_is_smooth_on_a_faceted_ball` (four fixtures), `steady_drag_across_a_cube_edge_and_corner`,
+`steady_centre_on_a_coarse_vertex`, all un-ignored and passing; the table is `s4b_rows` in `wrap_steady_tests.rs`.
+
+| Fixture | metric | S4b step / drift | check step / drift | old step / drift |
+|---|---|---|---|---|
+| faceted 8 x 6 ball | mean up | 5.49 / 7.62 | **6.4 / 8.8** | 12.98 / 15.45 |
+| | centre | 9.64 / 9.64 | no regression / no regression (1.5 x 11.1 > old) | 10.82 / 10.82 |
+| | -0.8 hw | 6.38 / 13.24 | no regression / no regression | 21.38 / 13.91 |
+| | +0.8 hw | 20.69 / 15.62 | no regression / no regression | 31.93 / 21.38 |
+| faceted icosphere | mean up | 8.21 / 6.24 | no regression (1.5 x 9.5 > old) / **7.2** | 12.48 / 17.84 |
+| | centre | 5.56 / 3.86 | **6.4 / 4.5** | 11.50 / 23.16 |
+| | -0.8 hw | 11.26 / 17.93 | no regression / recorded (over old + 10 %: 17.23) | 13.19 / 15.66 |
+| | +0.8 hw | 13.62 / 16.47 | no regression / no regression | 22.58 / 29.39 |
+| rough_field(24, 0.35, 7) | mean up | 1.97 / 2.71 | **2.3 / 3.2** | 9.36 / 6.24 |
+| | centre | 4.79 / 4.95 | **5.6** / no regression (1.5 x 5.7 > old) | 8.56 / 7.68 |
+| | -0.8 hw | 13.52 / 9.87 | no regression / no regression | 24.55 / 19.87 |
+| | +0.8 hw | 12.52 / 11.96 | no regression / no regression | 13.61 / 12.88 |
+| control uv_sphere(64, 32) | mean up | 0.51 / 0.63 | **0.6 / 0.8** | 5.01 / 10.41 |
+| | centre | 3.09 / 2.66 | no regression (1.5 x 3.6 > old) / **3.1** | 3.82 / 7.39 |
+| | -0.8 / +0.8 hw | 2.41 / 1.46, 2.00 / 2.17 | no regression | 4.82 / 9.19, 2.61 / 8.48 |
+| seam_cube(1.5) across an edge | mean up | 0.38 / 0.20 | **0.5 / 0.5** (floor; a cap, see below) | 0.04 / 0.44 |
+| | centre | 0.00 / 0.00 | **0.5 / 0.5** (floor; a cap) | 0.44 / 0.44 |
+| | -0.8 / +0.8 hw | 0.39 / 0.39, 0.44 / 0.44 | no regression | 0.44 / 0.44 |
+| seam_cube(1.5) round a corner | mean up | 21.05 / 26.84 | no regression | 74.89 / 46.11 |
+| | centre | 35.73 / 20.59 | no regression | 91.18 / 49.11 |
+| | -0.8 hw | 42.44 / 26.36 | recorded (over old + 10 %) | 10.89 / 10.89 |
+| | +0.8 hw | 77.56 / 60.00 | no regression | 120.00 / 60.00 |
+
+Coarse vertex rows (`steady_centre_on_a_coarse_vertex`; centre row / half way up; the floor = an exact unfolding with a
+perfect centre angle):
+
+| Fixture | S4b | check | old | floor |
+|---|---|---|---|---|
+| icosphere (smooth) | 8.57 / 8.57 | no regression | 8.55 / 8.55 | 8.57 / 8.57 |
+| faceted icosphere | 8.56 / 8.57 | no regression | 8.56 / 8.57 | 8.57 / 8.57 |
+| uv_sphere(8, 6) (smooth) | 9.20 / 8.65 | no regression | 9.18 / 8.66 | 11.82 / 11.64 |
+| faceted uv_sphere(8, 6) | 11.82 / 11.64 | recorded (over old + 10 %) | 9.23 / 8.62 | 11.82 / 11.64 |
+
+Also recorded (printed by the tests): mean x (S4b ball 9.29 / 9.31, icosphere 4.31 / 27.67, rough 5.38 / 7.36, control
+2.87 / 16.98, edge 2.60 / 25.01, corner 7.64 / 45.07; the lock keeps the up, so the x axis shows the surface's tilt as
+shear) and the frame (0.00 / 0.00 on every drag: the lock).
+
+**Why these rows are geometric** (the far points, the corner and the coarse vertex): a flat picture laid on facets
+bends on the screen wherever it crosses a facet edge, because each facet is seen at another tilt; even the exact
+unfolding with a perfect centre angle (the floor) steps 9.5 / 20.9 degrees at the faceted ball's far points, 10.4 /
+18.9 on the icosphere, 18.0 / 11.6 on the rough field, 22.7 / 97.3 round the cube corner. A coarse vertex's angle defect
+must be split between the two halves of the spine (the floor's rows: 8.57 on the icosphere, 11.82 on the 8 x 6 ball,
+where the probe's frame also tilts against the anchor facet). No wrap that lays the picture flat removes them.
+
+**The cube edge's 0.5 floor** is a cap, not a fault-demonstrating limit: the old path was already steady there (centre
+0.44, mean up 0.04 / 0.44), so it cannot be 1.5 x any limit, and a no-regression check against its 0.04 mean step would
+fail today (S4b 0.38; S4 2.18), so the row is held by the main session's 0.5 floor. The carry test below covers the
+edge's centre exactly.
+
+### The other new tests (measured)
+
+| Test | Limit | Measured |
+|---|---|---|
+| `steady_carry_makes_the_centre_exact_on_exact_seeds` (main session) | the centre's screen angle within 0.01 degree of the lock at every exact seed of the faceted ball's and the cube edge's drags | ball: 33 of 48 exact seeds, at most 4.12e-4 degree off (S4 without the view: 7.57); edge: 23 of 48, 6.26e-4 (S4: 0.00 there) |
+| `steady_lock_view_in_the_file` | `wrap_view` written only for a steady stamp with a view, back bit for bit, none without the flag or without a view; reader 4; the view back after save / load; a NaN view refused | as specified |
+| `steady_lock_view_is_part_of_the_reuse_key` | a steady parameterization serves only its own view; without the flag the view is not in the key and the layout ignores it (fingerprint equal) | as specified |
+| `steady_lock_view_is_ignored_without_the_flag` | a legacy wrapped stamp (fingerprint, bake) and a projected one (bake, Preview and Full) equal with and without a view | equal |
+| `steady_view_levelling_zeroes_the_mean_and_is_continuous` | five relaxed fixtures with a view 25 degrees off `out`, turned by hand -+1, 5, 14, -+20: the mean up after the turn under 0.01 degree unless clamped (then towards the mean, by exactly 15); 200 positions 1e-3 hw apart through a vertex of the faceted icosphere of level 3: `level_deg` steps <= 0.2 | at most 3.06e-11 degree left; continuity 0.029 degree per step (`level_deg` 0.00 .. 0.05) |
+| app `a_steady_drag_stores_its_view_and_undo_restores_it` | the last frame's ray is a steady stamp's `lock_view`, none for a legacy one; one entry; undo / redo restore the placements with their views | passes (app 789 / 0 / 28) |
+| app `new_wrapped_stamps_are_steady_and_projected_ones_are_not` (extended) | a steady stamp's `lock_view` = the click's ray; none otherwise (image, tray sticker, text; Wrap / Project; `WTE_WRAP_LAYOUT=centre`) | passes |
+
+# The spike (09202be): why the plan's limits were not reachable
+
+The sections below are the spike's report, unchanged in substance; they hold the evidence for the limits above.
+
+## What the spike built (test builds only, at the time)
 
 | File | What |
 |---|---|
@@ -33,7 +136,9 @@ The view `v` of each drag position is the position's ray direction (the drag's "
 would store it per Preview frame). Paths: **Old** = `moved_to` + legacy layout; **S4** = the steady path as committed
 (probe, lock, steady layout, S4 levelling about `out`); **Carry** = S4 with design point 2 only; **S4b** = design
 points 2 and 3; variants: **Centre** = S4b with a levelling window of 0.1 x the smaller reach (aims the levelling at the
-centre), **All** = S4b levelling exact seeds too.
+centre), **All** = S4b levelling exact seeds too. Since the implementation the prototypes are production code, the
+view comes from `Projector::lock_view` (the measurement sets it per position), and `s4b_knob` keeps only the variants
+(`carry_only`, `window`, `exact`).
 
 ### Metrics
 
@@ -138,8 +243,8 @@ exact, so the measured mean stays under `LEVEL_MIN_DEG` and nothing is turned.
 | Cube edge centre <= 2 | 0.00 / 0.00 | yes |
 | old path >= 2 x the limit on the faceted ball's centre and mean | centre 10.82 >= 4; mean up 12.98 / 15.45 >= 4 / 6 | yes |
 
-**The spike fails** (faceted ball and icosphere on both metrics; rough field and control on the centre). Per the brief:
-status blocked, not implemented, S5 not built.
+**The spike fails** (faceted ball and icosphere on both metrics; rough field and control on the centre). Per the brief the spike
+stopped there (status blocked, 09202be); the main session then adopted S4b with limits from what is reachable.
 
 ## Why (for the main session)
 
@@ -209,7 +314,7 @@ Would have been recorded numbers, not limits, had S4b been built. S4b against th
 (The smooth 8 x 6 ball, not one of the brief's rows: +0.8 hw 36.79 / 21.33 against old 15.92 / 11.23; the carry-only
 path's 34.93 equals the floor's: there the carry makes the position an exact unfolding.)
 
-## Options for the main session (not decided here)
+## Options given to the main session (it chose (c) with S4b as spiked; "Final limits" above)
 
 - **(a) The carry alone** (design point 2 without the levelling change): a pure gain at the centre on exact seeds (the
   cube edge 2.14 -> 0, the faceted ball 15.6 -> 4.5) for a stored view per stamp; the means get worse on the coarse
@@ -223,6 +328,12 @@ path's 34.93 equals the floor's: there the carry makes the position an exact unf
 
 ## Deviations and readings
 
+0. **Implementation** (after the decision): a steady stamp without a view keeps S4's path (Status, "A steady stamp
+   without a view"); the cube edge's rows are held by the 0.5 floor as a cap (Final limits); unticking Steady wrap
+   drops the view (`tool_options.rs`: the file writes it only with the flag, so the session and a reloaded file lay the
+   same); the view is stored as the camera's ray direction as it comes (`ray.dir`; the core normalises it when it
+   lays); the S4 tests' "old path must fail" row of `steady_drag_keeps_its_frame_where_the_old_path_turns` is unchanged
+   (it checks the frame and the old path, not the layout).
 1. **mean up for the go decision**, mean x reported (Why, point 6).
 2. **The levelling's weight** per sample: picture area x S4's fall-off `(1 - (d / rho)^2)^2` (S4's continuity rule
    kept) x the triangle's facing of the view (S4's facing rule turned to `-v`); a sample off the laid surface or on a
@@ -233,39 +344,50 @@ path's 34.93 equals the floor's: there the carry makes the position an exact unf
 4. **The window** is the design's "0.5 of the smaller half size" read as S4's `LEVEL_WINDOW x` the smaller bucketed
    reach (0.1 on the ball, against the metric's 0.5 hw = 0.2); the variant with 0.1 x shows the other end.
 5. **v per drag position** = that position's ray direction (orthographic test cameras: the camera's forward). The
-   brief's "None => v = out" did not have to be decided (not implemented); the spike's `S4` path is the committed S4.
+   brief's "None => v = out" is read as S4's path (Status); the measurement's `S4` path is a steady stamp without a view.
 6. **The floor's unfolding** is the geodesic polar map from the facet under the centre (straight walks), the exact
    seeds' is the spine-strip unfolding; they agree at the centre and on the spine and differ by tenths of a degree in the
    mean (point "Metrics").
 
-## Results
+## Results (the implementation)
 
-- **Workspace tests** (`cargo-gnu.cmd test --workspace --no-fail-fast`): **2,045 passed / 1 failed (WA20) / 105
-  ignored**: wte_app 788 / 0 / 28, wte_core lib 1,198 / 1 / 77, brush_tips 15, end_to_end 9, objects 8,
+- **Workspace tests** (`cargo-gnu.cmd test --workspace --no-fail-fast`): **2,054 passed / 1 failed (WA20) / 102
+  ignored**: wte_app 789 / 0 / 28, wte_core lib 1,206 / 1 / 74, brush_tips 15, end_to_end 9, objects 8,
   project_roundtrip 27. WA20 fails with the same value (`cells 0.689751281166193..1.9861376786437033`). Against S4's
-  2,045 / 1 / 103: the two new ignored measurements. (Run before the last edit, which rewrote four test-only conditions
-  for clippy without changing their meaning: `!(a >= b)` -> `a.is_nan() || a < b`, a type alias.)
-- **Clippy** `--workspace --all-targets`: **0 warnings** (after that edit; the first run flagged those four).
-- **Release build** OK; SHA-256 `d0dd12d73cd7f02468302ad71ff40c6ec50be6234bdf986cd6c36d3f38205826` (differs from S4's
-  `a0da5e70...`: the frame's `up` is read once at the top of `wrap_param_from`), copied to
+  2,045 / 1 / 103: + 9 passing (the three S4 drag tests un-ignored, the five new core tests, the new app test) and the
+  two spike measurements ignored.
+- **The new and rewritten tests' numbers** are those of the "Final limits" tables (`target\wraplock\s4b\s4b_tests.txt`);
+  `measure_s4b_spike` on the real implementation prints the spike's table to the digit (`measure_s4b_impl.txt`).
+- **Clippy** `--workspace --all-targets`: **0 warnings**.
+- **Release build** OK; SHA-256 `4010aaa282e9597c131f128fcdf31c1eb9867fd7637c75a942442ee4cf211dd9`, copied to
   `target\release\wrapped_texture_editor.exe` and `target\wraplock\bin\wte_s4b.exe`.
-- **wrap_surface scenario** (`target\wraplock\s4b\scen\`, `scen_legacy\`): steady run ok; legacy run
-  (`WTE_WRAP_LAYOUT=centre`) failed once on the load-dependent assert (6b) "the drag started 1 Preview jobs, 0 landed",
-  exactly S4's flaky case (kept as `target\wraplock\s4b\wrap_surface_legacy_flaky\`), and passed on the rerun. Both
-  runs' shots are **bit-identical to S4's** (`target\wraplock\s4\identity_steady\wrap_surface`,
-  `identity_legacy_ws_rerun\wrap_surface`: all six PNGs), the saved `.wtep` differs only in `saved_unix`. Looked at
-  `shot.png` (the cells picture wrapped on the sphere's right side, "WRAP AROUND" below it) and `shot_text.png` (the text
-  arched along the sphere, "Steady wrap" ticked on it): they show what they claim. Production behaviour unchanged, as
-  intended for a blocked package.
-- **Audits**: `git diff 5551e34 -- wrap_tests.rs wrap_stable_tests.rs Cargo.toml Cargo.lock crates/wte_app` empty; the
-  S2 / S3 / S4 tests unchanged; every edited file LF (`git ls-files --eol`, no CR byte); this note LF.
+- **wrap_surface scenario** (`target\wraplock\s4b\impl\`): the steady run and the legacy run
+  (`WTE_WRAP_LAYOUT=centre`) both ok (8 s and 7 s: the machine was less loaded at the end).
+  - Legacy run: all six PNGs **bit-identical to S4's** (`target\wraplock\s4\identity_legacy_ws_rerun\wrap_surface`),
+    the `.wtep` equal but for `saved_unix`: the legacy path is untouched.
+  - Steady run: `shot_wrapped`, `shot_band`, `shot_overlap` equal S4's (the cells picture is not steady in this
+    scenario: it is switched to Wrap by `UpdateStampPlacement`); `shot_text`, `shot_before_save`, `shot` and the saved
+    text layer differ: the text stamp placed by the Text tool in Wrap is steady and now carries the click's ray
+    (`wrap_view` [-0.525, -0.431, -0.734] in the saved manifest, `min_reader_version` 4 as before). Looked at
+    `shot_text.png` ("WRAP AROUND" arched along the sphere below the centre, level, "Steady wrap" ticked, relaxed, 464
+    triangles, no hole in the picture) and `shot.png` (the cells picture wrapped on the sphere's right side and the
+    text below it): both show what they claim; the asserts of steps 2-10 hold (text: covered 1.0, ink > 0).
+- **Audits**: `git diff 5551e34 -- wrap_tests.rs wrap_stable_tests.rs` and the Cargo files empty; the only production
+  reader of `lock_view` for a layout is `wrap_param_from` (with `steady`); `manifest.rs` and `save.rs` keep CRLF, every
+  other edited file LF; no control character in any edited file; this note LF.
 
 ## Open issues
 
-1. The decision above (a / b / c, or something else) is the main session's and the user's; S5 (B4) addresses none of
-   points 3-5 (it is a different relaxation, still a flat picture on facets).
-2. The S4 limit tests stay ignored with their frozen limits (`steady_drag_is_smooth_on_a_faceted_ball`,
-   `steady_drag_across_a_cube_edge_and_corner`, `steady_centre_on_a_coarse_vertex`).
-3. The switch between an exact seed and a relaxed layout from one drag position to the next changes the layout's shape
-   (on the ball: D jumps 15.1 degrees between positions 46 and 47); a rule that keeps a drag on one kind of layout would
-   remove that jump but not the facets' own D.
+1. **What the user is told** (main session): on low-poly models a flat picture must look different on each facet; the
+   levelling keeps its mean angle near the centre steady, not every point (the centre steps up to 9.6 degrees on the
+   faceted 8 x 6 ball where an exact seed and a relaxed layout alternate).
+2. **The identity sweep's steady run** (plan 5 S6 (b) step 3) was not repeated here (the coordinator's end list names
+   `wrap_surface`); every scenario that places a steady wrapped stamp on a curved surface lays it differently from S4
+   (the text of `wrap_surface` shows it), for S6's contact sheets.
+3. **A steady stamp without a view** (ticked again after an untick, or made between S1 and S4b) lays S4's way until
+   its next drag or a new placement; the panel does not show which.
+4. **Drag preview cadence and the levelling's cost** were not measured (load); the view levelling evaluates its sample
+   grid (about 200 points) twice per Newton step (at most 16 steps) on relaxed layouts only, against a relaxation of
+   hundreds of CG steps.
+5. The switch between an exact seed and a relaxed layout from one drag position to the next is the main source of the
+   faceted ball's remaining centre step (D jumps 15.1 degrees between positions 46 and 47).

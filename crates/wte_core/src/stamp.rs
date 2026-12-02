@@ -49,6 +49,13 @@ pub struct Projector {
     /// Stamp and Text tools set it on new wrapped stamps. A steady stamp's drag and placement take their frame from the
     /// footprint probe (`Document::footprint_probe`); later packages give it its own layout.
     pub steady: bool,
+    /// Steady wrap S4b: the lock's view, the direction (world, unit) of the ray to the picture's centre when the stamp
+    /// was placed or its body drag was let go (the Stamp / Text tool's click, the Transform tool's last drag frame). A
+    /// steady stamp's layout carries its frame onto the anchor facet along it and levels the picture's up as seen
+    /// along it (6.5a "Steady wrap"). Used only when `steady`; `None` for every stamp made before S4b and every
+    /// non-steady stamp (a steady stamp without it keeps S4's layout: the view along `out`). Saved as `wrap_view`
+    /// (only with `steady`); part of the placement (a changed view re-bakes; undo restores it).
+    pub lock_view: Option<Vec3>,
 }
 
 /// How a projected (3D) stamp reaches the surface (round 6, ARCHITECTURE.md 5.12).

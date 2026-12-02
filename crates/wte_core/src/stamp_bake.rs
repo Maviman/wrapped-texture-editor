@@ -176,6 +176,7 @@ impl Projector {
             mode: SurfaceMode::Project,
             wrap: WrapOptions::default(),
             steady: false,
+            lock_view: None,
         }
     }
 
@@ -286,6 +287,7 @@ impl Projector {
             && self.depth_back.is_finite()
             && self.angle_start_deg.is_finite()
             && self.angle_end_deg.is_finite()
+            && self.lock_view.is_none_or(Vec3::is_finite)
     }
 }
 

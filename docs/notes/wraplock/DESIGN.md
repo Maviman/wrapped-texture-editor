@@ -372,3 +372,11 @@ S3 decisions (main session, after E0's spike said "no-go as planned"; recorded b
   (offset off) >= 2 x the new limits; un-ignored.
 - Every S3 comparison uses the same-mesh dome with the antenna hidden, relaxed the same way; plan 3.5 item 8 reads as
   "the part's triangles inside the capsule's feature set".
+- **S4b, the lock's view** (main session, 2026-12-01, after S4 was blocked; build-S4b.md): a steady stamp stores the
+  view of its lock (the click's ray or a drag's last frame, `Projector::lock_view`, manifest `wrap_view`); its layout
+  carries the frame onto the anchor facet along it and levels the picture's mean up as seen along it. The spike missed
+  the plan's 2-degree limits (on facets the centre and the windowed mean cannot both be steady); the main session adopted
+  it as the best path against the old one (the mean up drifts 2-16 x less) with limits from what is reachable: the
+  measured value + 15 % (rounded up to 0.1 degree) where the old path is at least 1.5 x it, else no regression; far
+  points, the cube corner and coarse vertices recorded as geometric. S5 is not built; the user is told that on low-poly
+  models a flat picture must look different on each facet.

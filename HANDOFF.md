@@ -401,6 +401,20 @@ with an antenna). Decisions D1-D12 in section 6; design `docs/notes/wraplock/`; 
   base fit's Tukey rounds start from the median height (D6's 20 % was unreachable), the hole offset keeps the key's
   reach. Limits found: a rod taller than about 2.4 x the picture's half size, and a thin text line over a tall rod (the
   base fit refuses), keep the legacy layout.
+- **S4** (levelling; status **blocked**, `docs/notes/wraplock/build-S4.md`): a relaxed steady build with one open turn is
+  turned rigidly about the picture's centre by its windowed mean angle against the frame (`SteadyInfo::level_deg`; the
+  map's rotation angle instead of the plan's x-axis image: exact under turns; a ramp from 0.25 to 0.5 degree instead of
+  a hard threshold: continuity). Zeroing, rigidity, exact seeds untouched, continuity, reuse, threads and closed spines
+  are tested and pass. **The drag limits of plan S4 are not met, all by more than 2 x** (the S5 table's "stop and ask"
+  row): the laid picture's angle on the screen steps at the centre 15.6 degrees on the faceted 8 x 6 ball (old path
+  10.8), 8.0 on the rough field, 2.9 on the smooth control (limit 1), 2.1 / 44.8 across the cube's edge / corner; at
+  -+0.8 hw 6.4 / 22.0 on the ball and 23.6 / 13.9 on the field; a coarse vertex's rows 8.6-11.8 degrees (limit 2).
+  Levelling barely acts there: an 80-triangle ball has under three triangle centroids in the window (and a window
+  integrated over the triangles' areas, tried, moves the ball's centre only 15.6 -> 13.8), the smooth layouts measure
+  under 0.25 degree. The steps come from the anchor triangle's tilt against the probe's averaged normal seen obliquely
+  (plan C8; with the lock and the hit's own normal the ball's centre steps 4.9, the cube edge 0), the unfolding across
+  facets, and a vertex's angle defect split by the pinned spine; B4 (S5) addresses none of the centre's causes. The three
+  limit tests are ignored with their limits; the main session asks the user.
 
 ### 5.1 Round 8 (branch `round8-wip`) — failed its gate, kept for a round 9
 
@@ -511,7 +525,9 @@ shares texels with its mirror half); ABeautifulGame's blobs on other pieces come
 
 8. **Steady wrap (branch `stickers`, 5.5):** S2 partial (the hole case, build-S2.md; checked: check-S2.md); S3 built
    (build-S3.md: islands pressed, the converged relaxation the user chose, the hole case passes; checked: check-S3.md);
-   S4-S6 and the gate to come; S5 (free solve) is not built without the user's OK; hand tests 26-29 come with S6. S1 leftovers:
+   S4 built but **blocked** (build-S4.md: levelling works; the drag-smoothness limits are missed by more than 2 x, the S5
+   decision and what to do about the centre's step are the user's); S6 and the gate to come; S5 (free solve) is not
+   built without the user's OK; hand tests 26-29 come with S6. S1 leftovers:
    the probe's dead band holds bit for bit only for views within about 20 degrees of the surface normal (at 45 degrees
    the probe's normal is up to 1.1 degrees off the hit's on a smooth ball; the frozen test is head-on); `Bvh::raycast`
    misses a ray running exactly along a shared edge (E0's smooth-ball point 12, the dome's z = 0 meridian), which the

@@ -5979,3 +5979,886 @@ fn check_s3_legacy_layouts_are_frozen() {
         assert_eq!(*got, want, "{what}: the legacy layout changed");
     }
 }
+
+// ======================================================================================================================
+// ----- S4: levelling (plan 3.6), the whole new drag path, the numbers of the S5 decision -----
+// ======================================================================================================================
+
+use crate::wrap_param::base::level_knob;
+use crate::wrap_param::{LEVEL_MAX_DEG, LEVEL_WINDOW};
+
+/// The build of `p` with levelling switched off on this thread (`level_knob`): the layout S4 starts from.
+pub(crate) fn unlevelled(model: &Model, src: &PremulMips, p: &Projector) -> Option<WrapParam> {
+    level_knob::set_off(true);
+    let w = model.param(src, p);
+    level_knob::set_off(false);
+    w
+}
+
+/// The build of `p` with its layout turned by `deg` degrees before the levelling measures it (`level_knob`), and the
+/// levelling's record (the mean angle before, the turn, the mean angle measured again after it; `None` when the build
+/// is not levelled: an exact seed, several turns, a closed spine, a legacy build).
+pub(crate) fn turned_by_hand(model: &Model, src: &PremulMips, p: &Projector, deg: f64) -> (Option<WrapParam>, Option<level_knob::Record>) {
+    let _ = level_knob::take();
+    level_knob::set_pre_turn(deg);
+    let w = model.param(src, p);
+    level_knob::set_pre_turn(0.0);
+    (w, level_knob::take())
+}
+
+/// One position of the whole new path of a drag (plan S4): the footprint probe's origin and normal under `ray` (plan
+/// 3.2, `m` the picture's smaller half size), the frame `moved_locked` makes there from `start` with the drag's lock
+/// (plan 3.1). `None` when the probe or the lock finds no frame.
+pub(crate) fn steady_frame_at(model: &Model, cam: &Cam, start: &Projector, lock: (Vec3, bool), ray: &Ray, m: f32) -> Option<Projector> {
+    let probe = crate::footprint::footprint_probe_by(&|r: &Ray| cast(model, r), ray, cam.right, cam.up, m)?;
+    locked(start, probe.origin, probe.normal, lock, ray.dir)
+}
+
+/// The start of a steady drag as the Stamp tool places a steady stamp under `ray` (the probe's origin and normal, the
+/// camera's up) and its lock (the press ray through it).
+pub(crate) fn steady_start(model: &Model, cam: &Cam, ray: &Ray, half: Vec2, wrap: WrapOptions) -> (Projector, (Vec3, bool)) {
+    let m = half.x.abs().min(half.y.abs());
+    let probe = crate::footprint::footprint_probe_by(&|r: &Ray| cast(model, r), ray, cam.right, cam.up, m).expect("a probe at the start");
+    let start = Projector { wrap, ..steady(wrapped(probe.origin, probe.normal, cam.up, half)) };
+    let lock = lock_of(&start, ray.dir, cam);
+    (start, lock)
+}
+
+/// A drag over `rays` measured on the whole new path (probe, lock, steady layout; levelling switched off with `level`
+/// false): the frame's screen angle and the laid picture's angle at the centre and at `-+0.8 hw` (as `angle_run`), and
+/// each position's `level_deg`.
+pub(crate) fn steady_angle_run(model: &Model, src: &PremulMips, cam: &Cam, rays: &[(Ray, Hit)], half: Vec2, level: bool) -> (DragAngles, Vec<f32>) {
+    let (start, lock) = steady_start(model, cam, &rays[0].0, half, WrapOptions::default());
+    let (hw, hh) = (half.x.abs(), half.y.abs());
+    let m = hw.min(hh);
+    let (mut frame, mut centre, mut left, mut right, mut levels) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut ms = 0.0;
+    for (ray, _) in rays {
+        let Some(p) = steady_frame_at(model, cam, &start, lock, ray, m) else {
+            frame.push(None);
+            continue;
+        };
+        frame.push(Some(screen_angle(&p, cam)));
+        let t = Instant::now();
+        let param = if level { model.param(src, &p) } else { unlevelled(model, src, &p) };
+        ms += t.elapsed().as_secs_f64() * 1e3;
+        let at = |x: f32| param.as_ref().and_then(|w| surface_angle(&model.mesh, w, hh, Vec2::new(x, 0.0), cam));
+        centre.push(at(0.0));
+        left.push(at(-0.8 * hw));
+        right.push(at(0.8 * hw));
+        levels.push(param.as_ref().map_or(f32::NAN, |w| w.steady_info().level_deg));
+    }
+    (DragAngles { frame: run_of(&frame), centre: run_of(&centre), left: run_of(&left), right: run_of(&right), positions: rays.len(), params_ms: ms }, levels)
+}
+
+/// The steady drag of one of E0's drag cases (48 positions), levelled or not.
+pub(crate) fn steady_drag(case: &DragCase, level: bool) -> (DragAngles, Vec<f32>) {
+    let model = Model::new(case.raw.clone(), 256);
+    let hits = drag_line(&|r| cast(&model, r), &case.cam, case.from, case.to, 48);
+    assert!(hits.len() == 48, "{}: {} of 48 rays hit", case.name, hits.len());
+    steady_angle_run(&model, &cells(), &case.cam, &hits, case.half, level)
+}
+
+/// `coarse_vertex_rows` on the whole new path: the picture placed where the Stamp tool puts a steady stamp with the
+/// cursor on the vertex (the probe's origin and normal), the steady layout (levelled or not). Returns the rows' angle
+/// on the centre row and half way up, the vertex and `level_deg`.
+pub(crate) fn coarse_vertex_rows_steady(raw: RawMesh, towards: Vec3, level: bool) -> (f32, f32, Vec3, f32) {
+    let v = raw.triangles.iter().flat_map(|t| t.positions).max_by(|a, b| a.normalize().dot(towards).total_cmp(&b.normalize().dot(towards))).unwrap();
+    let model = Model::new(raw, 64);
+    let cam = Cam::looking(-v.normalize(), Vec3::Y);
+    let half = Vec2::new(0.4, 0.2);
+    let (p, _) = steady_start(&model, &cam, &cam.ray_through(v, 5.0), half, WrapOptions::default());
+    let src = cells();
+    let w = if level { model.param(&src, &p) } else { unlevelled(&model, &src, &p) }.expect("a parameterization");
+    let diff = |y: f32| -> f32 {
+        match (row_dir(&model, &w, half.x, -0.5 * half.x, y, &cam), row_dir(&model, &w, half.x, 0.45 * half.x, y, &cam)) {
+            (Some(l), Some(r)) => wrap_deg(r - l).abs(),
+            _ => f32::NAN,
+        }
+    };
+    (diff(0.0), diff(0.5 * half.y), v, w.steady_info().level_deg)
+}
+
+/// `level_deg` over a run: range, largest step, how many were not turned.
+fn lv(levels: &[f32]) -> String {
+    let fin: Vec<f32> = levels.iter().copied().filter(|x| x.is_finite()).collect();
+    let (lo, hi) = fin.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), &x| (a.min(x), b.max(x)));
+    let step = fin.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+    let zero = fin.iter().filter(|x| **x == 0.0).count();
+    format!("{lo:.2} .. {hi:.2} (step {step:.2}, {zero} of {} not turned)", fin.len())
+}
+
+/// The relaxed, levelled steady fixtures of the levelling tests: layouts with several triangles in the window and a
+/// clamp of `LEVEL_MAX_DEG` (pictures within 2 : 1 ... 1 : 1): the Sphere sample, the plain dome at its pole, the welded
+/// rod's tip (case C: pressed triangles left out), the rough field, the faceted icosphere of level 3.
+fn level_cases() -> Vec<(&'static str, RawMesh, Projector)> {
+    let ball_dir = Vec3::new(0.3, 0.5, 0.8).normalize();
+    let welded = samples::dome_antenna_with(Antenna::Welded, 0.04, 0.3);
+    let tip = s3_placements(&Model::new(welded.clone(), 64), Antenna::Welded, 0.04, 0.3, false).into_iter().find(|e| e.0 == "tip").expect("the tip").1;
+    let rough = rough_field(24, 0.35, 7);
+    let rough_hit = cast(&Model::new(rough.clone(), 64), &Ray::new(Vec3::new(0.3, 0.2, 5.0), Vec3::NEG_Z)).expect("the field");
+    let ico = samples::faceted(&samples::bumpy_sphere(3, 0, 0.0));
+    let ico_dir = Vec3::new(0.2, 0.3, 1.0).normalize();
+    let ico_hit = cast(&Model::new(ico.clone(), 64), &Ray::new(ico_dir * 3.0, -ico_dir)).expect("the icosphere");
+    vec![
+        ("Sphere sample", samples::uv_sphere(64, 32, 1.0), steady(wrapped(ball_dir, ball_dir, Vec3::Y, Vec2::new(0.4, 0.3)))),
+        ("dome pole", samples::dome_antenna_with(Antenna::None, 0.04, 0.3), steady(wrapped(Vec3::Y, Vec3::Y, Vec3::NEG_Z, Vec2::splat(0.35)))),
+        ("welded rod tip", welded, tip),
+        ("rough field", rough, steady(wrapped(rough_hit.position, Vec3::Z, Vec3::Y, Vec2::new(2.0, 1.5)))),
+        ("faceted icosphere level 3", ico, steady(wrapped(ico_hit.position, ico_hit.normal, Vec3::Y, Vec2::new(0.4, 0.3)))),
+    ]
+}
+
+/// An independent re-derivation of plan 3.6 steps 1-3 from the stored layer (the f32 corners and the mesh's own
+/// triangles; the window, the facing from the layout's own orientation): (the weighted mean angle of the triangles'
+/// maps' rotations, the plan's weighted mean angle of the image of the layout's x axis, the triangles counted); degrees.
+fn own_level_angle(model: &Model, w: &WrapParam, p: &Projector) -> (f64, f64, u32) {
+    let (right, up, out) = p.axes();
+    let (right, up, out) = (right.as_dvec3(), up.as_dvec3(), out.as_dvec3());
+    let reach = testkit::reach(w);
+    let rho = LEVEL_WINDOW * reach[0].min(reach[1]);
+    let pressed = testkit::pressed(w);
+    let (mut sp, mut cp, mut sx, mut cx, mut n) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0u32);
+    for (k, (tris, corners)) in testkit::layers(w).iter().enumerate() {
+        for (i, (&t, q)) in tris.iter().zip(corners).enumerate() {
+            if pressed[k].get(i).copied().unwrap_or(false) {
+                continue;
+            }
+            let q = q.map(|c| DVec2::new(c[0] as f64, c[1] as f64));
+            let pp = model.mesh.tri_positions(t).map(|v| v.as_dvec3());
+            // The map M with M (q1 - q0) = P1 - P0 and M (q2 - q0) = P2 - P0: its columns are the images of (1, 0), (0, 1).
+            let (a1, a2) = (q[1] - q[0], q[2] - q[0]);
+            let det = a1.x * a2.y - a1.y * a2.x;
+            if det.abs() < 1e-18 {
+                continue;
+            }
+            let (b1, b2) = (pp[1] - pp[0], pp[2] - pp[0]);
+            let mx = (b1 * a2.y - b2 * a1.y) / det;
+            let my = (b2 * a1.x - b1 * a2.x) / det;
+            let nl = mx.cross(my);
+            if nl.length() == 0.0 {
+                continue;
+            }
+            let mid = (q[0] + q[1] + q[2]) / 3.0;
+            let win = (1.0 - mid.length_squared() / (rho * rho)).max(0.0);
+            let wt = 0.5 * b1.cross(b2).length() * nl.normalize().dot(out).max(0.0) * win * win;
+            if wt <= 0.0 {
+                continue;
+            }
+            let polar = (mx.dot(up) - my.dot(right)).atan2(mx.dot(right) + my.dot(up));
+            let xonly = mx.dot(up).atan2(mx.dot(right));
+            sp += wt * polar.sin();
+            cp += wt * polar.cos();
+            sx += wt * xonly.sin();
+            cx += wt * xonly.cos();
+            n += 1;
+        }
+    }
+    (sp.atan2(cp).to_degrees(), sx.atan2(cx).to_degrees(), n)
+}
+
+/// `steady_levelling_zeroes_the_mean_angle` (plan S4): a relaxed layout turned by hand by 1, 5 and 14 degrees (both
+/// ways) before the levelling: the turn equals the mean angle then measured, and measured again after the turn the mean
+/// angle is under 0.01 degree; turned by 20 degrees, the turn is exactly 15 (`LEVEL_MAX_DEG`). A turn by hand moves the
+/// mean angle by exactly that (the measure turns with the layout); the stored layer's mean angle, derived again
+/// independently (`own_level_angle`), is under 0.01 degree after the turn too (this pins the sign of the turn).
+#[test]
+fn steady_levelling_zeroes_the_mean_angle() {
+    let src = cells();
+    let mut worst_after = 0.0f64;
+    for (what, raw, p) in level_cases() {
+        let model = Model::new(raw, 256);
+        let (w0, r0) = turned_by_hand(&model, &src, &p, 0.0);
+        let w0 = w0.expect("a parameterization");
+        let (before0, theta0, _) = r0.unwrap_or_else(|| panic!("{what}: not levelled ({:?})", w0.stats()));
+        let reach = testkit::reach(&w0);
+        let clamp = LEVEL_MAX_DEG.min((0.5 * reach[1] / reach[0]).min(1.0).asin().to_degrees());
+        println!(
+            "{what}: case {:?}, relaxed {}, mean angle {:.4} deg over {} triangles (weight {:.3e}), turned {:.4}, clamp {clamp:.2}",
+            w0.steady_case(),
+            w0.stats().relaxed,
+            before0.phi.to_degrees(),
+            before0.count,
+            before0.weight,
+            theta0.to_degrees()
+        );
+        assert!(w0.stats().relaxed && before0.count >= 3, "{what}: a relaxed layout with triangles in the window");
+        assert_eq!(clamp, LEVEL_MAX_DEG, "{what}: the clamp is LEVEL_MAX_DEG");
+        for pre in [1.0f64, 5.0, 14.0, -1.0, -5.0, -14.0, 20.0, -20.0] {
+            let (w, r) = turned_by_hand(&model, &src, &p, pre);
+            let w = w.expect("a parameterization");
+            let (before, theta, after) = r.expect("levelled");
+            // The layout turned counter-clockwise by `pre`: its x axis on the surface turned clockwise by as much.
+            let want = wrap_rad(before0.phi - pre.to_radians());
+            assert!((before.phi - want).abs() <= 1e-9, "{what}, {pre}: the mean angle {} after the hand turn, want {want}", before.phi);
+            assert!(before.count == before0.count && (before.weight - before0.weight).abs() <= 1e-12 * before0.weight, "{what}, {pre}: the weights turn with the layout");
+            let (own, own_x, own_n) = own_level_angle(&model, &w, &p);
+            println!(
+                "  {what}, turned by hand {pre:+}: mean angle {:.4}, turned {:.4}, after {:.2e} deg; own re-derivation after: {own:.2e} deg ({own_n} triangles), the plan's x-axis angle after: {own_x:.4} deg",
+                before.phi.to_degrees(),
+                theta.to_degrees(),
+                after.phi.to_degrees()
+            );
+            assert_eq!(w.steady_info().level_deg, theta.to_degrees() as f32, "{what}, {pre}: level_deg");
+            if before.phi.abs() <= LEVEL_MAX_DEG.to_radians() {
+                assert!((theta - before.phi).abs() <= 1e-12, "{what}, {pre}: turned {theta} for a mean angle {}", before.phi);
+                assert!(after.phi.to_degrees().abs() < 0.01, "{what}, {pre}: {} degrees left", after.phi.to_degrees());
+                assert!(own.abs() < 0.01, "{what}, {pre}: the stored layer's own mean angle is {own} degrees (the sign of the turn)");
+                worst_after = worst_after.max(after.phi.abs().to_degrees()).max(own.abs());
+            } else {
+                assert_eq!(theta.abs(), LEVEL_MAX_DEG.to_radians(), "{what}, {pre}: turned by exactly LEVEL_MAX_DEG");
+                assert_eq!(theta.signum(), before.phi.signum(), "{what}, {pre}: towards the mean angle");
+                assert!((after.phi - (before.phi - theta)).abs() <= 1e-9, "{what}, {pre}: the rest {} after a turn of {theta}", after.phi);
+            }
+        }
+    }
+    println!("largest mean angle left after a turn: {worst_after:.2e} degrees");
+}
+
+/// `steady_levelling_is_rigid` (plan S4): the turn changes nothing but the layout's direction. On the levelling
+/// fixtures, the cone tip (S4 cut) and a picture over most of the Sphere sample (seams where its halves meet), each
+/// turned by hand by 7 degrees first: every stored triangle keeps its depths bit for bit, its edge lengths and area
+/// within 1e-9 relative, its corners are the turned corners; every seam edge is turned with the triangles; and the
+/// build's `flipped`, seams (per rule), `cut_tris`, `relaxed` and `covered` equal those of the same build not levelled.
+#[test]
+fn steady_levelling_is_rigid() {
+    let src = cells();
+    let mut cases: Vec<(&str, RawMesh, Projector)> = level_cases();
+    let ball_dir = Vec3::new(0.3, 0.5, 0.8).normalize();
+    cases.push(("most of the Sphere sample", samples::uv_sphere(64, 32, 1.0), steady(wrapped(ball_dir, ball_dir, Vec3::Y, Vec2::new(1.4, 0.7)))));
+    cases.push(("most of the faceted icosphere of level 3", samples::faceted(&samples::bumpy_sphere(3, 0, 0.0)), steady(wrapped(ball_dir, ball_dir, Vec3::Y, Vec2::new(1.4, 0.7)))));
+    let s3 = (1.0f32 / 3.0).sqrt();
+    cases.push(("fine cube corner (an S4 cut)", subdivide(&samples::seam_cube(1.5), 4), steady(wrapped(Vec3::splat(0.75), Vec3::splat(s3), Vec3::Y, Vec2::new(0.4, 0.3)))));
+    cases.push(("dome with a hole", plain_hole_dome(), steady(wrapped(Vec3::Y, Vec3::Y, Vec3::NEG_Z, Vec2::splat(0.35)))));
+    let mut seam_edges = 0usize;
+    for (what, raw, p) in cases {
+        let model = Model::new(raw, 256);
+        level_knob::set_capture(true);
+        level_knob::set_off(true);
+        let (plain, _) = turned_by_hand(&model, &src, &p, 7.0);
+        let _ = level_knob::take_layouts();
+        level_knob::set_off(false);
+        let (levelled, record) = turned_by_hand(&model, &src, &p, 7.0);
+        let layouts = level_knob::take_layouts();
+        level_knob::set_capture(false);
+        let (plain, levelled) = (plain.expect("a parameterization"), levelled.expect("a parameterization"));
+        let ((tris0, seams0), (tris1, seams1)) = layouts.unwrap_or_else(|| panic!("{what}: not levelled"));
+        let theta = record.expect("a record").1;
+        let (sn, cs) = theta.sin_cos();
+        let turn = |v: DVec2| DVec2::new(cs * v.x - sn * v.y, sn * v.x + cs * v.y);
+        let scale = tris0.iter().flat_map(|t| t.1).map(|c| c.length()).fold(1e-12f64, f64::max);
+        let (mut len_worst, mut corner_worst) = (0.0f64, 0.0f64);
+        assert_eq!(tris0.len(), tris1.len(), "{what}");
+        for (a, b) in tris0.iter().zip(&tris1) {
+            assert_eq!(a.0, b.0, "{what}: the same triangles in the same order");
+            assert_eq!(a.2.map(f64::to_bits), b.2.map(f64::to_bits), "{what}: depths");
+            for k in 0..3 {
+                let (la, lb) = (a.1[k].distance(a.1[(k + 1) % 3]), b.1[k].distance(b.1[(k + 1) % 3]));
+                len_worst = len_worst.max((la - lb).abs() / la.max(1e-300));
+                corner_worst = corner_worst.max(turn(a.1[k]).distance(b.1[k]) / scale);
+            }
+            let (aa, ab) = ((a.1[1] - a.1[0]).perp_dot(a.1[2] - a.1[0]), (b.1[1] - b.1[0]).perp_dot(b.1[2] - b.1[0]));
+            len_worst = len_worst.max((aa - ab).abs() / aa.abs().max(1e-300));
+        }
+        assert_eq!(seams0.len(), seams1.len(), "{what}: seam edges");
+        for (a, b) in seams0.iter().zip(&seams1) {
+            for k in 0..2 {
+                corner_worst = corner_worst.max(turn(a[k]).distance(b[k]) / scale);
+            }
+        }
+        seam_edges += seams0.len();
+        let (s0, s1) = (plain.stats(), levelled.stats());
+        println!(
+            "{what}: turned {:.4} deg, {} triangles, {} seam edges, worst length / area change {len_worst:.2e}, worst corner off the turn {corner_worst:.2e}; flipped {} / {}, seams {:?} / {:?}, covered {} / {}",
+            theta.to_degrees(),
+            tris0.len(),
+            seams0.len(),
+            s0.flipped,
+            s1.flipped,
+            s0.seams_by_rule,
+            s1.seams_by_rule,
+            s0.covered,
+            s1.covered
+        );
+        assert!(theta.abs() >= 1f64.to_radians(), "{what}: a turn to measure ({} deg)", theta.to_degrees());
+        assert!(len_worst <= 1e-9 && corner_worst <= 1e-12, "{what}: not rigid ({len_worst:.2e}, {corner_worst:.2e})");
+        assert_eq!((s0.flipped, s0.relaxed), (s1.flipped, s1.relaxed), "{what}: flips");
+        // The counts inside the picture's rectangle (seams, cut triangles, covered) are equal where the rectangle holds
+        // whole surface and no seam; where a cut meets the rectangle's border (the cube corner) the rectangle, which
+        // does not turn, holds another part of it after the turn (build-S4.md).
+        if s0.covered == 1.0 && s0.seams == 0 {
+            assert_eq!((s0.seams, s0.seams_by_rule, s0.cut_tris, s0.covered), (s1.seams, s1.seams_by_rule, s1.cut_tris, s1.covered), "{what}: seams, cuts, covered");
+        }
+    }
+    assert!(seam_edges > 0, "a fixture with seam edges");
+}
+
+/// S4 (plan 3.6 step 1, "orient < 0 mirrors"; the checker's mirrored stamp and reversed component): the levelling's
+/// measure does not depend on the winding or on a mirrored picture. The Sphere sample and the faceted icosphere of
+/// level 3 with every triangle's winding reversed (every laid triangle then has `orient < 0`), and the stamp mirrored
+/// (`flip_x`, `flip_y`: the bake mirrors the picture, the layout is the same), each turned by hand by 5 degrees: the
+/// mean angle measured, the turn and the stored layout equal the plain build's.
+#[test]
+fn steady_levelling_ignores_the_winding_and_a_mirrored_picture() {
+    let src = cells();
+    for (what, raw, p) in level_cases().into_iter().filter(|c| c.0 == "Sphere sample" || c.0 == "faceted icosphere level 3") {
+        let model = Model::new(raw.clone(), 256);
+        let (w, r) = turned_by_hand(&model, &src, &p, 5.0);
+        let (w, (before, theta, _)) = (w.expect("a parameterization"), r.expect("levelled"));
+        let mut reversed = raw.clone();
+        samples::reverse_winding(&mut reversed);
+        let reversed = Model::new(reversed, 256);
+        let (wr, rr) = turned_by_hand(&reversed, &src, &p, 5.0);
+        let (wr, (before_r, theta_r, _)) = (wr.expect("a parameterization"), rr.expect("levelled"));
+        let (wm, rm) = turned_by_hand(&model, &src, &Projector { flip_x: true, flip_y: true, ..p }, 5.0);
+        let (wm, (before_m, theta_m, _)) = (wm.expect("a parameterization"), rm.expect("levelled"));
+        println!(
+            "{what}: mean angle {:.6} / reversed winding {:.6} / mirrored {:.6} deg (over {} / {} / {} triangles), turned {:.6} / {:.6} / {:.6}",
+            before.phi.to_degrees(),
+            before_r.phi.to_degrees(),
+            before_m.phi.to_degrees(),
+            before.count,
+            before_r.count,
+            before_m.count,
+            theta.to_degrees(),
+            theta_r.to_degrees(),
+            theta_m.to_degrees()
+        );
+        assert!(before.count >= 3 && before_r.count == before.count, "{what}: the reversed triangles count (orient < 0 mirrors the normal)");
+        // The reversed mesh is welded, laid and relaxed with its corners in another order (its converged layout differs
+        // by about 0.001 degree): the same turn within 0.01 degree.
+        assert!((before_r.phi - before.phi).abs() <= 0.01f64.to_radians() && (theta_r - theta).abs() <= 0.01f64.to_radians(), "{what}: the reversed winding levels differently");
+        assert_eq!((before_m.phi.to_bits(), theta_m.to_bits()), (before.phi.to_bits(), theta.to_bits()), "{what}: a mirrored picture levels differently");
+        assert_eq!(testkit::layers(&wm), testkit::layers(&w), "{what}: a mirrored picture has another layout");
+        let _ = wr;
+    }
+}
+
+/// `steady_exact_seeds_are_never_levelled` (plan S4): a plane, WA1's cylinder (away from and on its seam), a cone's
+/// side, a fold, WA5's cube edge, a flat grid and Jump small gaps across two coplanar blocks (WA16's): the steady build
+/// keeps the seed (not relaxed), is never levelled (no levelling ran, `level_deg` 0) and lays the legacy layout bit for
+/// bit (Jump small gaps off and on).
+#[test]
+fn steady_exact_seeds_are_never_levelled() {
+    let src = cells();
+    let mut cases: Vec<(String, RawMesh, Projector)> = featureless_cases()
+        .into_iter()
+        .filter(|c| ["plane (flat_quad)", "flat grid (bumpy_plate(16, 0))", "WA1 cylinder, away from the seam", "WA1 cylinder, on the seam", "WA5 cube edge"].contains(&c.0))
+        .map(|(w, r, p)| (w.to_owned(), r, p))
+        .collect();
+    let cone = s3_cone_fan(48);
+    let cone_hit = cast(&Model::new(cone.clone(), 64), &Ray::new(Vec3::new(3.0, 0.45, 0.05), Vec3::NEG_X)).expect("the cone's side");
+    cases.push(("cone side".to_owned(), cone, wrapped(cone_hit.position, cone_hit.normal, Vec3::Y, Vec2::new(0.15, 0.08))));
+    let fold = samples::fold(90.0);
+    let fold_hit = cast(&Model::new(fold.clone(), 64), &Ray::new(Vec3::new(0.8, 0.5, -3.0), Vec3::Z)).expect("the fold");
+    cases.push(("fold (90 degrees)".to_owned(), fold, wrapped(fold_hit.position, fold_hit.normal, Vec3::Y, Vec2::new(0.4, 0.2))));
+    let mut g = 0.01f32;
+    for _ in 0..8 {
+        g = 0.005 * ((2.0 + g) * (2.0 + g) + 2.0).sqrt();
+    }
+    cases.push(("Jump across two coplanar blocks (WA16)".to_owned(), samples::two_blocks(g), Projector { wrap: WrapOptions { jump_gaps: true, overlap: false }, ..wrapped(Vec3::new(0.7, 1.0, 0.5), Vec3::Y, Vec3::NEG_Z, Vec2::new(0.6, 0.2)) }));
+    for (what, raw, p) in cases {
+        let model = Model::new(raw, 256);
+        for jump in [p.wrap.jump_gaps, true] {
+            let p = Projector { wrap: WrapOptions { jump_gaps: jump, overlap: false }, ..p };
+            let legacy = model.param(&src, &p).expect("a parameterization");
+            let (st, record) = turned_by_hand(&model, &src, &steady(p), 7.0);
+            let st = st.expect("a parameterization");
+            println!("{what}, Jump {jump}: case {:?}, relaxed {}, {:?}, jumps {}", st.steady_case(), st.stats().relaxed, st.steady_info(), st.stats().jumps);
+            assert!(!st.stats().relaxed, "{what}: an exact seed");
+            assert!(record.is_none(), "{what}: levelling ran on an exact seed");
+            assert_eq!(st.steady_info().level_deg, 0.0, "{what}");
+            assert_eq!(layout_print(&st), layout_print(&legacy), "{what}, Jump {jump}: the steady layout differs from the legacy one");
+        }
+    }
+}
+
+/// The drags of `steady_drag_is_smooth_on_a_faceted_ball` and its companion: (E0's case, the S4 centre limit (step,
+/// drift), the old path's centre step limit (2 L) where the plan has one).
+fn s4_drag_cases() -> Vec<(DragCase, (f32, f32), Option<f32>)> {
+    let mut out = Vec::new();
+    for case in drag_cases() {
+        let row = match case.name {
+            "faceted uv_sphere(8, 6)" => ((2.0, 3.0), Some(4.0)),
+            "rough_field(24, 0.35, 7)" => ((3.0, 4.0), Some(6.0)),
+            "control uv_sphere(64, 32)" => ((1.0, 1.0), None),
+            _ => continue,
+        };
+        out.push((case, row.0, row.1));
+    }
+    out
+}
+
+/// `steady_drag_is_smooth_on_a_faceted_ball` (plan S4, limits of e0.md section 5): the whole new path (probe, lock,
+/// steady layout with levelling) over E0's 48 drag positions on `faceted(uv_sphere(8, 6))` and `rough_field(24, 0.35,
+/// 7)`: the laid picture's angle on the screen at the centre steps at most 2 degrees and drifts at most 3 (rough field 3
+/// / 4), at `-+0.8 hw` the same (the S5 line); the smooth control `uv_sphere(64, 32)` at most 1. The old path
+/// (`moved_to` and the legacy layout) steps at least 2 L at the centre (4 on the ball, 6 on the field).
+///
+/// **Not met** (build-S4.md, "Limits not met"): the new path steps 15.6 degrees at the centre of the faceted ball,
+/// 8.0 on the rough field, 2.9 on the control; the far points 6-24. Ignored until the main session and the user have
+/// decided S5 (plan 5 S5: over 2 x a limit = stop and ask); the limits stay as frozen.
+#[test]
+#[ignore = "S4 limits not met (docs/notes/wraplock/build-S4.md): the S5 decision is the user's"]
+fn steady_drag_is_smooth_on_a_faceted_ball() {
+    let mut fails = Vec::new();
+    for (case, (step, drift), old_limit) in s4_drag_cases() {
+        let (old, ..) = old_drag(&case);
+        let (new, levels) = steady_drag(&case, true);
+        println!(
+            "{}: old centre {} | new frame {}, centre {}, -0.8 hw {}, +0.8 hw {}, level_deg {}",
+            case.name,
+            f2(old.centre),
+            f2(new.frame),
+            f2(new.centre),
+            f2(new.left),
+            f2(new.right),
+            lv(&levels)
+        );
+        if let Some(l) = old_limit {
+            assert!(old.centre.step_max >= l, "{}: the old path steps only {} at the centre", case.name, old.centre.step_max);
+        }
+        for (at, run) in [("centre", new.centre), ("-0.8 hw", new.left), ("+0.8 hw", new.right)] {
+            if run.step_max > step || run.drift_max > drift || run.missing > 0 {
+                fails.push(format!("{} {at}: step {:.2} (limit {step}), drift {:.2} (limit {drift}), missing {}", case.name, run.step_max, run.drift_max, run.missing));
+            }
+        }
+    }
+    assert!(fails.is_empty(), "limits not met:\n{}", fails.join("\n"));
+}
+
+/// The part of `steady_drag_is_smooth_on_a_faceted_ball` and `steady_drag_across_a_cube_edge_and_corner` that holds
+/// (plan S4's "old path must fail" rows, e0.md section 5): on the faceted ball, the rough field and the Cube sample's
+/// corner path the old path (`moved_to` + legacy layout) steps at least 2 L at the centre (4, 6, 4 degrees); on every
+/// drag the new path's frame keeps its screen angle (the lock, within 1e-3 degree) and finds a frame at every position.
+#[test]
+fn steady_drag_keeps_its_frame_where_the_old_path_turns() {
+    let mut cases: Vec<(DragCase, Option<f32>)> = s4_drag_cases().into_iter().map(|c| (c.0, c.2)).collect();
+    cases.extend(drag_cases().into_iter().filter(|c| c.name.starts_with("seam_cube")).map(|c| {
+        let corner = c.name.ends_with("corner");
+        (c, corner.then_some(4.0f32))
+    }));
+    for (case, old_limit) in cases {
+        let (old, ..) = old_drag(&case);
+        let (new, _) = steady_drag(&case, true);
+        println!("{}: old frame {}, centre {} | new frame {}, centre {}", case.name, f2(old.frame), f2(old.centre), f2(new.frame), f2(new.centre));
+        if let Some(l) = old_limit {
+            assert!(old.centre.step_max >= l, "{}: the old path steps only {} at the centre (limit {l})", case.name, old.centre.step_max);
+        }
+        assert!(new.frame.step_max <= 1e-3 && new.frame.drift_max <= 1e-3 && new.frame.missing == 0, "{}: the frame turned on the screen: {:?}", case.name, new.frame);
+    }
+}
+
+/// `steady_drag_across_a_cube_edge_and_corner` (plan S4, `seam_cube(1.5)`, E0's edge and corner paths): the whole new
+/// path's laid picture at the centre steps at most 2 degrees on the screen; WA5's exactness on each face (the laid face
+/// triangles' edges within `ISO_TOL` of their 3D lengths where the layout is the seed); WA23's cut at the corner (no
+/// fragment smeared, a cut from the corner). The old path steps at least 4 degrees on the corner path (the companion).
+///
+/// **Not met** (build-S4.md): the centre steps 2.14 degrees on the edge path and 44.8 on the corner path. Ignored until
+/// the S5 decision; the limits stay as frozen.
+#[test]
+#[ignore = "S4 limits not met (docs/notes/wraplock/build-S4.md): the S5 decision is the user's"]
+fn steady_drag_across_a_cube_edge_and_corner() {
+    let mut fails = Vec::new();
+    for case in drag_cases().into_iter().filter(|c| c.name.starts_with("seam_cube")) {
+        let model = Model::new(case.raw.clone(), 256);
+        let src = cells();
+        let hits = drag_line(&|r| cast(&model, r), &case.cam, case.from, case.to, 48);
+        let (start, lock) = steady_start(&model, &case.cam, &hits[0].0, case.half, WrapOptions::default());
+        let m = case.half.x.min(case.half.y);
+        let (mut centre, mut worst_ratio, mut exact) = (Vec::new(), 0.0f64, 0);
+        for (ray, _) in &hits {
+            let p = steady_frame_at(&model, &case.cam, &start, lock, ray, m).expect("a frame");
+            let w = model.param(&src, &p).expect("a parameterization");
+            centre.push(surface_angle(&model.mesh, &w, case.half.y, Vec2::ZERO, &case.cam));
+            if !w.stats().relaxed {
+                exact += 1;
+                for (tris, corners) in testkit::layers(&w) {
+                    for (&t, q) in tris.iter().zip(&corners) {
+                        let pp = model.mesh.tri_positions(t);
+                        for k in 0..3 {
+                            let l3 = pp[k].distance(pp[(k + 1) % 3]) as f64;
+                            let l2 = Vec2::from(q[k]).distance(Vec2::from(q[(k + 1) % 3])) as f64;
+                            if q.iter().any(|c| c[0].abs() <= case.half.x && c[1].abs() <= case.half.y) {
+                                worst_ratio = worst_ratio.max((l2 / l3 - 1.0).abs());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let run = run_of(&centre);
+        println!("{}: new centre {}, {exact} of {} exact seeds, worst edge ratio there {worst_ratio:.2e}", case.name, f2(run), hits.len());
+        if run.step_max > 2.0 {
+            fails.push(format!("{}: centre step {:.2} (limit 2)", case.name, run.step_max));
+        }
+        if worst_ratio > crate::wrap_param::ISO_TOL {
+            fails.push(format!("{}: an exact seed off by {worst_ratio:.2e}", case.name));
+        }
+    }
+    assert!(fails.is_empty(), "limits not met:\n{}", fails.join("\n"));
+}
+
+/// `steady_centre_on_a_coarse_vertex` (plan S4, e0.md row 4): the picture's centre on a vertex of the icosphere and of
+/// the 8 x 6 ball (smooth and faceted), seen along the vertex: on the whole new path the rows left of the centre against
+/// right of it differ by at most 2 degrees. The old path is reported (8.55-9.23 in E0).
+///
+/// **Not met** (build-S4.md): 8.55-11.80 degrees (a coarse vertex's angle defect is split between the two sides of the
+/// pinned spine; levelling turns the whole layout and cannot change it). Ignored until the S5 decision.
+#[test]
+#[ignore = "S4 limits not met (docs/notes/wraplock/build-S4.md): the S5 decision is the user's"]
+fn steady_centre_on_a_coarse_vertex() {
+    let towards = Vec3::new(0.2, 0.3, 1.0).normalize();
+    let mut fails = Vec::new();
+    for (name, raw) in [
+        ("icosphere (smooth)", samples::bumpy_sphere(1, 0, 0.0)),
+        ("faceted icosphere", samples::faceted(&samples::bumpy_sphere(1, 0, 0.0))),
+        ("uv_sphere(8, 6) (smooth)", samples::uv_sphere(8, 6, 1.0)),
+        ("faceted uv_sphere(8, 6)", samples::faceted(&samples::uv_sphere(8, 6, 1.0))),
+    ] {
+        let (oc, ou, _) = coarse_vertex_rows(raw.clone(), towards, None);
+        let (c, u, v, l) = coarse_vertex_rows_steady(raw, towards, true);
+        println!("{name} (vertex {v:.3}): old {oc:.2} / {ou:.2}, new {c:.2} / {u:.2} degrees (centre row / half way up), level_deg {l:.2}");
+        if !(c <= 2.0 && u <= 2.0) {
+            fails.push(format!("{name}: {c:.2} / {u:.2} (limit 2)"));
+        }
+    }
+    assert!(fails.is_empty(), "limits not met:\n{}", fails.join("\n"));
+}
+
+/// `steady_levelling_is_continuous` (plan S4): 200 positions 1e-3 hw apart on the whole new path (probe, lock, steady
+/// layout) on a line through a vertex of the faceted icosphere of level 3, across its facet edges: `level_deg` changes
+/// by at most 0.2 degree from one position to the next. Run as it is (the mean angle there lies about the threshold
+/// `LEVEL_MIN_DEG`: the ramp of build-S4.md deviation 2) and with every layout turned by hand by 5 degrees first (the
+/// levelling then turns every position by about 5 degrees: continuity of the whole turn). The rough field's line, where
+/// the layout under the levelling itself jumps, is recorded by `measure_s4_continuity` (build-S4.md).
+#[test]
+fn steady_levelling_is_continuous() {
+    let src = cells();
+    let raw = samples::faceted(&samples::bumpy_sphere(3, 0, 0.0));
+    let towards = Vec3::new(0.2, 0.3, 1.0).normalize();
+    let v = raw.triangles.iter().flat_map(|t| t.positions).max_by(|a, b| a.normalize().dot(towards).total_cmp(&b.normalize().dot(towards))).unwrap();
+    let cam = Cam::looking(-v.normalize(), Vec3::Y);
+    let model = Model::new(raw, 256);
+    let half = Vec2::new(0.4, 0.3);
+    let rays = continuity_rays(&model, &cam, v, half.x);
+    let (start, lock) = steady_start(&model, &cam, &rays[0].0, half, WrapOptions::default());
+    for pre in [0.0f64, 5.0] {
+        // Per position: level_deg, the mean angle the levelling measured, the mean angle measured again after its turn,
+        // the laid picture's angle at the centre on the screen.
+        let mut rows: Vec<(f32, f64, f64, Option<f32>)> = Vec::new();
+        for (ray, _) in &rays {
+            let p = steady_frame_at(&model, &cam, &start, lock, ray, half.y).expect("a frame");
+            let (w, record) = turned_by_hand(&model, &src, &p, pre);
+            let (w, (before, _, after)) = (w.expect("a parameterization"), record.expect("levelled"));
+            rows.push((w.steady_info().level_deg, before.phi.to_degrees(), after.phi.to_degrees(), surface_angle(&model.mesh, &w, half.y, Vec2::ZERO, &cam)));
+        }
+        let levels: Vec<f32> = rows.iter().map(|r| r.0).collect();
+        let worst = levels.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        let raw_worst = rows.windows(2).map(|w| (w[1].1 - w[0].1).abs()).fold(0.0f64, f64::max);
+        let turned = levels.iter().filter(|l| **l != 0.0).count();
+        let centre = run_of(&rows.iter().map(|r| r.3).collect::<Vec<_>>());
+        println!(
+            "turned by hand {pre}: level_deg {}, largest change {worst:.4} degrees (the measured mean angle's {raw_worst:.4}), {turned} of 200 turned; centre angle {}",
+            lv(&levels),
+            f2(centre)
+        );
+        if pre == 0.0 {
+            // The plan's limit, on the layouts as they are.
+            assert!(worst <= 0.2, "level_deg changed by {worst} degrees in one step");
+        } else {
+            // Every position turned in full: the turn is the measured mean angle, so it changes exactly as that angle
+            // does (the levelling adds no step of its own), and leaves the mean angle at 0 everywhere.
+            assert_eq!(turned, 200, "every position is levelled");
+            for r in &rows {
+                assert!((r.0 as f64 - r.1).abs() <= 1e-4 && r.2.abs() < 0.01, "a position's turn {} for a mean angle {} leaves {}", r.0, r.1, r.2);
+            }
+        }
+    }
+}
+
+/// 200 parallel view rays 1e-3 `hw` apart on a screen line through `through` (along the camera's right turned by 20
+/// degrees), and their hits.
+fn continuity_rays(model: &Model, cam: &Cam, through: Vec3, hw: f32) -> Vec<(Ray, Hit)> {
+    let dir = (cam.right + cam.up * 0.37).normalize();
+    let rays: Vec<(Ray, Hit)> = (0..200)
+        .filter_map(|k| {
+            let ray = cam.ray_through(through + dir * 1e-3 * hw * (k as f32 - 99.5), 10.0);
+            cast(model, &ray).map(|h| (ray, h))
+        })
+        .collect();
+    assert_eq!(rays.len(), 200);
+    rays
+}
+
+/// S4 measurement: `level_deg` and the centre angle along 200 positions 1e-3 hw apart through a vertex of the rough
+/// field (whole new path), and the same without levelling: where the layout under the levelling jumps (the anchor
+/// triangle changes), the levelling's turn jumps with it.
+#[test]
+#[ignore = "S4 measurement"]
+fn measure_s4_continuity() {
+    let src = cells();
+    let model = Model::new(rough_field(24, 0.35, 7), 256);
+    let cam = Cam::looking(Vec3::NEG_Z, Vec3::Y);
+    let half = Vec2::new(2.0, 1.5);
+    let rays = continuity_rays(&model, &cam, Vec3::new(1.0, 1.0, 0.0), half.x);
+    for level in [false, true] {
+        let (run, levels) = steady_angle_run(&model, &src, &cam, &rays, half, level);
+        println!("rough field through a vertex, levelled {level}: level_deg {}, centre angle {}, -0.8 hw {}, +0.8 hw {}", lv(&levels), f2(run.centre), f2(run.left), f2(run.right));
+    }
+}
+
+/// S4 (plan: "reuse, serial = parallel: the S2 / S3 tests again, now with levelling"): on the levelling fixtures whose
+/// build is turned (`level_deg` not 0), a parameterization reused for another size in its reach bucket bakes and
+/// reports what a fresh one does (w1's pattern), and 1 and 8 threads give the same fingerprint and bakes (Preview and
+/// Full).
+#[test]
+fn steady_reuse_and_threads_with_levelling() {
+    use crate::document::Commit;
+    use crate::history::testkit::doc_state;
+    use crate::stamp::Placement;
+    let src = cells();
+    let no_time = |s: WrapStats| WrapStats { micros: 0, ..s };
+    let pools: Vec<rayon::ThreadPool> = [1, 8].iter().map(|&n| rayon::ThreadPoolBuilder::new().num_threads(n).build().unwrap()).collect();
+    let (mut levelled, mut reused_total) = (0, 0);
+    // Turned layouts (the levelling fixtures' own placements are nearly level, under LEVEL_MIN_DEG): the positions of
+    // E0's rough-field drag and of E0's ball line on the faceted icosphere of level 3 (probe and lock as a drag) whose
+    // build is turned by at least 0.5 degree, the first four of each.
+    let mut cases: Vec<(&str, RawMesh, Projector)> = Vec::new();
+    let front = Cam::looking(Vec3::NEG_Z, Vec3::Y);
+    for (what, raw, from, to, half) in [
+        ("rough field drag", rough_field(24, 0.35, 7), Vec3::new(-6.0, -5.0, 0.0), Vec3::new(6.0, 5.0, 0.0), Vec2::new(2.0, 1.0)),
+        ("faceted icosphere level 3 drag", samples::faceted(&samples::bumpy_sphere(3, 0, 0.0)), Vec3::new(-0.55, -0.45, 0.0), Vec3::new(0.55, 0.5, 0.0), Vec2::new(0.4, 0.3)),
+    ] {
+        let model = Model::new(raw.clone(), 256);
+        let hits = drag_line(&|r| cast(&model, r), &front, from, to, 48);
+        let (start, lock) = steady_start(&model, &front, &hits[0].0, half, WrapOptions::default());
+        let mut found = 0;
+        for (ray, _) in &hits {
+            let Some(p) = steady_frame_at(&model, &front, &start, lock, ray, half.y) else { continue };
+            if model.param(&src, &p).is_some_and(|w| w.steady_info().level_deg.abs() >= 0.5) && found < 4 {
+                cases.push((what, raw.clone(), p));
+                found += 1;
+            }
+        }
+    }
+    for (what, raw, p) in cases {
+        let model = Model::new(raw.clone(), 256);
+        let w = model.param(&src, &p).expect("a parameterization");
+        let info0 = w.steady_info();
+        if info0.level_deg == 0.0 {
+            println!("{what}: not turned ({info0:?})");
+            continue;
+        }
+        levelled += 1;
+        // Threads.
+        let snap = |quality: BakeQuality| -> (u64, Vec<Vec<u8>>) {
+            let w = model.param(&src, &p).expect("a parameterization");
+            (steady_fingerprint(&w), model.bake(&w, &src, &p, quality).into_iter().map(|b| b.data).collect())
+        };
+        for quality in [BakeQuality::Preview, BakeQuality::Full] {
+            let a = snap(quality);
+            for pool in &pools {
+                assert!(pool.install(|| snap(quality)) == a, "{what}, {quality:?}: depends on the thread count");
+            }
+        }
+        // Reuse within the bucket.
+        let raw_doc = |q: Projector| crate::wrap_tests::doc_with_stamp(raw.clone(), 256, q);
+        let mut reused = 0;
+        for f in [0.97f32, 0.99, 1.02, 1.05, 1.1] {
+            let (mut doc, id) = raw_doc(p);
+            let (first, _) = doc.wrap_cache_probe(id);
+            let first = first.expect("a cached parameterization");
+            let scaled = Projector { half_size: p.half_size * f, ..p };
+            doc.set_stamp_placement(id, Placement::Projected(scaled), Commit::Final).unwrap();
+            let (now, _) = doc.wrap_cache_probe(id);
+            if !now.is_some_and(|w| std::sync::Arc::ptr_eq(&w, &first)) {
+                continue;
+            }
+            reused += 1;
+            let (stats, info) = (doc.stamp_wrap_stats(id).expect("stats"), doc.stamp_wrap_steady(id).expect("info"));
+            let bake = doc_state(&mut doc);
+            let (mut fresh, fid) = raw_doc(scaled);
+            assert_eq!(doc_state(&mut fresh).sets, bake.sets, "{what} x {f}: the reused and the fresh parameterization bake differently");
+            assert_eq!(no_time(stats), no_time(fresh.stamp_wrap_stats(fid).expect("stats")), "{what} x {f}: other stats");
+            assert_eq!(info, fresh.stamp_wrap_steady(fid).expect("info"), "{what} x {f}: other SteadyInfo");
+            assert_eq!(info.level_deg, info0.level_deg, "{what} x {f}: another turn");
+        }
+        reused_total += reused;
+        println!("{what}: level_deg {:.3}, {reused} sizes reused and equal to fresh builds, threads equal", info0.level_deg);
+    }
+    assert!(levelled >= 4 && reused_total >= 8, "{levelled} turned fixtures, {reused_total} reused sizes");
+}
+
+/// `steady_closed_spines_and_overlap_are_not_levelled` (plan S4): WA16 (Jump small gaps across coplanar blocks), WA18
+/// (Overlap, 1.5 and 2.5 turns), WA3 (Ends meet: a band longer than the way round) and WA32's helix round the cylinder
+/// sample, with the flag on: no levelling ran (`level_deg` 0), and the layout is the flag-off one (relaxed the same way
+/// where relaxed: `converged_legacy`; bit for bit the plain legacy layout where the seed is kept).
+#[test]
+fn steady_closed_spines_and_overlap_are_not_levelled() {
+    let src = cells();
+    let cyl = samples::cylinder(SEG, 1.0, 2.0);
+    let (pos, n, _) = cylinder_anchor(Some(20), 0.0);
+    let band = |rounds: f64, overlap: bool| Projector { wrap: WrapOptions { jump_gaps: false, overlap }, ..wrapped(pos, n, Vec3::Y, Vec2::new((0.5 * rounds * perimeter()) as f32, 0.5)) };
+    let mut g = 0.01f32;
+    for _ in 0..8 {
+        g = 0.005 * ((2.0 + g) * (2.0 + g) + 2.0).sqrt();
+    }
+    // WA32's sample helix: the cylinder sample (r 0.5, h 4), the picture's long axis 15 degrees off the way round.
+    let (r, tilt) = (0.5f32, 15f32.to_radians());
+    let a = std::f32::consts::TAU * 20.5 / SEG as f32;
+    let hn = Vec3::new(a.cos(), 0.0, -a.sin());
+    let hpos = hn * r * (std::f32::consts::PI / SEG as f32).cos();
+    let hup = Vec3::Y * tilt.cos() + Vec3::Y.cross(hn) * tilt.sin();
+    let perimeter_s = SEG as f64 * 2.0 * r as f64 * (std::f64::consts::PI / SEG as f64).sin();
+    let helix = wrapped(hpos, hn, hup, Vec2::new((0.75 * perimeter_s / (tilt as f64).cos()) as f32, 0.9));
+    let cases: Vec<(&str, RawMesh, Projector)> = vec![
+        ("WA16 Jump across coplanar blocks", samples::two_blocks(g), Projector { wrap: WrapOptions { jump_gaps: true, overlap: false }, ..wrapped(Vec3::new(0.7, 1.0, 0.5), Vec3::Y, Vec3::NEG_Z, Vec2::new(0.6, 0.2)) }),
+        ("WA18 Overlap 1.5 turns", cyl.clone(), band(1.5, true)),
+        ("WA18 Overlap 2.5 turns", cyl.clone(), band(2.5, true)),
+        ("WA3 Ends meet", cyl, band(1.5, false)),
+        ("WA32 sample helix", samples::cylinder(SEG, r, 4.0), helix),
+        ("WA32 sample helix, Overlap", samples::cylinder(SEG, r, 4.0), Projector { wrap: WrapOptions { jump_gaps: false, overlap: true }, ..helix }),
+    ];
+    for (what, raw, p) in cases {
+        let model = Model::new(raw, 256);
+        let plain = model.param(&src, &p).expect("a parameterization");
+        let converged = converged_legacy(&model, &src, &p).expect("a parameterization");
+        let (st, record) = turned_by_hand(&model, &src, &steady(p), 7.0);
+        let st = st.expect("a parameterization");
+        let s = st.stats();
+        println!("{what}: case {:?}, relaxed {}, turns {}, met_itself {}, passed {}, {:?}", st.steady_case(), s.relaxed, s.turns, s.met_itself, s.passed, st.steady_info());
+        assert!(s.turns > 1 || s.met_itself || s.passed || s.jumps > 0, "{what}: the fixture is a closed spine, several turns or a jump");
+        assert!(record.is_none(), "{what}: levelling ran");
+        assert_eq!(st.steady_info().level_deg, 0.0, "{what}");
+        assert_eq!(layout_print(&st), layout_print(&converged), "{what}: the steady layout differs from the flag off relaxed the same way");
+        if !s.relaxed {
+            assert_eq!(layout_print(&st), layout_print(&plain), "{what}: the kept seed differs from the flag off");
+        }
+    }
+}
+
+/// S4 measurement: the drag angles of E0's drag cases on the old path (`moved_to` + legacy layout) and on the whole new
+/// path without and with levelling; the coarse vertex rows; `level_deg` per case. The far-point columns decide S5.
+#[test]
+#[ignore = "S4 measurement"]
+fn measure_s4_drag() {
+    println!("| fixture | path | frame step / drift | centre step / drift | -0.8 hw step / drift | +0.8 hw step / drift | level_deg | params ms |");
+    println!("|---|---|---|---|---|---|---|---|");
+    for case in drag_cases() {
+        let (old, ..) = old_drag(&case);
+        println!("| {} | old | {} | {} | {} | {} | - | {:.0} |", case.name, f2(old.frame), f2(old.centre), f2(old.left), f2(old.right), old.params_ms);
+        for level in [false, true] {
+            let (run, levels) = steady_drag(&case, level);
+            println!(
+                "| {} | new{} | {} | {} | {} | {} | {} | {:.0} |",
+                case.name,
+                if level { ", levelled" } else { ", not levelled" },
+                f2(run.frame),
+                f2(run.centre),
+                f2(run.left),
+                f2(run.right),
+                lv(&levels),
+                run.params_ms
+            );
+        }
+    }
+    println!();
+    println!("| fixture | path | centre row | half way up | level_deg |");
+    println!("|---|---|---|---|---|");
+    let towards = Vec3::new(0.2, 0.3, 1.0).normalize();
+    for (name, raw) in [
+        ("icosphere (smooth)", samples::bumpy_sphere(1, 0, 0.0)),
+        ("faceted icosphere", samples::faceted(&samples::bumpy_sphere(1, 0, 0.0))),
+        ("uv_sphere(8, 6) (smooth)", samples::uv_sphere(8, 6, 1.0)),
+        ("faceted uv_sphere(8, 6)", samples::faceted(&samples::uv_sphere(8, 6, 1.0))),
+        ("control uv_sphere(64, 32)", samples::uv_sphere(64, 32, 1.0)),
+    ] {
+        let (c, u, _) = coarse_vertex_rows(raw.clone(), towards, None);
+        println!("| {name} | old | {c:.2} | {u:.2} | - |");
+        for level in [false, true] {
+            let (c, u, _, l) = coarse_vertex_rows_steady(raw.clone(), towards, level);
+            println!("| {name} | new{} | {c:.2} | {u:.2} | {l:.2} |", if level { ", levelled" } else { ", not levelled" });
+        }
+    }
+}
+
+/// S4 measurement: per drag case, how many positions are relaxed (levelling runs only there), the steady cases, and the
+/// mean angle the levelling measured; the drag with the lock and the hit's own normal and the legacy layout (a
+/// non-steady wrapped stamp's drag since S1) for comparison.
+#[test]
+#[ignore = "S4 measurement"]
+fn measure_s4_drag_detail() {
+    for case in drag_cases() {
+        let model = Model::new(case.raw.clone(), 256);
+        let src = cells();
+        let hits = drag_line(&|r| cast(&model, r), &case.cam, case.from, case.to, 48);
+        let (start, lock) = steady_start(&model, &case.cam, &hits[0].0, case.half, WrapOptions::default());
+        let m = case.half.x.abs().min(case.half.y.abs());
+        let (mut relaxed, mut cases, mut measured, mut counted, mut largest) = (0, Vec::new(), 0, 0u32, 0.0f64);
+        for (ray, _) in &hits {
+            let Some(p) = steady_frame_at(&model, &case.cam, &start, lock, ray, m) else { continue };
+            let _ = level_knob::take();
+            let w = model.param(&src, &p).expect("a parameterization");
+            relaxed += usize::from(w.stats().relaxed);
+            cases.push(format!("{:?}", w.steady_case().expect("steady")));
+            if let Some((b, _, _)) = level_knob::take() {
+                measured += 1;
+                counted = counted.max(b.count);
+                largest = largest.max(b.phi.abs().to_degrees());
+            }
+        }
+        cases.sort();
+        cases.dedup();
+        let start_l = wrapped(hits[0].1.position, hits[0].1.normal, case.cam.up, case.half);
+        let lock_l = lock_of(&start_l, hits[0].0.dir, &case.cam);
+        let (hw, hh) = (case.half.x, case.half.y);
+        let (mut c, mut l, mut r) = (Vec::new(), Vec::new(), Vec::new());
+        for (ray, hit) in &hits {
+            let Some(p) = locked(&start_l, hit.position, hit.normal, lock_l, ray.dir) else { continue };
+            let w = model.param(&src, &p);
+            let at = |x: f32| w.as_ref().and_then(|w| surface_angle(&model.mesh, w, hh, Vec2::new(x, 0.0), &case.cam));
+            c.push(at(0.0));
+            l.push(at(-0.8 * hw));
+            r.push(at(0.8 * hw));
+        }
+        println!(
+            "| {} | {relaxed} of {} | {cases:?} | {measured} | {counted} | {largest:.2} | {} | {} | {} |",
+            case.name,
+            hits.len(),
+            f2(run_of(&c)),
+            f2(run_of(&l)),
+            f2(run_of(&r))
+        );
+    }
+}
+
+/// S4 measurement: levelling's cost: every placement of the perf list and the dome fixtures built with and without
+/// levelling (best of three each, interleaved, test profile).
+#[test]
+#[ignore = "S4 measurement"]
+fn measure_s4_times() {
+    let src = cells();
+    let (mut on, mut off, mut n, mut worst) = (0.0f64, 0.0f64, 0, (0.0f64, String::new()));
+    let mut sets = perf_list();
+    sets.extend(s3_dome_timing_cases());
+    for (name, model, placements) in sets {
+        for p in placements {
+            let p = steady(p);
+            let (mut a, mut b) = (f64::INFINITY, f64::INFINITY);
+            for _ in 0..3 {
+                let w = unlevelled(&model, &src, &p);
+                a = a.min(w.map_or(0.0, |w| w.stats().micros as f64 / 1e3));
+                let w = model.param(&src, &p);
+                b = b.min(w.map_or(0.0, |w| w.stats().micros as f64 / 1e3));
+            }
+            on += b;
+            off += a;
+            n += 1;
+            if b - a > worst.0 {
+                worst = (b - a, name.clone());
+            }
+        }
+    }
+    println!("{n} placements: not levelled {off:.1} ms, levelled {on:.1} ms (ratio {:.4}), the largest difference {:.2} ms ({})", on / off, worst.0, worst.1);
+}

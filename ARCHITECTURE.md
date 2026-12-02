@@ -203,7 +203,18 @@ layout); each package adds its part here and in the sections it names.
   user accepted about 2 x the wrap time on curved surfaces; measured 0.93-1.35 x over the perf list and the dome
   fixtures, 2.01 x on ABeautifulGame's hardest placement (worst relax phase 2.09 x; the cap 2.5 x). With a steady
   anchor the hole the axis runs through is filled for the S5 seam rule.
-- **Not yet**: levelling (S4). Islands larger than a fifth of the picture's footprint, parts running out of the base
+- **Levelling** (S4, 6.5a "Steady wrap"): a steady build whose turn was relaxed (not an exact seed), with one open turn,
+  is turned rigidly about the picture's centre so that the laid picture's mean angle near the centre (a window of half
+  the smaller reach) matches the stamp's frame (`SteadyInfo::level_deg`); at most 15 degrees, nothing at or under 0.25.
+  Exact seeds, Overlap turns and closed spines are never turned.
+- **S4 outcome (2026-12-01, `docs/notes/wraplock/build-S4.md`):** the levelling works as specified, but the plan's
+  drag-smoothness limits are not met: on the faceted 8 x 6 ball the laid picture's centre still steps 15.6 degrees on
+  the screen (old path 10.8), its far ends 6-22, on the rough field 8-24, a coarse vertex's rows differ 8.6-11.8. The
+  levelling rarely acts there (an 80-triangle ball has under three triangle centroids in its window; most layouts
+  measure under 0.25 degree), and the steps come from elsewhere: the anchor triangle's tilt against the probe's averaged
+  normal, seen obliquely (the plan's C8 rule), the unfolding across facets, and a vertex's angle defect split by the
+  pinned spine. The S5 decision (plan 5 S5: over 2 x a limit = stop and ask) is the user's.
+- **Not yet**: islands larger than a fifth of the picture's footprint, parts running out of the base
   fit's capsule (a rod taller than about 2.4 x the picture's half size, a ledge) and a thin text line over a tall rod
   (the base fit refused) keep the legacy layout (D6, D8). The Rotation number, the text curve-point drag, the sticker
   editor and the companion protocol are untouched.
@@ -537,8 +548,8 @@ A4 = `app-panels`, A5 = `app-dialogs`, A6 = `app-selftest`.
 | `wrap_tests.rs` | round 6 A | the acceptance tests WA1-WA12, WA15-WA19 of the round-6 plan and (round 8) WA4 / WA4b, WA20-WA27, WA29 (round 9) WA31-WA34, WA36, WA37 and `r8_quality_survey` (test-only module) |
 | `wrap_stable_tests.rs` | stable (w1, w2) | the regression tests of the wrap correctness fixes after round 9 (`w1_*`, `w2_*`; a child module of `wrap_tests.rs`, test-only) |
 | `footprint.rs` | steady wrap S1 | the footprint probe (5.12, STEADY_WRAP_PLAN 3.2): `FootprintProbe`, `PROBE_*`, `Document::footprint_probe` |
-| `wrap_base.rs` | steady wrap S2, S3 | child module `wrap_param::base`: the base fit (`BaseFit`, `base_fit`), the islands' detection (`Features`, `features`), whether the legacy anchor's part is small (`part_inside_capsule`, `part_vertices`), the steady anchor (`nearest_anchor`, off pressed triangles); S3: the separate small parts (`ProjPart`, `projected_parts`), the pressing (`Pressing`, `press`, `embed`) and the projection (`project_part`); the `BASE_*` / `ISLAND_*` / `BLUR_*` / `TUKEY_C` / `EMBED_*` constants (6.5a "Steady wrap", STEADY_WRAP_PLAN 3.3-3.5) |
-| `wrap_steady_tests.rs` | steady wrap E0, S1, S2, S3 | the steady wrap tests and their harness (`steady_*`, ignored `measure_e0_*` / `measure_s1_*` / `measure_s2*` / `measure_s3_*`, `perf_steady_*`; test-only, 9.1) |
+| `wrap_base.rs` | steady wrap S2, S3, S4 | child module `wrap_param::base`: the base fit (`BaseFit`, `base_fit`), the islands' detection (`Features`, `features`), whether the legacy anchor's part is small (`part_inside_capsule`, `part_vertices`), the steady anchor (`nearest_anchor`, off pressed triangles); S3: the separate small parts (`ProjPart`, `projected_parts`), the pressing (`Pressing`, `press`, `embed`) and the projection (`project_part`); S4: levelling (`LevelAngle`, `level_angle`, `level_turn`, `turn_layout`, `level`); the `BASE_*` / `ISLAND_*` / `BLUR_*` / `TUKEY_C` / `EMBED_*` / `LEVEL_*` constants (6.5a "Steady wrap", STEADY_WRAP_PLAN 3.3-3.6) |
+| `wrap_steady_tests.rs` | steady wrap E0, S1, S2, S3, S4 | the steady wrap tests and their harness (`steady_*`, ignored `measure_e0_*` / `measure_s1_*` / `measure_s2*` / `measure_s3_*` / `measure_s4_*`, `perf_steady_*`; test-only, 9.1) |
 | `doc_stamps.rs` | C4; round 6 A; stickers P3a | stamp/text commands on `Document`, source mip cache, `stamp_at`; round 6: the wrap dispatch of `bake_and_apply`, `ensure_wrap_param`, `stamp_wrap_*`, `stamp_ink_area`; P3a: sticker sources, the styled picture path of every bake (`bake_picture`, `derived_job_picture`), the bake placement at every bake / wrap call site, `job_inputs_current` |
 | `text/mod.rs` | S | `TextSpec` (with `fx: TextFx`), `FontRef`, `TextAlign`, `Outline`, `TextLayout`, `PlacedGlyph`; round 4: `TextFx`, `Gap`, `Warp`, `WarpStyle`, `TextPath`, `PathShape`, `TextFrame`, `RasterQuality`, `TextRaster`, the limits (`GAP_MIN_EM` ... `MAX_STYLED_PIXELS`), `TextSpec::new`/`sanitize_fx`/`floats`/`floats_mut`/`differs_only_in_spacing` (complete + tests) |
 | `text/font_catalog.rs` | C4; round 4 T3 | `FontCatalog` (fontdb; the Windows font folders, file sizes read once, faces shared per file), `FontCache` (fontdue), bundled fonts, `FaceTraits`, `face_traits`, `FontCatalog::sample` (picker samples drawn with the styled painter's outline and coverage code) |
@@ -1914,7 +1925,8 @@ pub struct WrapStats { pub verts: u32, pub tris: u32, pub cut_tris: u32, pub cov
 /// determinism fingerprints print): all zero / false for a legacy build. S2 fills `base_ok`, `steady_anchor` (cases C,
 /// D), `refused` (components with a flagged triangle that are no island, plus islands refused while pressing) and
 /// `anchor_shift` (the hole offset; S3: also round a pressed island); S3 `islands` (welded islands re-embedded plus
-/// separate parts projected) and `island_tris` (their stored triangles); `level_deg` stays 0 until S4.
+/// separate parts projected) and `island_tris` (their stored triangles); S4 `level_deg` (the levelling turn, degrees,
+/// counter-clockwise in the layout; 0 when not levelled).
 /// `Document::stamp_wrap_steady` gives it for the panel line "Pressed over N small raised part(s)".
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub struct SteadyInfo { pub base_ok: bool, pub steady_anchor: bool, pub islands: u32, pub island_tris: u32,
@@ -1935,7 +1947,9 @@ pub struct WrapQuality { pub ink_area: f32, pub dup: f32, pub scatter: f32, pub 
 // (x r_f), BLUR_MIN 0.3, ISLAND_MAX_AREA 0.2 (x 4 reach[0] reach[1]); NEAR_SQUARE 1.25 (`wrap_param.rs`). Steady wrap S3:
 // EMBED_TOL 1e-10 (x r_f), EMBED_SWEEPS 2000 (`wrap_base.rs`, not re-exported); STEADY_ARAP_ITERS 45, STEADY_ARAP_CG 20
 // (CG steps per global solve), STEADY_ARAP_STOP 5e-4 (over two steps), STEADY_CG_BUDGET 900 (1.25 x the legacy 12 x 60),
-// STEADY_ANDERSON_M 5 (`wrap_relax.rs`, pub).
+// STEADY_ANDERSON_M 5 (`wrap_relax.rs`, pub). Steady wrap S4 (`wrap_base.rs`, re-exported): LEVEL_WINDOW 0.5 (x the
+// smaller bucketed reach), LEVEL_MIN_DEG 0.25 (no turn at or below it; the turn ramps up to the whole mean angle at twice
+// it), LEVEL_MAX_DEG 15.
 // WrapParam::src_size(), texel_world(): the inputs it was made for.
 /// None when the projector is unusable (non-finite, zero size, empty source) or no triangle lies within reach.
 pub fn wrap_param(mesh: &MeshData, bvh: &Bvh, maps: &[Arc<TexelMap>], src_size: [u32; 2], p: &Projector) -> Option<WrapParam>;
@@ -5018,6 +5032,21 @@ layout). f64, serial, ascending triangle id.
 - **S3: the bake** (`bake_wrapped`): a fragment of a pressed triangle skips the place owner test (its 3D stretch can
   exceed the test's scale on a tall thin part); pressed triangles are ordinary owner candidates. The real mesh is read
   everywhere else (growth, the bury index, the owner's 3D points, `surface_of`, the level of detail).
+- **S4: levelling (plan 3.6, B3; `wrap_base::level`).** In every case A-D, after the projected parts and the hole
+  offset, before `make_layer`, only for a steady build whose turn was relaxed (not an exact seed), with one layer and an
+  open spine (`!met_itself && !passed`). Per laid, non-degenerate, unpressed stored triangle: the linear map from its
+  layout corners to its patch corners, seen along the stored `out` in the `(right, up)` plane, and the angle of that
+  map's closest rotation (`atan2(c - b, a + d)` of `[[a, b], [c, d]]`; equal to the plan's angle of the image of the
+  layout's x axis for a conformal map, and it turns by exactly `theta` with the layout, build-S4.md deviation 1); weight
+  `area x max(0, n . out) x max(0, 1 - (d / rho)^2)^2` with `n` the winding normal turned with the layout's orientation
+  (a mirrored or flipped triangle counts reversed: the far side of a shell and a fold weigh nothing), `d` the layout
+  distance of its centroid from the picture's centre, `rho = LEVEL_WINDOW min(reach)` (bucketed). `phibar = atan2(sum w
+  sin, sum w cos)`; no turn when the weights sum under `1e-12 diag^2`, fewer than three triangles count, or `|phibar| <=
+  LEVEL_MIN_DEG`; up to `2 LEVEL_MIN_DEG` the turn ramps linearly to the whole `phibar` (deviation 2: a turn setting in
+  at full size jumps by 0.25 degree during a drag); clamped to `+-min(LEVEL_MAX_DEG, asin(min(1, 0.5 across /
+  along)))`. Every stored corner and every seam-edge end is turned by `theta` about (0, 0): lengths, areas, depths,
+  flips and the centre are unchanged (`edge_pts` are seed positions and stay, plan C3). `SteadyInfo::level_deg` =
+  `theta`. f64, serial, stored-triangle order; every size from the bucketed reach (reuse stays exact).
 
 
 **Round 8 (`wrap_relax.rs`, a child module of `wrap_param.rs`; plan R8 2-3): the picture lies once, whole and smooth.**
@@ -11228,6 +11257,25 @@ the plain legacy layout where the seed is exact; ignored `measure_s3_rings`, `me
 `perf_steady_overhead_within_the_cap` (S3: a relaxed steady build within 2.5 x the legacy one + 2 ms and its relax phase
 within 2.5 x + 1 ms where both lay the same surface; an exact seed within 1.10 x + 2 ms; the perf list and S3's dome
 fixtures), `perf_steady_parameterizations_within_200_ms` (WA7's and check:A's meshes and the dome fixtures, 4.2).
+S4 (levelling, plan 3.6; the S2 / S3 comparisons with `converge_knob` now level the legacy build too; `level_knob`, test
+builds: a turn by hand before the levelling, the levelling off, its record and the layout before / after it):
+`steady_levelling_zeroes_the_mean_angle` (five relaxed fixtures turned by hand by -+1, 5, 14 degrees: the turn is the
+measured mean angle and leaves under 0.01 degree, also by an independent re-derivation from the stored layer, which pins
+the sign; -+20 degrees: turned by exactly 15), `steady_levelling_is_rigid` (nine fixtures, seam edges included: depths
+bit for bit, lengths and areas within 1e-9, corners and seam ends exactly the turned ones; flips equal, the in-rectangle
+counts equal where the picture lies on whole surface without seams), `steady_levelling_ignores_the_winding_and_a_mirrored_picture`
+(reversed winding: every triangle still counted; `flip_x` / `flip_y`: the same turn and layout), `steady_exact_seeds_are_never_levelled` (plane,
+flat grid, WA1's cylinder, a cone's side, a fold, WA5's edge, Jump across coplanar blocks: no levelling, the legacy
+layout bit for bit), `steady_levelling_is_continuous` (200 positions 1e-3 hw apart through a vertex of the faceted
+icosphere of level 3: `level_deg` steps <= 0.2 degree; turned by hand 5 degrees, the turn follows the measured angle
+exactly), `steady_reuse_and_threads_with_levelling` (turned positions of two drags: reuse within the bucket equals a
+fresh build, 1 and 8 threads equal), `steady_closed_spines_and_overlap_are_not_levelled` (WA16, WA18 1.5 / 2.5 turns,
+WA3, WA32's sample helix with and without Overlap: no levelling, the flag-off layout),
+`steady_drag_keeps_its_frame_where_the_old_path_turns` (the old path's centre steps >= 2 L on the faceted ball, the rough
+field and the cube corner; the new path's frame keeps its screen angle). Ignored, their frozen limits **not met**
+(build-S4.md; the S5 decision is the user's): `steady_drag_is_smooth_on_a_faceted_ball`,
+`steady_drag_across_a_cube_edge_and_corner`, `steady_centre_on_a_coarse_vertex`. Ignored measurements
+`measure_s4_drag`, `measure_s4_drag_detail`, `measure_s4_continuity`, `measure_s4_times`.
 
 ### 9.2 `wte_app` tests
 

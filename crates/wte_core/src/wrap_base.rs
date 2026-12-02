@@ -1,10 +1,11 @@
-// Owner: steady wrap, packages S2 and S3 (docs/plans/STEADY_WRAP_PLAN.md 3.3, 3.4, 3.5; ARCHITECTURE.md 6.5a
+// Owner: steady wrap, packages S2, S3 and S4 (docs/plans/STEADY_WRAP_PLAN.md 3.3, 3.4, 3.5, 3.6; ARCHITECTURE.md 6.5a
 // "Steady wrap"). The base surface under a steady wrapped stamp's picture: a robust quadric height field fitted to the
 // triangles in a capsule round the stamp's axis (B1), and the small raised or sunken parts on it (islands, B2): their
 // detection (S2) and their pressing onto the base (S3: a welded island re-embedded through `Patch.pos`, a separate part
 // with Jump small gaps projected after the relaxation). `wrap_param_from` decides from these which layout a steady
-// build takes (plan 3.4, cases A-D). A child module of `wrap_param` (like `wrap_relax`): it reads the welded graph and
-// the patch.
+// build takes (plan 3.4, cases A-D). S4 (B3): levelling, a rigid turn of the relaxed layout about the picture's centre
+// that zeroes its mean angle against the stamp's frame near the centre. A child module of `wrap_param` (like
+// `wrap_relax`): it reads the welded graph and the patch.
 //
 // Choices the plan leaves open, documented at the items below:
 // - The fit is built in units of `r_f` (`x / r_f`, `y / r_f`, `h / r_f`) and its coefficients are kept in those units,
@@ -22,6 +23,7 @@ use std::collections::BTreeMap;
 
 use glam::{DVec2, DVec3};
 
+use super::relax::SeamEdge;
 use super::{NONE, Patch, WrapMesh, edge_of, tri_geo};
 use crate::bvh::Bvh;
 use crate::footprint::solve_spd;
@@ -58,6 +60,12 @@ pub const ISLAND_MAX_AREA: f64 = 0.20;
 pub const EMBED_TOL: f64 = 1e-10;
 /// ... or after this many sweeps.
 pub const EMBED_SWEEPS: u32 = 2000;
+/// S4 (plan 3.6, levelling): the window's radius over the smaller bucketed reach (a triangle's weight falls to 0 there).
+pub const LEVEL_WINDOW: f64 = 0.5;
+/// S4: no turn when the layout's mean angle is at most this many degrees.
+pub const LEVEL_MIN_DEG: f64 = 0.25;
+/// S4: the turn is at most this many degrees (and at most `asin(min(1, 0.5 across / along))` of the bucketed reach).
+pub const LEVEL_MAX_DEG: f64 = 15.0;
 /// The fit set takes the triangles facing the axis (`geo . z > 0`); the feature set also those within this of
 /// edge-on (`geo . z > -0.2`: an antenna's sides belong to it, the far side of a shell does not).
 const FEATURE_FACING: f64 = -0.2;
@@ -1015,6 +1023,119 @@ pub(super) fn project_part(patch: &Patch, fit: &BaseFit, stored: &[(u32, [DVec2;
     part.iter().map(|&t| (t, patch.tv[t as usize].map(map), [g_max; 3])).filter(|e| e.1.iter().all(|p| p.is_finite())).collect()
 }
 
+/// S4 (plan 3.6 steps 1-3): the mean angle of a laid layout against the stamp's frame.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub(crate) struct LevelAngle {
+    /// `phibar`, radians: the turn from the frame's `right` towards its `up` (seen from `out`) of the layout's x axis on
+    /// the surface, averaged over the window.
+    pub(crate) phi: f64,
+    /// The weights' sum and the triangles with a positive weight.
+    pub(crate) weight: f64,
+    pub(crate) count: u32,
+}
+
+/// Plan 3.6 steps 1-3: the windowed mean angle of the layout `tris` (local triangle, layout corners, depths; the
+/// picture's centre at (0, 0)) against the frame `[right, up, out]`. Per laid, non-degenerate, unpressed triangle: the
+/// linear map from its layout corners to its patch corners, seen along `out` in the frame's `(right, up)` plane, and
+/// that map's angle; weight `area x max(0, n . out) x max(0, 1 - (d / rho)^2)^2`, `d` = the layout distance of its
+/// centroid from the centre. `n` is the triangle's winding normal turned with the layout's orientation (the plan's
+/// "orient < 0 mirrors": a triangle laid mirrored against its winding, or flipped by the relaxation, counts with its
+/// normal reversed, so the far side of a shell and a folded triangle weigh nothing).
+///
+/// The angle is that of the map's closest rotation (`atan2(c - b, a + d)` of the 2 x 2 map `[[a, b], [c, d]]` from
+/// layout to `(right, up)`), not the plan's angle of the image of the layout's x axis alone: the two are equal for a
+/// conformal map, and the rotation's angle turns by exactly `theta` when the layout is turned by `theta` (the image of
+/// the x axis also picks up a term of the triangle's shear, so the plan's own check, `|phibar| < 0.01` degrees after
+/// the turn, would depend on the layout's anisotropy; build-S4.md, deviation 1).
+pub(super) fn level_angle(patch: &Patch, tris: &[(u32, [DVec2; 3], [f64; 3])], laid: &[bool], pressed: &[bool], frame: [DVec3; 3], rho: f64) -> LevelAngle {
+    let [right, up, out] = frame;
+    let (mut s, mut c, mut weight, mut count) = (0.0f64, 0.0f64, 0.0f64, 0u32);
+    for (t, q, _) in tris {
+        let t = *t;
+        if !laid.get(t as usize).copied().unwrap_or(false) || patch.degenerate(t) || pressed.get(t as usize).copied().unwrap_or(false) {
+            continue;
+        }
+        let (e1, e2) = (q[1] - q[0], q[2] - q[0]);
+        let det = e1.perp_dot(e2);
+        if !(det != 0.0 && det.is_finite()) {
+            continue;
+        }
+        let p = patch.corners(t);
+        let (f1, f2) = (p[1] - p[0], p[2] - p[0]);
+        // The surface images of the layout's axes: `[e1 e2] (al, be) = (1, 0)` and `(0, 1)`.
+        let x3 = (f1 * e2.y - f2 * e1.y) / det;
+        let y3 = (f2 * e1.x - f1 * e2.x) / det;
+        let facing = det.signum() * patch.geo[t as usize].dot(out);
+        let area = 0.5 * f1.cross(f2).length();
+        let d = (q[0] + q[1] + q[2]).length() / 3.0;
+        let window = (1.0 - (d / rho) * (d / rho)).max(0.0);
+        let w = area * facing.max(0.0) * window * window;
+        if !(w > 0.0 && w.is_finite()) {
+            continue;
+        }
+        let (a, b, cc, dd) = (x3.dot(right), y3.dot(right), x3.dot(up), y3.dot(up));
+        let phi = (cc - b).atan2(a + dd);
+        if !phi.is_finite() {
+            continue;
+        }
+        s += w * phi.sin();
+        c += w * phi.cos();
+        weight += w;
+        count += 1;
+    }
+    LevelAngle { phi: if count > 0 { s.atan2(c) } else { 0.0 }, weight, count }
+}
+
+/// Plan 3.6 step 4: the levelling turn of a layout whose mean angle is `m` (radians; 0 when it is skipped: the weights'
+/// sum under `1e-12 diag^2`, fewer than three triangles, or `|phibar| <= LEVEL_MIN_DEG`): `phibar` clamped to
+/// `+-min(LEVEL_MAX_DEG, asin(min(1, 0.5 across / along)))` of the bucketed reach `[along, across]`.
+///
+/// Between `LEVEL_MIN_DEG` and twice it the turn ramps up linearly to the whole mean angle (build-S4.md, deviation 2):
+/// a turn that sets in at full size jumps by `LEVEL_MIN_DEG` (0.25 degree) when the mean angle crosses it during a
+/// drag, more than the plan's own continuity limit (0.2 degree per step, `steady_levelling_is_continuous`: 0.28 on
+/// the faceted icosphere). From `2 LEVEL_MIN_DEG` on the turn is the plan's.
+pub(super) fn level_turn(m: &LevelAngle, reach: [f64; 2], diag: f64) -> f64 {
+    let min = LEVEL_MIN_DEG.to_radians();
+    // A NaN weight sum counts as too small.
+    let enough = m.weight.partial_cmp(&(1e-12 * diag * diag)).is_some_and(|o| o != std::cmp::Ordering::Less);
+    if !enough || m.count < 3 || !m.phi.is_finite() || m.phi.abs() <= min {
+        return 0.0;
+    }
+    let ramp = ((m.phi.abs() - min) / min).min(1.0);
+    let lim = LEVEL_MAX_DEG.to_radians().min((0.5 * reach[1] / reach[0]).min(1.0).asin());
+    if lim.is_finite() { (m.phi * ramp).clamp(-lim, lim) } else { 0.0 }
+}
+
+/// Plan 3.6 step 4: turns every stored corner of `tris` and every seam-edge end of `seams` by `theta` (radians,
+/// counter-clockwise) about the picture's centre (0, 0): a rigid turn, so lengths, areas, depths, flips and the centre
+/// are unchanged.
+pub(super) fn turn_layout(tris: &mut [(u32, [DVec2; 3], [f64; 3])], seams: &mut [SeamEdge], theta: f64) {
+    let (sn, cs) = theta.sin_cos();
+    let turn = |v: DVec2| DVec2::new(cs * v.x - sn * v.y, sn * v.x + cs * v.y);
+    for (_, q, _) in tris.iter_mut() {
+        for c in q.iter_mut() {
+            *c = turn(*c);
+        }
+    }
+    for e in seams.iter_mut() {
+        for c in e.ends.iter_mut() {
+            *c = turn(*c);
+        }
+    }
+}
+
+/// B3, levelling (plan 3.6): measures the layout's mean angle in the window `LEVEL_WINDOW x min(reach)` and turns the
+/// layout by it (clamped; `level_turn`). Returns the turn (radians, 0 when skipped).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn level(patch: &Patch, tris: &mut [(u32, [DVec2; 3], [f64; 3])], seams: &mut [SeamEdge], laid: &[bool], pressed: &[bool], frame: [DVec3; 3], reach: [f64; 2], diag: f64) -> f64 {
+    let m = level_angle(patch, tris, laid, pressed, frame, LEVEL_WINDOW * reach[0].min(reach[1]));
+    let theta = level_turn(&m, reach, diag);
+    if theta != 0.0 {
+        turn_layout(tris, seams, theta);
+    }
+    theta
+}
+
 /// Test builds: per calling thread the triangles the capsule's sphere queries returned (each query's count, summed; the
 /// S2 checker compares it with the legacy collect's candidates).
 #[cfg(test)]
@@ -1032,6 +1153,76 @@ pub(crate) mod capsule_hits {
     /// The count so far on this thread, then reset.
     pub(crate) fn take() -> u64 {
         N.with(|c| c.replace(0))
+    }
+}
+
+/// Test builds (S4), per calling thread: levelling switched off (the turn only: a layout it would level is still turned
+/// by hand and captured); a turn by hand before it (degrees, the layout turned as `turn_layout` does before the
+/// levelling measures it: `steady_levelling_zeroes_the_mean_angle`); the record of the last levelling (the mean angle
+/// before, the turn, the mean angle measured again after it); and, while capturing, the layout (stored triangles and
+/// seam-edge ends, f64) before and after the turn (`steady_levelling_is_rigid`).
+#[cfg(test)]
+pub(crate) mod level_knob {
+    use std::cell::{Cell, RefCell};
+
+    use glam::DVec2;
+
+    use super::LevelAngle;
+
+    /// The last levelling on this thread: (mean angle before, turn in radians, mean angle after).
+    pub(crate) type Record = (LevelAngle, f64, LevelAngle);
+    /// A layout as levelling sees it: stored triangles (local triangle, corners, depths) and seam-edge ends.
+    pub(crate) type Captured = (Vec<(u32, [DVec2; 3], [f64; 3])>, Vec<[DVec2; 2]>);
+
+    thread_local! {
+        static OFF: Cell<bool> = const { Cell::new(false) };
+        static PRE_TURN: Cell<f64> = const { Cell::new(0.0) };
+        static LAST: Cell<Option<Record>> = const { Cell::new(None) };
+        static CAPTURE: Cell<bool> = const { Cell::new(false) };
+        static LAYOUTS: RefCell<Option<(Captured, Captured)>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn set_capture(on: bool) {
+        CAPTURE.with(|c| c.set(on));
+    }
+
+    pub(crate) fn capture() -> bool {
+        CAPTURE.with(Cell::get)
+    }
+
+    pub(crate) fn store(before: Captured, after: Captured) {
+        LAYOUTS.with(|c| *c.borrow_mut() = Some((before, after)));
+    }
+
+    /// The last captured (before, after) on this thread, then cleared.
+    pub(crate) fn take_layouts() -> Option<(Captured, Captured)> {
+        LAYOUTS.with(|c| c.borrow_mut().take())
+    }
+
+    pub(crate) fn set_off(off: bool) {
+        OFF.with(|c| c.set(off));
+    }
+
+    pub(crate) fn off() -> bool {
+        OFF.with(Cell::get)
+    }
+
+    /// Turns every levelled layout of this thread by `deg` degrees before the levelling measures it (0: none).
+    pub(crate) fn set_pre_turn(deg: f64) {
+        PRE_TURN.with(|c| c.set(deg));
+    }
+
+    pub(crate) fn pre_turn() -> f64 {
+        PRE_TURN.with(Cell::get)
+    }
+
+    pub(crate) fn record(r: Record) {
+        LAST.with(|c| c.set(Some(r)));
+    }
+
+    /// The last levelling's record on this thread, then cleared.
+    pub(crate) fn take() -> Option<Record> {
+        LAST.with(|c| c.replace(None))
     }
 }
 

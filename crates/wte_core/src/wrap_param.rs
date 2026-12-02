@@ -95,7 +95,7 @@ pub(crate) fn relax_develop_for_tests() -> &'static std::thread::LocalKey<std::c
 // module: it reads the welded graph and the patch).
 #[path = "wrap_base.rs"]
 pub(crate) mod base;
-pub use base::{BASE_HALF_LEN, BASE_MAX_RMS, BASE_MIN_DISC, BASE_MIN_INLIER, BASE_RADIUS, BLUR_CELL, BLUR_MIN, ISLAND_MAX_AREA, ISLAND_MIN_H, ISLAND_SIGMA, ISLAND_SLOPE_DEG, TUKEY_C};
+pub use base::{BASE_HALF_LEN, BASE_MAX_RMS, BASE_MIN_DISC, BASE_MIN_INLIER, BASE_RADIUS, BLUR_CELL, BLUR_MIN, ISLAND_MAX_AREA, ISLAND_MIN_H, ISLAND_SIGMA, ISLAND_SLOPE_DEG, LEVEL_MAX_DEG, LEVEL_MIN_DEG, LEVEL_WINDOW, TUKEY_C};
 /// Steady wrap (STEADY_WRAP_PLAN 3.7): a steady picture whose height is at most this times its width lays its spine
 /// along x (a circle stays on x after an uneven scale); legacy pictures take y as soon as `hh > hw`.
 pub const NEAR_SQUARE: f64 = 1.25;
@@ -2573,7 +2573,8 @@ fn wrap_param_from(
     steady_info.islands = pressing.welded + pressing.projected.len() as u32;
     // Steady wrap (S3, the user's "full smoothing"): a steady build relaxes to convergence (test builds: a knob relaxes a
     // legacy build the same way, for the comparisons of case A / B with the legacy collect and anchor); with a steady
-    // anchor the hole its axis runs through is filled for the S5 seam rule.
+    // anchor the hole its axis runs through is filled for the S5 seam rule. S4: a steady build is levelled (plan 3.6;
+    // test builds: the same knob levels a legacy build too, and `base::level_knob` switches levelling off).
     #[cfg(test)]
     let converge = p.steady || converge_knob::on();
     #[cfg(not(test))]
@@ -2760,7 +2761,8 @@ fn wrap_param_from(
         let mut flip: Vec<bool> = Vec::new();
         let mut seam_edges: Vec<relax::SeamEdge> = Vec::new();
         let mut cut_fixed = 0u32;
-        let tris = if multi || layout.seed_is_exact(&seed, footprint, closed) {
+        let exact = multi || layout.seed_is_exact(&seed, footprint, closed);
+        let tris = if exact {
             cut_fixed = cut;
             for (t, _, torn) in &seed {
                 closure_tris[*t as usize] = *torn;
@@ -2820,6 +2822,38 @@ fn wrap_param_from(
                 }
             }
         }
+        let laid = layout.laid();
+        // Steady wrap (S4, plan 3.6): levelling, a rigid turn about the picture's centre that zeroes the relaxed layout's
+        // mean angle against the stamp's frame near the centre; only for a relaxed (not exact) single open turn (an
+        // exact seed, Overlap turns and a closed spine are never turned), after the hole offset, before `make_layer`.
+        if converge && !exact && !(spine.met_itself || spine.passed) {
+            let frame = [right, dvec(p.axes().1), out];
+            // Test builds: the layout turned by hand first, levelling switched off, the layout and the angle recorded
+            // before and after the turn (`base::level_knob`).
+            #[cfg(test)]
+            let (skip, before, captured) = {
+                let pre = base::level_knob::pre_turn();
+                if pre != 0.0 {
+                    base::turn_layout(&mut tris, &mut seam_edges, pre.to_radians());
+                }
+                let before = base::level_angle(&patch, &tris, &laid, &pressing.pressed, frame, base::LEVEL_WINDOW * along_r.min(across_r));
+                let captured = base::level_knob::capture().then(|| (tris.clone(), seam_edges.iter().map(|e| e.ends).collect::<Vec<_>>()));
+                (base::level_knob::off(), before, captured)
+            };
+            #[cfg(not(test))]
+            let skip = false;
+            let theta = if skip { 0.0 } else { base::level(&patch, &mut tris, &mut seam_edges, &laid, &pressing.pressed, frame, reach.reach, diag) };
+            #[cfg(test)]
+            {
+                if !skip {
+                    base::level_knob::record((before, theta, base::level_angle(&patch, &tris, &laid, &pressing.pressed, frame, base::LEVEL_WINDOW * along_r.min(across_r))));
+                }
+                if let Some(b) = captured {
+                    base::level_knob::store(b, (tris.clone(), seam_edges.iter().map(|e| e.ends).collect()));
+                }
+            }
+            steady_info.level_deg = theta.to_degrees() as f32;
+        }
         // Per local triangle its area ratio's distance from 1 (`stretch`; NaN: left out).
         let mut ratio: Vec<f32> = vec![f32::NAN; patch.tv.len()];
         for (t, q, _) in &tris {
@@ -2837,7 +2871,6 @@ fn wrap_param_from(
             }
         }
         let along_clip = clip.map(|(_, lo, hi)| [lo as f32, hi as f32]);
-        let laid = layout.laid();
         let owner_ctx = OwnerCtx {
             mesh,
             bvh,
@@ -3216,7 +3249,7 @@ fn steady_case_without_islands(an: &base::Analysis, patch: &Patch, anchor_l: u32
 
 /// Steady wrap (S3), test builds: a switch that relaxes a legacy build of the calling thread to convergence as a steady
 /// build is (`Layout::converge`), so that a steady case A / B build can be compared bit for bit with the legacy collect
-/// and anchor relaxed the same way. Off by default.
+/// and anchor relaxed the same way. S4: it levels the legacy build as a steady build is levelled, too. Off by default.
 #[cfg(test)]
 pub(crate) mod converge_knob {
     use std::cell::Cell;

@@ -300,7 +300,22 @@ layout); each package adds its part here and in the sections it names.
   again loses the picture's point at -0.8 hw (a recorded row); after a 45-degree orbit a first frame whose carried
   layout clamps where the laid one did not is laid again and turns the picture by 2.63 / 1.96 degrees on the rough
   field (limits 2.3 / 1.7) and 3.88 / 5.17 on the icosphere strip (3.7 / 3.0); noisy400 and high_poly_sphere and the
-  17-model sweep as in the build note.
+  17-model sweep as in the build note. **Resolved by S4c2** (below): the quarantine is removed.
+- **S4c2 (2026-12-02, `docs/notes/wraplock/build-S4c2.md`; the main session's decision on check-S4c's open items):
+  option (e) ships with a coverage guard.** Where the carried layout's view levelling clamps and the shortest arc's
+  build leaves the mean up strictly nearer the lock's, that build replaces the carried one only when it also covers
+  the picture's footprint at least as much (`BuildCtx::covered`: the clipped area of the turn's stored triangles over
+  the bucketed footprint, as `WrapStats::covered` measures the picture, kept as an f32 like the statistic, so that two
+  full covers are equal; a tie keeps the arc's); otherwise the carried build stays (S4b's). Round the cube corner the
+  guard keeps the carry at E0's positions 19, 20 and 26 (the build laid again cut off about 7 % of the picture, or its
+  point at -0.8 hw) and lays position 21 again (both cover the footprint fully); the noisy field's two clamped points
+  and the sweep's noisy400 are laid again as in S4c (covered 1.00). The drag table holds every row with no position
+  missing; the first frame after a 45-degree orbit on the rough field (2.63 / 1.96) and the icosphere strip (3.88 /
+  5.17) are known limits with recorded limits (`FIX_S4_RECORDED`, their value x 1.15 rounded up to 0.1); no test
+  leaves a row out (`S4C_OPEN` and the ignored open-items test are removed). Known limits (decision item 3):
+  high_poly_sphere's seams / flips, the small band misses of the 17-model sweep and noisy400 at the turns -6 / -4.
+  Deterministic, release without knobs, reuse == fresh (the footprint is bucketed), serial == parallel; legacy,
+  Project and old files unchanged; no new key.
 - **Not yet**: islands larger than a fifth of the picture's footprint, parts running out of the base
   fit's capsule (a rod taller than about 2.4 x the picture's half size, a ledge) and a thin text line over a tall rod
   (the base fit refused) keep the legacy layout (D6, D8). The Rotation number, the text curve-point drag, the sticker
@@ -636,7 +651,7 @@ A4 = `app-panels`, A5 = `app-dialogs`, A6 = `app-selftest`.
 | `wrap_stable_tests.rs` | stable (w1, w2) | the regression tests of the wrap correctness fixes after round 9 (`w1_*`, `w2_*`; a child module of `wrap_tests.rs`, test-only) |
 | `footprint.rs` | steady wrap S1 | the footprint probe (5.12, STEADY_WRAP_PLAN 3.2): `FootprintProbe`, `PROBE_*`, `Document::footprint_probe` |
 | `wrap_base.rs` | steady wrap S2, S3, S4 | child module `wrap_param::base`: the base fit (`BaseFit`, `base_fit`), the islands' detection (`Features`, `features`), whether the legacy anchor's part is small (`part_inside_capsule`, `part_vertices`), the steady anchor (`nearest_anchor`, off pressed triangles); S3: the separate small parts (`ProjPart`, `projected_parts`), the pressing (`Pressing`, `press`, `embed`) and the projection (`project_part`); S4: levelling (`LevelAngle`, `level_angle`, `level_turn`, `turn_layout`, `level`); S4b: the anchor frame carried along the lock's view (`oblique_axes`) and the levelling seen along it (`ViewLevel`, `level_view`; test builds: the measuring variants `s4b_knob`); fixer of S4: how the laid picture shows along any view, for a drag's lock (`Look`, `lock_up`); the `BASE_*` / `ISLAND_*` / `BLUR_*` / `TUKEY_C` / `EMBED_*` / `LEVEL_*` constants (6.5a "Steady wrap", STEADY_WRAP_PLAN 3.3-3.6) |
-| `wrap_steady_tests.rs` | steady wrap E0, S1, S2, S3, S4, S4b, S4c | the steady wrap tests and their harness (`steady_*`, ignored `measure_e0_*` / `measure_s1_*` / `measure_s2*` / `measure_s3_*` / `measure_s4_*` / `measure_s4b_*` / `measure_s4c_*`, `perf_steady_*`; test-only, 9.1) |
+| `wrap_steady_tests.rs` | steady wrap E0, S1, S2, S3, S4, S4b, S4c, S4c2 | the steady wrap tests and their harness (`steady_*`, ignored `measure_e0_*` / `measure_s1_*` / `measure_s2*` / `measure_s3_*` / `measure_s4_*` / `measure_s4b_*` / `measure_s4c_*` / `measure_s4c2_*`, `perf_steady_*`; test-only, 9.1) |
 | `doc_stamps.rs` | C4; round 6 A; stickers P3a | stamp/text commands on `Document`, source mip cache, `stamp_at`; round 6: the wrap dispatch of `bake_and_apply`, `ensure_wrap_param`, `stamp_wrap_*`, `stamp_ink_area`; P3a: sticker sources, the styled picture path of every bake (`bake_picture`, `derived_job_picture`), the bake placement at every bake / wrap call site, `job_inputs_current` |
 | `text/mod.rs` | S | `TextSpec` (with `fx: TextFx`), `FontRef`, `TextAlign`, `Outline`, `TextLayout`, `PlacedGlyph`; round 4: `TextFx`, `Gap`, `Warp`, `WarpStyle`, `TextPath`, `PathShape`, `TextFrame`, `RasterQuality`, `TextRaster`, the limits (`GAP_MIN_EM` ... `MAX_STYLED_PIXELS`), `TextSpec::new`/`sanitize_fx`/`floats`/`floats_mut`/`differs_only_in_spacing` (complete + tests) |
 | `text/font_catalog.rs` | C4; round 4 T3 | `FontCatalog` (fontdb; the Windows font folders, file sizes read once, faces shared per file), `FontCache` (fontdue), bundled fonts, `FaceTraits`, `face_traits`, `FontCatalog::sample` (picker samples drawn with the styled painter's outline and coverage code) |
@@ -2023,7 +2038,8 @@ pub struct WrapStats { pub verts: u32, pub tris: u32, pub cut_tris: u32, pub cov
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub struct SteadyInfo { pub base_ok: bool, pub steady_anchor: bool, pub islands: u32, pub island_tris: u32,
     pub refused: u32, pub anchor_shift: f32 /* world units */, pub level_deg: f32,
-    pub arc_seed: bool /* S4c: laid again by the shortest arc */, pub level_clamped: bool /* S4c: the levelling clamped */ }
+    pub arc_seed: bool /* S4c: laid again by the shortest arc (S4c2: kept only covering as much) */,
+    pub level_clamped: bool /* S4c: the levelling clamped */ }
 /// Steady wrap (S2, STEADY_WRAP_PLAN 3.4): the case a steady build took (6.5a "Steady wrap"); S3 presses C's islands.
 pub enum SteadyCase { A, B, C, D }
 /// Round 8 (`Document::stamp_wrap_quality`): ink area, the share of picture bins found in two places (`dup`, > 6 bins
@@ -5158,11 +5174,21 @@ layout). f64, serial, ascending triangle id.
   clamp), turn 0 of a single open turn is laid again with the anchor frame by the shortest arc (C8, from `out`; the
   steady anchor's offset in that frame too), relaxed as any steady build, levelled by (b) (an exact shortest-arc seed
   too: a rigid turn keeps it exact), and the build whose mean angle left after (b)'s turn is smaller is kept (a tie: the
-  carried one; `SteadyInfo::arc_seed`; `level_clamped` reports the kept build's clamp). An exact carried seed, a closed
+  carried one; `SteadyInfo::arc_seed`; `level_clamped` reports the kept build's clamp). **S4c2** (build-S4c2.md, the
+  coverage guard): the shortest arc's build is kept only when it also covers the picture's footprint at least as much
+  as the carried build: `covered = clamp(sum of clipped_area(q, fx, fy) / (4 fx fy), 0, 1)` over the turn's stored
+  triangles (after the hole offset and the levelling's turn, the projected islands included), `[fx, fy]` the bucketed
+  reach in picture axes (the rectangle `seed_is_exact` uses), rounded to an f32 as `WrapStats::covered` is (two full
+  covers then compare equal; their f64 sums differ in the last bits); `arc >= carry` exactly (a tie: the arc's).
+  The picture's own rectangle is not used: it changes within a reach bucket, and a parameterization reused for another
+  size must equal a fresh one (the two choose alike on E0's drags and the noisy field; on noisy400 turned by -8 / +8
+  degrees both builds fill the footprint and the arc is kept, where the picture's `covered` is 0.97 / 0.96 against 1.00,
+  build-S4c2.md deviation 1). An exact carried seed, a closed
   spine and Overlap turns are never laid again (nothing turns them). Only the seed, the front and the relaxation of turn
   0 run twice, and only where the clamp is hit; the result is a function of the projector, the view and the mesh as
-  before (reuse, threads). Test builds: `seed_turn_knob::set_rule` measures S4b's rule and option (b) (`SeedRule` and
-  those branches are compiled into test builds only, fixer of S4c). (b) **The levelling** measures, instead
+  before (reuse, threads). Test builds: `seed_turn_knob::set_rule` measures S4b's rule, option (b) and (S4c2) option (e)
+  without the coverage guard (`SeedRule::EUnguarded`), and `seed_turn_knob::take_guard` returns the last comparison
+  (`SeedRule` and those branches are compiled into test builds only, fixer of S4c). (b) **The levelling** measures, instead
   of the map's rotation about `out`, the picture's up on the screen of `v` (the plane perpendicular to `v`, against the
   frame's up seen there) at a fixed grid of picture points (`LEVEL_GRID` per window radius, the window as S4's; each
   point through the layout's own picture -> surface map: the first stored laid, unpressed, view-facing triangle that
@@ -5189,7 +5215,8 @@ layout). f64, serial, ascending triangle id.
   for a layout laid again by the shortest arc the answer at its own view is the frame's up carried onto the anchor
   plane along the view (the up its levelling aimed at), not its anchor up. The first frame of a drag lays its own build
   by S4c's rule; where its carried layout clamps and the build laid again is kept, the picture can turn at that frame
-  (build-S4c.md: predicting that switch made other rows worse, so it is not predicted).
+  (build-S4c.md: predicting that switch made other rows worse, so it is not predicted; S4c2: a known limit, the main
+  session's decision - a trial build at the press is not built, the two 45-degree rows have recorded limits, 9.1).
   `None` where `|v . nu| < LOCK_MIN_FACING`. A function of the layout: equal on reuse, serial, f64.
 
 
@@ -11519,6 +11546,23 @@ laid again equals the one laid by the shortest arc from the start); in test buil
 that the residual S4c compares by is the mean angle measured again after the turn (within 1e-3 radian: a sample on a
 triangle's edge); the open first-frame rows of `S4C_OPEN` are bounded by `S4C_OPEN_CEILINGS` (their measured turn rounded
 up to 0.1 degree) while they wait; ignored `measure_check_s4c_cost` (the time of a layout laid again).
+S4c2 (build-S4c2.md, the main session's decision on check-S4c's open items): `S4C_OPEN`, `S4C_OPEN_CEILINGS`, `take_open`
+and the ignored `s4c_open_items_for_the_main_session` are removed; every test asserts what it prints.
+`steady_drag_across_a_cube_edge_and_corner` asserts every row again (the corner's far points have a value at every
+position: the guard keeps the carried build at position 26); `fix_s4_first_frame_under_a_turned_camera_keeps_the_picture`
+asserts every orbit of every row against `FIX_S4_LIMITS` except the two known limits of `FIX_S4_RECORDED` (the rough field
+and the faceted icosphere's 8 : 1 strip at 45 degrees, recorded limits = the value under the final rule x 1.15 rounded up
+to 0.1: 3.1 / 2.3 and 4.5 / 6.0; a recorded limit that names no row fails). New `steady_s4c2_the_coverage_guard_keeps_the_build_that_covers_more`
+(the cube corner's positions 19, 20 and 26 keep the carried build, which covers the picture at least as much and has
+both far points; position 21 and the noisy field's (0, -4) / (4, -4) are laid again, covered 1.00);
+`steady_s4c_lays_a_clamped_carried_layout_again_by_the_shortest_arc` checks the guard (class `ClampedCovered`; option (e)
+without the guard alongside; the guard's record against the builds: the residuals and the footprint's shares recomputed
+from the stored layers, `testkit::footprint_covered`; the corner positions 19, 20 and 26 added);
+`check_s4c_reuse_and_threads_laid_again` also takes the clamped corner placements the guard keeps (reuse == fresh, both
+take the same build). Ignored `measure_s4c2_guard_measure` (the guard's footprint shares and the picture's `covered` at
+the sizes of one reach bucket); `measure_s4c_drag_table`, `measure_s4c_seed_classes`, `measure_s4c_first_frames`,
+`measure_fixer_s6_view_mechanism`, `measure_check_s4_cone_tip_drag` and the noisy field's test print option (e) without
+the guard next to the production path.
 
 ### 9.2 `wte_app` tests
 

@@ -203,7 +203,8 @@ pub struct SteadyInfo {
     pub level_deg: f32,
     /// S4c: the layout was laid again with the anchor frame turned by the shortest arc because the levelling of the
     /// layout carried along the lock's view was clamped, and kept because its mean up was left nearer the lock's
-    /// (levelled along the view; false for every other build).
+    /// (levelled along the view) and (S4c2) it covers the picture's footprint at least as much (false for every other
+    /// build).
     pub arc_seed: bool,
     /// S4c: the levelling's clamp stopped its turn short (the picture's mean up left turned on the screen).
     pub level_clamped: bool,
@@ -1827,9 +1828,13 @@ pub(crate) enum SeedRule {
     S4b,
     /// Option (b): laid again by the shortest arc whenever the carried seed is relaxed (the relaxation runs once).
     B,
-    /// Option (e), built: laid again by the shortest arc only when the carried build's levelling clamps, the build with
-    /// the smaller mean up left along the view kept (a tie: the carried one).
+    /// Option (e), built, with S4c2's coverage guard: laid again by the shortest arc only when the carried build's
+    /// levelling clamps; the shortest arc's build kept when its mean up is left strictly nearer the lock's along the
+    /// view AND it covers the picture's footprint at least as much as the carried build (`BuildCtx::covered`); else the
+    /// carried one.
     E,
+    /// Option (e) as built in 224f055 (check fixer 9594a3f), without S4c2's coverage guard (S4c2's measurements).
+    EUnguarded,
 }
 
 /// One turn laid (`BuildCtx::finish_turn`): the front's state, the stored triangles and the statistics' inputs, and the
@@ -1952,6 +1957,20 @@ impl<'a> BuildCtx<'a> {
         phase_times::add(1, front_started.elapsed().as_micros() as u64);
         let (seed, cut, _) = layout.finish(self.hw, self.hh, clip, period);
         Some(TurnSeed { layout, seed, cut, part_near, exact: None })
+    }
+
+    /// Steady wrap S4c2 (the coverage guard, the main session's decision of 2026-12-02 on check-S4c item ii): the share
+    /// of the picture's footprint (`footprint`: the bucketed reach with the picture's border, centred on the picture's
+    /// centre) that a turn's stored triangles cover, as `WrapStats::covered` measures the picture: the clipped areas
+    /// summed (f64, serial, stored order), clamped to 0 ..= 1 and kept as an f32 like the statistic. The f32 makes two
+    /// full covers equal: their f64 sums differ in the last bits (round the cube corner 1.1e-16 below 1 against 1), which
+    /// an exact comparison of f64 shares would read as less. The bucketed rectangle, not the picture's own size: a
+    /// parameterization reused for another size in its bucket must equal a fresh one (4.4), as `seed_is_exact` uses it.
+    fn covered(&self, tris: &[(u32, [DVec2; 3], [f64; 3])]) -> f32 {
+        let [fx, fy] = self.footprint;
+        let area: f64 = tris.iter().filter(|e| e.1.iter().all(|q| q.is_finite())).map(|e| clipped_area(e.1, fx, fy, None)).sum();
+        let share = area / (4.0 * fx * fy);
+        if share.is_finite() { share.clamp(0.0, 1.0) as f32 } else { 0.0 }
     }
 
     /// Turn `turn_id`'s layout from its seed (`ts`, spine `spine`): the seed kept where it is exact (developable
@@ -3072,10 +3091,12 @@ fn wrap_param_from(
     // clamp can take back; noisy400: 20-45 degrees), turn 0 is laid again with the anchor frame turned by C8's shortest
     // arc (from `out`, the probe's averaged normal, onto the facet), relaxed and levelled along the view the same way
     // (an exact shortest-arc seed levelled by the same rigid turn, which keeps it exact), and the build whose mean up
-    // along the view is left nearer the lock's is kept (a tie: the carried one; `arc_seed`). Only a single open turn
-    // (no Overlap turn, the spine not closed) is levelled, so only it is laid again. Test builds:
-    // `seed_turn_knob::set_rule` measures S4b's rule (the carry kept) and option (b) (laid again whenever the carried
-    // seed is relaxed); fixer of S4c: neither is compiled into a release build (`SeedRule` is test-only).
+    // along the view is left nearer the lock's is kept (a tie: the carried one; `arc_seed`) - S4c2: only when it also
+    // covers the picture's footprint at least as much as the carried build (`BuildCtx::covered`; a tie: the arc's).
+    // Only a single open turn (no Overlap turn, the spine not closed) is levelled, so only it is laid again. Test
+    // builds: `seed_turn_knob::set_rule` measures S4b's rule (the carry kept), option (b) (laid again whenever the
+    // carried seed is relaxed) and option (e) without S4c2's guard; fixer of S4c: none of them is compiled into a
+    // release build (`SeedRule` is test-only).
     let carried = carried_axes(right, up, nu, view);
     let arc = arc_axes(right, out, nu);
     #[cfg(test)]
@@ -3114,15 +3135,36 @@ fn wrap_param_from(
         if let Some(ts) = ts {
             let first = ctx.finish_turn(ts, &laid.spine, 0, false, None, hole, [laid.right_n, laid.up_n], None);
             let clamped = first.level.as_ref().is_some_and(|l| l.clamped);
-            // Test builds: only option (e), the production rule, lays a clamped build again.
+            // Test builds: only option (e), the production rule (with or without S4c2's guard), lays a clamped build
+            // again.
             #[cfg(test)]
-            let clamped = clamped && rule == SeedRule::E;
+            let clamped = clamped && matches!(rule, SeedRule::E | SeedRule::EUnguarded);
             if clamped {
                 let mut again = ctx.lay(arc, true);
                 let second = again.first.take().map(|ts2| ctx.finish_turn(ts2, &again.spine, 0, false, None, hole_arc, [again.right_n, again.up_n], carried_up));
                 let residual = |t: &TurnLaid<'_>| t.level.as_ref().map_or(f64::INFINITY, |l| l.residual);
+                // S4c2 (the main session's decision on check-S4c item ii): the shortest arc's build replaces the carried
+                // one only when it also covers the picture's footprint at least as much (exact comparison; a tie keeps
+                // the arc). Round the cube corner a build laid again left less mean up but cut off a part of the
+                // picture (7 %, or its point at -0.8 hw) that the levelling's window does not see.
+                let wins = second.as_ref().is_some_and(|s| {
+                    let nearer = residual(s) < residual(&first);
+                    #[cfg(not(test))]
+                    let covers = nearer && ctx.covered(&s.tris) >= ctx.covered(&first.tris);
+                    // Test builds: both coverages measured and recorded (`seed_turn_knob::take_guard`); option (e) without
+                    // the guard (`SeedRule::EUnguarded`) for S4c2's measurements.
+                    #[cfg(test)]
+                    let covers = {
+                        let covered = [ctx.covered(&first.tris), ctx.covered(&s.tris)];
+                        let guarded = rule == SeedRule::E;
+                        let covers = !guarded || covered[1] >= covered[0];
+                        seed_turn_knob::record_guard(seed_turn_knob::Guard { residual: [residual(&first), residual(s)], covered, guarded, arc_kept: nearer && covers });
+                        covers
+                    };
+                    nearer && covers
+                });
                 match second {
-                    Some(second) if residual(&second) < residual(&first) => {
+                    Some(second) if wins => {
                         done = Some(second);
                         laid = again;
                         arc_seed = true;
@@ -3652,6 +3694,28 @@ pub(crate) mod seed_turn_knob {
         static DEG: Cell<f64> = const { Cell::new(0.0) };
         static ARC: Cell<bool> = const { Cell::new(false) };
         static RULE: Cell<super::SeedRule> = const { Cell::new(super::SeedRule::E) };
+        static GUARD: Cell<Option<Guard>> = const { Cell::new(None) };
+    }
+
+    /// S4c2: what option (e) compared at a clamped carried build laid again by the shortest arc (the last such build on
+    /// this thread): the mean up left along the view `[carried, arc]` (radians), the footprint's covered share
+    /// `[carried, arc]` (`BuildCtx::covered`, f32 as the statistic), whether the coverage guard applied (`SeedRule::E`)
+    /// and whether the shortest arc's build was kept.
+    #[derive(Copy, Clone, Debug, PartialEq)]
+    pub(crate) struct Guard {
+        pub(crate) residual: [f64; 2],
+        pub(crate) covered: [f32; 2],
+        pub(crate) guarded: bool,
+        pub(crate) arc_kept: bool,
+    }
+
+    pub(crate) fn record_guard(g: Guard) {
+        GUARD.with(|c| c.set(Some(g)));
+    }
+
+    /// The last comparison recorded on this thread (taken: `None` afterwards).
+    pub(crate) fn take_guard() -> Option<Guard> {
+        GUARD.with(|c| c.take())
     }
 
     pub(crate) fn set(deg: f64) {
@@ -4908,6 +4972,22 @@ pub(crate) mod testkit {
 
     pub(crate) fn reach(p: &WrapParam) -> [f64; 2] {
         p.reach
+    }
+
+    /// Steady wrap S4c2: the share of the picture's footprint (the bucketed reach in picture axes) the stored corners
+    /// (f32) cover, as `BuildCtx::covered` measures a turn's f64 corners for the coverage guard (here unrounded).
+    pub(crate) fn footprint_covered(p: &WrapParam) -> f64 {
+        let [fx, fy] = if p.spine_y { [p.reach[1], p.reach[0]] } else { p.reach };
+        let mut area = 0.0;
+        for l in &p.layers {
+            for c in &l.corners {
+                let q = c.map(|q| DVec2::new(q[0] as f64, q[1] as f64));
+                if q.iter().all(|v| v.is_finite()) {
+                    area += clipped_area(q, fx, fy, None);
+                }
+            }
+        }
+        (area / (4.0 * fx * fy)).clamp(0.0, 1.0)
     }
 
     /// Steady wrap (S2): the spine runs along the picture's y axis.

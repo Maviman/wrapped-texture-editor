@@ -445,3 +445,49 @@ section 8 (main-session decisions) in the same commit as the code.
   point at -0.8 hw is missing at one position (a recorded row), the fixer of S4's first frame after a 45-degree orbit
   is over its limits on two rows, and c. / d. as in build-S4c.md. Status "partial"; the open items are listed in
   `S4C_OPEN` and checked red by the ignored `s4c_open_items_for_the_main_session`.
+
+- **After check-S4c (main session, 2026-12-02; the decision text, copied as given; package S4c2):**
+
+```text
+Main-session decisions on check-S4c's open items (2026-12-02). Binding; newest, wins over steady_s4c_decision.txt where they differ.
+Copy this text into docs/notes/wraplock/DESIGN.md section 8 in the same commit as the code.
+
+Option (e) (224f055, check fixer 9594a3f) is confirmed as what ships, with ONE change and the rest recorded as known limits:
+
+1. Coverage guard (check-S4c item ii): the shortest-arc build replaces the carried build only when BOTH (1) its residual mean
+   up along the view is strictly smaller (as now) AND (2) its coverage of the picture (the same `covered` measure the tests
+   and sweeps use, or the build's own equivalent that is available at that point) is not lower than the carried build's
+   (arc >= carry, exact comparison; tie: the arc may be kept). Otherwise the carried build stays (S4b's behaviour).
+   Deterministic, release has no knobs, reuse == fresh, serial == parallel; legacy / Project / old files unchanged.
+   Expected: cube corner positions 19, 20, 26 keep the carry (no lost far point, no 7 % loss); noisy field and noisy400
+   keep the arc where it covers as much (covered 1.00). Re-measure everything acceptance a.-e. of steady_s4c_decision.txt
+   measured and print S4b / (e) / (e)+guard.
+
+2. First frame after a 45-degree orbit (check-S4c item i): ACCEPTED as a known limit; the trial build at the press
+   (measure_fix4c_first_frame_correction) is NOT built (it adds a parameterization to the press). The quarantined
+   fix_s4 rows become recorded limits = their value under the final rule x 1.15 rounded up to 0.1, asserted (no row left
+   out silently); every other fix_s4 row keeps its limit. Say so in the build note and ARCHITECTURE 9.1.
+
+3. high_poly_sphere seams / flips (item iii) and the small band misses of the 17-model sweep (item iv: high_poly_sphere
+   flips 3 / shown 0.9891, klein_bottle flips 3, Lantern flips 5, DamagedHelmet Jump-on seams 75; all S4b's values):
+   ACCEPTED as known limits of converged relaxation (the user chose full smoothing). Recorded in the gate's known limits.
+   noisy400 turns -6 / -4 (20.4 / 23.2 deg): known limit of a +-0.5 noise field.
+
+4. S4C_OPEN and the red ignored s4c_open_items_for_the_main_session: resolved by 1.-3. Whatever remains open after the
+   guard is either fixed by the guard (its rows assert their normal limits again) or a recorded limit per 2./3.; remove
+   the quarantine mechanism (no test leaves rows out), so every test asserts what it prints. If the guard makes a row of
+   S4b's frozen table or acceptance a. fail, report it with numbers (status partial), do not loosen.
+```
+
+  Outcome (S4c2 builder, build-S4c2.md): the coverage guard is built on option (e): the shortest arc's build replaces
+  a clamped carried build only when it leaves the mean up strictly nearer the lock's and covers the picture's footprint
+  at least as much (the clipped areas over the bucketed footprint, as an f32 like `WrapStats::covered`; a tie keeps the
+  arc's). Two readings: the footprint instead of the picture's own rectangle (a reused parameterization must equal a
+  fresh one within a reach bucket; the choice is the same as the picture's on the cube corner and the noisy field, it
+  differs on noisy400 at the turns -8 / +8, where the arc is kept), and f32 shares (two full covers compare equal; f64
+  sums differ by 1e-16). Round the cube corner the carry is kept at positions 19, 20 and 26 and 21 is laid again; the
+  noisy field and noisy400 keep the arc (covered 1.00). S4b's drag table holds every row with no position missing
+  (S4b / (e) / S4c2 printed); the two first-frame rows after a 45-degree orbit are recorded limits (3.1 / 2.3 and 4.5 /
+  6.0, the values 2.631 / 1.960 and 3.882 / 5.166 x 1.15); `S4C_OPEN` and the ignored open-items test are removed. The
+  17-model sweep (34 / 34 rows) and `wrap_steady` equal S4c's; the identity sweeps equal S4c's (legacy == E0 as before);
+  the known limits are those of decision item 3.

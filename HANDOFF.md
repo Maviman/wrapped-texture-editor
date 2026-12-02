@@ -497,6 +497,18 @@ with an antenna). Decisions D1-D12 in section 6; design `docs/notes/wraplock/`; 
   option (b)'s branch are test-only (release unchanged: sweeps / scenario equal); (b) run through the app fails d. too
   (Lantern red, lost_cut 22.92 %), so (e) stands; one trial build at a press after an orbit would bring every first-frame
   row within its limits (measured, not built: a design choice); the corner layout losing -0.8 hw is position 26.
+- **S4c2** (the main session's decision on check-S4c's open items, `docs/notes/wraplock/build-S4c2.md`): option (e)
+  ships with a **coverage guard**: the shortest arc's build replaces the clamped carried one only when it leaves the
+  mean up strictly nearer the lock's AND covers the picture's footprint at least as much (`BuildCtx::covered`, the
+  clipped area over the bucketed footprint as an f32 like `WrapStats::covered`; a tie keeps the arc's). Round the cube
+  corner it keeps the carry at positions 19, 20 and 26 (no lost far point, no 7 % loss) and lays 21 again; the noisy
+  field and noisy400 are laid again as before (covered 1.00). Every row of S4b's drag table holds with no position
+  missing; the first frame after a 45-degree orbit (rough field 2.63 / 1.96, icosphere strip 3.88 / 5.17) is a known
+  limit with recorded limits (3.1 / 2.3, 4.5 / 6.0; no trial build at the press); `S4C_OPEN` and the ignored open-items
+  test are removed, every test asserts what it prints. high_poly_sphere's seams / flips, the small band misses of the
+  17-model sweep (high_poly_sphere, klein_bottle, Lantern, DamagedHelmet Jump on) and noisy400 at turns -6 / -4 are
+  known limits of converged relaxation / of a +-0.5 noise field. The 17-model sweep and `wrap_steady` equal S4c's
+  run; the legacy identity run equals E0 as before.
 
 ### 5.1 Round 8 (branch `round8-wip`) — failed its gate, kept for a round 9
 
@@ -612,7 +624,9 @@ shares texels with its mirror half); ABeautifulGame's blobs on other pieces come
    session's decision (build-S4b.md: limits from what is reachable; on facets the centre and the windowed mean cannot
    both be steady, the levelling serves the mean; S5 not built); the fixer of S4 (the press keeps the laid picture: a
    deviation from plan 3.1, confirmed by the main session 2026-12-02); S6 built (build-S6.md); S4c built as option (e)
-   (build-S4c.md, partial: three items open in `S4C_OPEN`); the gate to come. Owed and open:
+   (build-S4c.md) and S4c2 its coverage guard (build-S4c2.md: the open items resolved by the guard or recorded as
+   known limits - the first frame after a 45-degree orbit on the rough field and the icosphere strip, high_poly_sphere's
+   seams / flips and the small 17-model band misses, noisy400 at turns -6 / -4); the gate to come. Owed and open:
    hand tests 26-29 (`dist/HOW_TO_TEST.txt`, chapter "Steady wrap"); the user to be told that on low-poly models a flat
    picture must look a little different on each facet (the frame and the picture's mean angle near its centre stay,
    single points can wobble a few degrees where the picture crosses a facet edge: the S4b table's far points, cube

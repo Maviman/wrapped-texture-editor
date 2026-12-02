@@ -4389,13 +4389,14 @@ fn measure_fixer_s6_view_mechanism() {
                 (nu.dot(out).clamp(-1.0, 1.0).acos().to_degrees(), v.dot(nu).abs(), carry_arc)
             });
             let facet = facet.map_or_else(|| "no hit".to_owned(), |(tilt, facing, ca)| format!("{tilt:.1} / {facing:.3} / {ca:+.2}"));
-            // S4c: the S4b rule (c761b18: the carry on every facet) and option (b) next to the production path (S4c =
-            // option (e)).
+            // S4c: the S4b rule (c761b18: the carry on every facet) and option (b) next to the production path; S4c2:
+            // option (e) without the coverage guard (S4c as built) and the production path (S4c2 = (e) + guard).
             for (what, lock_view, rule) in [
                 ("steady, no view", None, SeedRule::E),
                 ("steady + view, S4b rule", Some(view), SeedRule::S4b),
                 ("steady + view, (b)", Some(view), SeedRule::B),
-                ("steady + view (S4c = (e))", Some(view), SeedRule::E),
+                ("steady + view, (e)", Some(view), SeedRule::EUnguarded),
+                ("steady + view (S4c2 = (e) + guard)", Some(view), SeedRule::E),
             ] {
                 let q = Projector { steady: true, lock_view, ..turned };
                 let build = |off: bool| {
@@ -4405,10 +4406,13 @@ fn measure_fixer_s6_view_mechanism() {
                     level_knob::set_off(false);
                     (w, level_knob::take())
                 };
+                let _ = crate::wrap_param::seed_turn_knob::take_guard();
                 let (Some(w), rec) = build(false) else {
                     println!("| {name} | {} | {what} | {facet} | no parameterization | | | | | |", 2 * k);
                     continue;
                 };
+                // S4c2: what the build compared where its carried layout clamped (the footprint's covered shares).
+                let guard = crate::wrap_param::seed_turn_knob::take_guard();
                 let (Some(u), _) = build(true) else { continue };
                 let (s, su) = (w.stats_for(&q), u.stats_for(&q));
                 let level = rec.map_or_else(
@@ -4416,6 +4420,10 @@ fn measure_fixer_s6_view_mechanism() {
                     |(before, theta, after)| format!("{:+.2} / {:+.2} / {:+.2}", before.phi.to_degrees(), theta.to_degrees(), after.phi.to_degrees()),
                 );
                 let level = if w.steady_info().arc_seed { format!("{level} (arc seed)") } else { level };
+                let level = match guard {
+                    Some(g) => format!("{level}; compared: left {:.2} / {:.2} deg, footprint covered {:.4} / {:.4} (carry / arc)", g.residual[0].to_degrees(), g.residual[1].to_degrees(), g.covered[0], g.covered[1]),
+                    None => level,
+                };
                 println!(
                     "| {name} | {} | {what} | {facet} | {level} | {:.4} / {:.4} | {:.4} / {:.4} | {} {:?} | {} | {} |",
                     2 * k,
@@ -4452,31 +4460,35 @@ fn steady_view_keeps_a_picture_upright_on_a_noisy_field() {
     let src = cells();
     let (model, v, cases) = noisy_field_cases();
     let mut bad = Vec::new();
-    println!("| point | S4c: level before / turn / after | covered / unturned | S4b rule: level before / turn / after | covered | no view: level before / turn / after | covered |");
-    println!("|---|---|---|---|---|---|---|");
+    println!("| point | S4c2 = (e) + guard: level before / turn / after | covered / unturned | (e) without the guard | covered | S4b rule: level before / turn / after | covered | no view: level before / turn / after | covered |");
+    println!("|---|---|---|---|---|---|---|---|---|");
     for ((x, y), base_p) in cases {
-        let build = |q: &Projector, off: bool, rule: bool| {
+        let build = |q: &Projector, off: bool, rule: SeedRule| {
             level_knob::set_off(off);
             let _ = level_knob::take();
-            let w = with_s4b_rule(rule, || model.param(&src, q));
+            let w = with_rule(rule, || model.param(&src, q));
             level_knob::set_off(false);
             (w.as_ref().map(|w| w.stats_for(q).covered), level_knob::take(), w.is_some_and(|w| w.steady_info().arc_seed))
         };
         let deg = |r: Option<level_knob::Record>| r.map(|(b, t, a)| (b.phi.to_degrees(), t.to_degrees(), a.phi.to_degrees()));
         let with = Projector { steady: true, lock_view: Some(v), ..base_p };
         let without = Projector { steady: true, lock_view: None, ..base_p };
-        let (covered, rec, arc) = build(&with, false, false);
-        let (unturned, _, _) = build(&with, true, false);
-        let (covered_b, rec_b, _) = build(&with, false, true);
-        let (covered_nv, rec_nv, _) = build(&without, false, false);
-        let (lv, lb, lnv) = (deg(rec), deg(rec_b), deg(rec_nv));
+        let (covered, rec, arc) = build(&with, false, SeedRule::E);
+        let (unturned, _, _) = build(&with, true, SeedRule::E);
+        let (covered_e, rec_e, arc_e) = build(&with, false, SeedRule::EUnguarded);
+        let (covered_b, rec_b, _) = build(&with, false, SeedRule::S4b);
+        let (covered_nv, rec_nv, _) = build(&without, false, SeedRule::E);
+        let (lv, le, lb, lnv) = (deg(rec), deg(rec_e), deg(rec_b), deg(rec_nv));
         let fmt = |l: Option<(f64, f64, f64)>| l.map_or_else(|| "not levelled".to_owned(), |(b, t, a)| format!("{b:+.2} / {t:+.2} / {a:+.2}"));
         println!(
-            "| ({x}, {y}) | {}{} | {:.4} / {:.4} | {} | {:.4} | {} | {:.4} |",
+            "| ({x}, {y}) | {}{} | {:.4} / {:.4} | {}{} | {:.4} | {} | {:.4} | {} | {:.4} |",
             fmt(lv),
             if arc { " (arc)" } else { "" },
             covered.unwrap_or(f32::NAN),
             unturned.unwrap_or(f32::NAN),
+            fmt(le),
+            if arc_e { " (arc)" } else { "" },
+            covered_e.unwrap_or(f32::NAN),
             fmt(lb),
             covered_b.unwrap_or(f32::NAN),
             fmt(lnv),
@@ -7056,49 +7068,11 @@ fn steady_drag_is_smooth_on_a_faceted_ball() {
 /// paths): across the edge the laid picture's centre and windowed mean up stay within 0.5 degree (the carry: the
 /// centre is exact on every face) and WA5's exactness holds on every exact seed (edges within `ISO_TOL` of their 3D
 /// lengths); round the corner every number is recorded with a no-regression check where S4b is within the old path +
-/// 10 % today (geometric: the picture folds over three faces).
+/// 10 % today (geometric: the picture folds over three faces), and no position may lose a value (S4c2: the coverage
+/// guard keeps the carried build where the shortest arc's build laid again cut off the picture's point at -0.8 hw; S4c
+/// left that row out as open).
 #[test]
 fn steady_drag_across_a_cube_edge_and_corner() {
-    cube_edge_and_corner(S4C_OPEN);
-}
-
-/// The items of the S4b / fixer-of-S4 tables that S4c (option (e)) leaves open for the main session (build-S4c.md,
-/// "Open"): each a prefix of a miss of `steady_drag_across_a_cube_edge_and_corner` or
-/// `fix_s4_first_frame_under_a_turned_camera_keeps_the_picture`. Those tests leave them out (every other row and limit
-/// as before) and print them; `s4c_open_items_for_the_main_session` (ignored) checks them with the limits unchanged and
-/// is red with them. Where the carried layout's levelling clamps, S4c lays the picture again by the shortest arc: round
-/// the cube corner one such layout loses the picture's point at -0.8 hw (a "Recorded" row, S4b 0 positions without a
-/// value); after a 45-degree orbit the first frame's carried layout clamps where the laid one did not, and the build laid
-/// again turns the picture on the new screen by 2.63 / 1.96 degrees on the rough field (limits 2.3 / 1.7) and 3.88 /
-/// 5.17 for the 8 : 1 strip on the faceted icosphere (3.7 / 3.0).
-const S4C_OPEN: &[&str] = &["seam_cube(1.5) round a corner -0.8 hw: 1 positions without a value", "rough_field(24, 0.35, 7), orbit 45:", "faceted icosphere, 8 : 1 strip, orbit 45:"];
-
-/// check:S4c: the open first-frame rows of `S4C_OPEN` may not grow while they wait for the main session: the picture's
-/// turn (centre / mean up, degrees) as measured by S4c's build (2.63 / 1.96 and 3.88 / 5.17) rounded up to 0.1. Beyond
-/// them the row is a failure again (the limits of `FIX_S4_LIMITS` are unchanged; this only bounds the open item).
-const S4C_OPEN_CEILINGS: &[(&str, f32, f32)] = &[("rough_field(24, 0.35, 7), orbit 45:", 2.7, 2.0), ("faceted icosphere, 8 : 1 strip, orbit 45:", 3.9, 5.2)];
-
-/// The misses of `fails` that `open` names, taken out (printed as open).
-fn take_open(fails: &mut Vec<String>, open: &[&str]) {
-    let (left, open_now): (Vec<String>, Vec<String>) = fails.drain(..).partition(|f| !open.iter().any(|o| f.starts_with(o)));
-    for f in &open_now {
-        println!("open for the main session (S4c, build-S4c.md): {f}");
-    }
-    *fails = left;
-}
-
-/// `s4c_open_items_for_the_main_session` (ignored, red): the items of `S4C_OPEN` with their limits unchanged (the two
-/// tests' checks with nothing left out).
-#[test]
-#[ignore = "open for the main session (S4c, build-S4c.md): red - the cube corner's far point and two 45-degree orbit rows of the fixer of S4"]
-fn s4c_open_items_for_the_main_session() {
-    let cube = std::panic::catch_unwind(|| cube_edge_and_corner(&[]));
-    let first = std::panic::catch_unwind(|| first_frames_under_a_turned_camera(&[]));
-    assert!(cube.is_ok() && first.is_ok(), "open: the cube corner's checks {}, the first frames' {}", if cube.is_ok() { "pass" } else { "fail" }, if first.is_ok() { "pass" } else { "fail" });
-}
-
-/// `steady_drag_across_a_cube_edge_and_corner`'s checks, the misses `open` names left out.
-fn cube_edge_and_corner(open: &[&str]) {
     let rows = s4b_rows();
     let mut fails = Vec::new();
     for case in drag_cases().into_iter().filter(|c| c.name.starts_with("seam_cube")) {
@@ -7135,7 +7109,6 @@ fn cube_edge_and_corner(open: &[&str]) {
             fails.push(format!("{}: an exact seed off by {worst_ratio:.2e}", case.name));
         }
     }
-    take_open(&mut fails, open);
     assert!(fails.is_empty(), "S4b drag limits not met:\n{}", fails.join("\n"));
 }
 
@@ -7549,14 +7522,9 @@ pub(crate) fn with_s4b<R>(k: S4b, f: impl FnOnce() -> R) -> R {
     r
 }
 
-/// Runs `f` with S4b's rule (`SeedRule::S4b`: the carried build kept on every facet) on this thread when `on` (reset
-/// afterwards): S4c's measurements of S4b against S4c.
-pub(crate) fn with_s4b_rule<R>(on: bool, f: impl FnOnce() -> R) -> R {
-    with_rule(if on { SeedRule::S4b } else { SeedRule::E }, f)
-}
-
 /// Runs `f` with the seed rule `rule` (`seed_turn_knob::set_rule`; `SeedRule::E` is the production path) on this
-/// thread (reset afterwards): S4c's measurements of S4b, option (b) and option (e) against each other.
+/// thread (reset afterwards): S4c's measurements of S4b, option (b) and option (e) against each other; S4c2's of option
+/// (e) without its coverage guard (`SeedRule::EUnguarded`).
 pub(crate) fn with_rule<R>(rule: SeedRule, f: impl FnOnce() -> R) -> R {
     crate::wrap_param::seed_turn_knob::set_rule(rule);
     let r = f();
@@ -7782,14 +7750,14 @@ pub(crate) enum S4bPath {
     /// The lock's view stored, the anchor frame carried along it, the levelling as S4 (variant `carry_only`).
     Carry,
     /// The production path: the lock's view stored and the levelling seen along it; since S4c the frame carried along
-    /// the view, laid again by the shortest arc where that levelling clamps (option (e), `SteadyInfo::arc_seed`).
+    /// the view, laid again by the shortest arc where that levelling clamps (option (e), `SteadyInfo::arc_seed`); since
+    /// S4c2 that build kept only where it also covers the picture's footprint at least as much (the coverage guard).
     S4b,
     /// S4c's measurements: S4b's rule as built in c761b18 (the frame carried along the view on every facet;
     /// `SeedRule::S4b`).
     S4bRule,
-    /// S4c's measurements: option (b) (laid again by the shortest arc wherever the carried seed is relaxed;
-    /// `SeedRule::B`).
-    OptionB,
+    /// S4c2's measurements: option (e) as built in 224f055, without the coverage guard (`SeedRule::EUnguarded`).
+    OptionE,
     /// Spike variant: S4b with a levelling window of 0.1 x the smaller reach (the angle near the centre).
     Centre,
     /// Spike variant: S4b with exact seeds levelled too.
@@ -7847,13 +7815,13 @@ pub(crate) fn s4b_drag_run(model: &Model, cam: &Cam, rays: &[(Ray, Hit)], half: 
         let (q, knob) = match path {
             S4bPath::Old | S4bPath::S4 => (p, S4b::default()),
             S4bPath::Carry => (viewed(p, ray.dir), S4b { carry_only: true, ..S4b::default() }),
-            S4bPath::S4b | S4bPath::S4bRule | S4bPath::OptionB => (viewed(p, ray.dir), S4b::default()),
+            S4bPath::S4b | S4bPath::S4bRule | S4bPath::OptionE => (viewed(p, ray.dir), S4b::default()),
             S4bPath::Centre => (viewed(p, ray.dir), S4b { window: 0.1, ..S4b::default() }),
             S4bPath::All => (viewed(p, ray.dir), S4b { exact: true, ..S4b::default() }),
         };
         let rule = match path {
             S4bPath::S4bRule => SeedRule::S4b,
-            S4bPath::OptionB => SeedRule::B,
+            S4bPath::OptionE => SeedRule::EUnguarded,
             _ => SeedRule::E,
         };
         let w = with_s4b(knob, || with_rule(rule, || model.param(&src, &q)));
@@ -8671,11 +8639,12 @@ fn measure_check_s4_cone_tip_drag() {
             continue;
         }
         for half in [Vec2::new(0.4, 0.4), Vec2::new(0.4, 0.2)] {
-            // S4c: `S4bRule` is S4b as built (c761b18), `S4b` the production path (S4c since 2026-12-02).
-            for path in [S4bPath::Old, S4bPath::S4, S4bPath::S4bRule, S4bPath::S4b] {
+            // S4c: `S4bRule` is S4b as built (c761b18), `OptionE` S4c as built (option (e) without the coverage guard),
+            // `S4b` the production path (S4c2 since 2026-12-02).
+            for path in [S4bPath::Old, S4bPath::S4, S4bPath::S4bRule, S4bPath::OptionE, S4bPath::S4b] {
                 let r = s4b_drag_run(&model, &cam, &hits, half, path, false);
                 println!("cone tip, {how}, half {half:?}, {path:?} ({} positions): centre {}, mean up {}, relaxed {}, levelled {} (max {:.2})", hits.len(), f2(r.centre), f2(r.mean_up), r.relaxed, r.levelled, r.level_max);
-                if matches!(path, S4bPath::S4b | S4bPath::S4bRule) {
+                if matches!(path, S4bPath::S4b | S4bPath::S4bRule | S4bPath::OptionE) {
                     let levels: Vec<f32> = r.detail.iter().map(|d| d.1).collect();
                     println!("  level_deg {}", lv(&levels));
                 }
@@ -8822,18 +8791,17 @@ fn first_frame_turns_detail(case: &DragCase, half: Vec2, turn: f32, detail: bool
 /// on the rough field). The rest is second order: the re-based frame turns the frame-aligned footprint, spine and
 /// relaxed rectangle against the surface (and on a coarse ball can switch a seed between exact and relaxed). E0's drag
 /// fixtures without the corner (geometric) and the smooth 8 x 6 ball (a variant of the faceted one), and 8 : 1 strips on
-/// the rough field and the faceted icosphere (the levelling's clamp of about 3.8 degrees).
+/// the rough field and the faceted icosphere (the levelling's clamp of about 3.8 degrees). S4c2 (the main session's
+/// decision of 2026-12-02 on check-S4c item i): the orbits of `FIX_S4_RECORDED` are asserted against their recorded
+/// limits (known limits of option (e): the first frame's carried layout clamps and the shortest arc's build is kept),
+/// every other orbit of every row against `FIX_S4_LIMITS`; no row is left out.
 #[test]
 fn fix_s4_first_frame_under_a_turned_camera_keeps_the_picture() {
-    first_frames_under_a_turned_camera(S4C_OPEN);
-}
-
-/// `fix_s4_first_frame_under_a_turned_camera_keeps_the_picture`'s checks, the misses `open` names left out.
-fn first_frames_under_a_turned_camera(open: &[&str]) {
     let mut fails = Vec::new();
-    println!("| fixture | orbit | frame's up: centre / mean up | re-based: centre / mean up | presses (re-based) |");
-    println!("|---|---|---|---|---|");
+    println!("| fixture | orbit | frame's up: centre / mean up | re-based: centre / mean up | limits | presses (re-based) |");
+    println!("|---|---|---|---|---|---|");
     let cases = drag_cases();
+    let mut recorded_used = 0;
     for (row, &(name, strip, lc, lm, old_c, old_m)) in FIX_S4_LIMITS.iter().enumerate() {
         let case = cases.iter().find(|c| c.name == name).expect("a drag case");
         let half = if strip { Vec2::new(case.half.x, case.half.x / 8.0) } else { case.half };
@@ -8841,17 +8809,14 @@ fn first_frames_under_a_turned_camera(open: &[&str]) {
         let mut old_max = [0.0f32; 2];
         for turn in [10.0f32, 20.0, 30.0, 45.0] {
             let (w, n, rebased) = first_frame_turns(case, half, turn);
-            println!("| {what} | {turn} | {:.2} / {:.2} | {:.3} / {:.3} | {n} ({rebased}) |", w[0][0], w[0][1], w[1][0], w[1][1]);
+            // S4c2: a recorded limit replaces the row's limits at its orbit (a known limit, printed as such).
+            let recorded = FIX_S4_RECORDED.iter().find(|r| r.0 == name && r.1 == strip && r.2 == turn);
+            recorded_used += usize::from(recorded.is_some());
+            let (c, m, kind) = recorded.map_or((lc, lm, "limit"), |r| (r.3, r.4, "recorded limit"));
+            println!("| {what} | {turn} | {:.2} / {:.2} | {:.3} / {:.3} | {c} / {m} ({kind}) | {n} ({rebased}) |", w[0][0], w[0][1], w[1][0], w[1][1]);
             assert!(n >= 6, "{what}, {turn}: only {n} presses");
-            if w[1][0] > lc || w[1][1] > lm {
-                let miss = format!("{what}, orbit {turn}: the picture turned {} / {} (limits {lc} / {lm})", w[1][0], w[1][1]);
-                // check:S4c: an open item left out by `open` stays bounded by its ceiling.
-                if let Some(&(_, cc, cm)) = S4C_OPEN_CEILINGS.iter().find(|c| open.contains(&c.0) && miss.starts_with(c.0))
-                    && (w[1][0] > cc || w[1][1] > cm)
-                {
-                    fails.push(format!("beyond its S4C_OPEN ceiling {cc} / {cm}: {miss}"));
-                }
-                fails.push(miss);
+            if w[1][0] > c || w[1][1] > m {
+                fails.push(format!("{what}, orbit {turn}: the picture turned {} / {} ({kind}s {c} / {m})", w[1][0], w[1][1]));
             }
             old_max = [old_max[0].max(w[0][0]), old_max[1].max(w[0][1])];
         }
@@ -8860,7 +8825,7 @@ fn first_frames_under_a_turned_camera(open: &[&str]) {
             fails.push(format!("{what}: the frame's-up lock turns only {old_max:?}, under 1.5 x the limits {lc} / {lm}"));
         }
     }
-    take_open(&mut fails, open);
+    assert_eq!(recorded_used, FIX_S4_RECORDED.len(), "a recorded limit names no row and orbit of FIX_S4_LIMITS");
     assert!(fails.is_empty(), "{fails:#?}");
 }
 
@@ -8882,6 +8847,17 @@ const FIX_S4_LIMITS: [(&str, bool, f32, f32, bool, bool); 7] = [
     ("rough_field(24, 0.35, 7)", true, 5.7, 3.8, true, true),
     ("faceted icosphere", true, 3.7, 3.0, false, true),
 ];
+
+/// S4c2 (the main session's decision of 2026-12-02 on check-S4c item i: the first frame after a 45-degree orbit is a
+/// known limit; a trial build at the press is not built): the orbits of `FIX_S4_LIMITS` rows asserted against a
+/// recorded limit instead of the row's - E0 drag case, 8 : 1 strip, orbit, the recorded limits (centre, mean up;
+/// degrees: the re-based lock's turn under the final rule, option (e) with the coverage guard, x 1.15 rounded up to
+/// 0.1). There the first frame's carried layout clamps where the laid one did not, and the build laid again by the
+/// shortest arc is kept: the picture turns on the new screen by the clamp's excess (build-S4c.md, check-S4c.md).
+/// Measured under the final rule (build-S4c2.md; equal to S4c's): the rough field at 45 degrees 2.631 / 1.960 (-> 3.1 /
+/// 2.3; the row's limits 2.3 / 1.7), the 8 : 1 strip on the faceted icosphere at 45 degrees 3.882 / 5.166 (-> 4.5 / 6.0;
+/// 3.7 / 3.0). The coverage guard does not act there: the two builds cover the footprint alike.
+const FIX_S4_RECORDED: [(&str, bool, f32, f32, f32); 2] = [("rough_field(24, 0.35, 7)", false, 45.0, 3.1, 2.3), ("faceted icosphere", true, 45.0, 4.5, 6.0)];
 
 /// Fixer of S4: under the camera a steady stamp was laid along (its view the press ray: a drag after a click or after a
 /// drag), the re-based lock is the frame's up (snapped within 1e-5, else within `FIX_S4_SAME_VIEW`): drags under one
@@ -9023,11 +8999,18 @@ fn measure_fix_s4_detail() {
 /// S4c: one build and its levelling record (`level_knob`; `None`: not levelled).
 type S4cBuild = (Option<WrapParam>, Option<level_knob::Record>);
 
-/// S4c: the builds of a steady placement with the lock's view: the production path (S4c: option (e)), S4b's rule (the
-/// frame carried on every facet), option (b) (laid again by the shortest arc whenever the carried seed is relaxed) and
-/// the frame laid by the shortest arc on every seed (`seed_turn_knob::set_arc`, exact seeds too, not levelled; the
-/// levelling along the view), each with its levelling record.
-fn s4c_builds(model: &Model, src: &PremulMips, p: &Projector) -> [S4cBuild; 4] {
+/// S4c / S4c2: the builds of a steady placement with the lock's view (`b`): `[0]` the production path (S4c2: option
+/// (e) with the coverage guard), `[1]` S4b's rule (the frame carried on every facet), `[2]` option (b) (laid again by
+/// the shortest arc whenever the carried seed is relaxed), `[3]` the frame laid by the shortest arc on every seed
+/// (`seed_turn_knob::set_arc`, exact seeds too, not levelled; the levelling along the view), `[4]` option (e) without
+/// the coverage guard (S4c as built in 224f055), each with its levelling record; and what the production build
+/// compared where its carried layout clamped (`guard`, `seed_turn_knob::take_guard`).
+struct S4cSet {
+    b: [S4cBuild; 5],
+    guard: Option<crate::wrap_param::seed_turn_knob::Guard>,
+}
+
+fn s4c_builds(model: &Model, src: &PremulMips, p: &Projector) -> S4cSet {
     use crate::wrap_param::seed_turn_knob;
     let build = |rule: SeedRule, arc: bool| {
         let _ = level_knob::take();
@@ -9036,7 +9019,10 @@ fn s4c_builds(model: &Model, src: &PremulMips, p: &Projector) -> [S4cBuild; 4] {
         seed_turn_knob::set_arc(false);
         (w, level_knob::take())
     };
-    [build(SeedRule::E, false), build(SeedRule::S4b, false), build(SeedRule::B, false), build(SeedRule::E, true)]
+    let _ = seed_turn_knob::take_guard();
+    let prod = build(SeedRule::E, false);
+    let guard = seed_turn_knob::take_guard();
+    S4cSet { b: [prod, build(SeedRule::S4b, false), build(SeedRule::B, false), build(SeedRule::E, true), build(SeedRule::EUnguarded, false)], guard }
 }
 
 /// S4c: whether a parameterization's spine is one open turn (the only layout S4c lays again).
@@ -9070,6 +9056,22 @@ fn s4c_placements(step: usize) -> Vec<S4cPlacement> {
     out
 }
 
+/// S4c2: positions `ks` of E0's cube-corner drag on the whole new path (as `s4c_placements` places them).
+fn s4c_corner_placements(ks: &[usize]) -> Vec<S4cPlacement> {
+    let case = drag_cases().into_iter().find(|c| c.name == "seam_cube(1.5) round a corner").expect("the corner drag");
+    let model = std::sync::Arc::new(Model::new(case.raw.clone(), 256));
+    let hits = drag_line(&|r| cast(&model, r), &case.cam, case.from, case.to, 48);
+    let (start, lock) = steady_start(&model, &case.cam, &hits[0].0, case.half, WrapOptions::default());
+    let m = case.half.x.min(case.half.y);
+    ks.iter()
+        .filter_map(|&k| {
+            let (ray, _) = &hits[k];
+            let p = steady_frame_at(&model, &case.cam, &start, lock, ray, m)?;
+            Some((format!("{} position {k}", case.name), model.clone(), viewed(p, ray.dir)))
+        })
+        .collect()
+}
+
 /// What S4c did with one placement (`s4c_class`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum S4cClass {
@@ -9082,6 +9084,10 @@ enum S4cClass {
     /// The carried build's levelling clamped; the shortest arc's build closes its spine or leaves the mean up as far or
     /// farther from the lock's: the carried build kept.
     ClampedKept,
+    /// S4c2: the carried build's levelling clamped and the shortest arc's build leaves the mean up nearer the lock's
+    /// but covers less of the picture's footprint: the carried build kept by the coverage guard (option (e) without it
+    /// lays the picture again).
+    ClampedCovered,
     /// The carried build's levelling clamped: laid again by the shortest arc, relaxed and levelled along the view, kept
     /// (its mean up left nearer the lock's).
     ArcRelaxed,
@@ -9094,74 +9100,125 @@ fn s4c_left(r: &Option<level_knob::Record>) -> f64 {
     r.map_or(f64::INFINITY, |r| r.2.phi.abs())
 }
 
-/// S4c's rule (option (e)) checked on one placement against the builds of `s4c_builds`, and its class. The production
-/// build equals S4b's (layout print, `level_deg`) wherever the carried build is kept: its seed exact, its spine closed
-/// or several turns, its levelling not clamped, or (clamped) the shortest arc's build no better; where it is laid again
-/// it equals the shortest arc's build (relaxed) or (an exact seed, `Layout::seed_is_exact`) that build turned rigidly
-/// by its `level_deg`, every stored corner within 1e-4 of the picture's half width (a rigid turn keeps an exact
-/// development exact), and its mean up is left nearer the lock's than the carried build's (the levelling records,
-/// within 1e-6 radian: the record measures again on the turned layout).
-fn s4c_class(what: &str, p: &Projector, builds: &[S4cBuild; 4]) -> Result<S4cClass, String> {
-    let [(Some(prod), prod_rec), (Some(rule), rule_rec), _, (Some(arc), arc_rec)] = builds else { return Err(format!("{what}: no parameterization")) };
-    let (pi, ri) = (prod.steady_info(), rule.steady_info());
+/// S4c2: whether `w`'s layout equals the build `other` as S4c's tests compare them: layout print, `level_deg`.
+fn s4c_same(w: &WrapParam, other: &WrapParam) -> bool {
+    layout_print(w) == layout_print(other) && w.steady_info().level_deg == other.steady_info().level_deg
+}
+
+/// S4c2's rule (option (e) with the coverage guard) checked on one placement against the builds of `s4c_builds`, and
+/// its class. The production build equals S4b's (layout print, `level_deg`, `arc_seed` false) wherever the carried
+/// build is kept: its seed exact, its spine closed or several turns, its levelling not clamped, or (clamped) the
+/// shortest arc's build no better (option (e) without the guard keeps the carry too) or (S4c2) better but covering
+/// less of the picture's footprint. Where option (e) without the guard lays the picture again, its build equals the
+/// shortest arc's build (relaxed) or (an exact seed, `Layout::seed_is_exact`) that build turned rigidly by its
+/// `level_deg`, every stored corner within 1e-4 of the picture's half width (a rigid turn keeps an exact development
+/// exact), and its mean up is left nearer the lock's than the carried build's (the levelling records, within 1e-6
+/// radian); the comparison recorded by the production build (`Guard`) agrees: the residuals are the records' (1e-6
+/// radian), the footprint's covered shares those of the stored layers (`testkit::footprint_covered`, f32 corners:
+/// 1e-5), the guard applied. The production build is that build where the shortest arc's covers at least as much, else
+/// S4b's.
+fn s4c_class(what: &str, p: &Projector, set: &S4cSet) -> Result<S4cClass, String> {
+    let [(Some(prod), prod_rec), (Some(rule), rule_rec), _, (Some(arc), arc_rec), (Some(e), e_rec)] = &set.b else { return Err(format!("{what}: no parameterization")) };
+    let (pi, ri, ei) = (prod.steady_info(), rule.steady_info(), e.steady_info());
     let kept = |class: S4cClass| -> Result<S4cClass, String> {
-        if pi.arc_seed || layout_print(prod) != layout_print(rule) || pi.level_deg != ri.level_deg {
+        if pi.arc_seed || !s4c_same(prod, rule) {
             return Err(format!("{what}: {class:?}, but the build is not S4b's (arc_seed {}, level {} / {})", pi.arc_seed, pi.level_deg, ri.level_deg));
         }
         Ok(class)
     };
+    let unguarded_kept = |class: S4cClass| -> Result<(), String> {
+        if ei.arc_seed || !s4c_same(e, rule) {
+            return Err(format!("{what}: {class:?}, but option (e) without the guard did not keep S4b's build"));
+        }
+        Ok(())
+    };
     if !s4c_open(rule) {
+        unguarded_kept(S4cClass::CarriedClosed)?;
         return kept(S4cClass::CarriedClosed);
     }
     if !rule.stats().relaxed {
         if pi.level_deg != 0.0 {
             return Err(format!("{what}: an exact carried seed turned by {}", pi.level_deg));
         }
+        unguarded_kept(S4cClass::CarriedExact)?;
         return kept(S4cClass::CarriedExact);
     }
     if !ri.level_clamped {
+        if set.guard.is_some() {
+            return Err(format!("{what}: not clamped, but a second build was compared: {:?}", set.guard));
+        }
+        unguarded_kept(S4cClass::CarriedLevelled)?;
         return kept(S4cClass::CarriedLevelled);
     }
-    if !s4c_open(arc) || !pi.arc_seed {
+    if !s4c_open(arc) || !ei.arc_seed {
         // Kept: the shortest arc's build, where it was levelled, leaves the mean up no nearer.
         if arc.stats().relaxed && s4c_open(arc) && s4c_left(arc_rec) + 1e-6 < s4c_left(rule_rec) {
             return Err(format!("{what}: clamped and kept, but the shortest arc leaves {:.4} against {:.4} degrees", s4c_left(arc_rec).to_degrees(), s4c_left(rule_rec).to_degrees()));
         }
+        if set.guard.is_some_and(|g| g.arc_kept) {
+            return Err(format!("{what}: clamped and kept, but the guard's record keeps the arc: {:?}", set.guard));
+        }
+        unguarded_kept(S4cClass::ClampedKept)?;
         return kept(S4cClass::ClampedKept);
+    }
+    // Option (e) without the guard lays the picture again: its build is the shortest arc's.
+    if s4c_left(e_rec) > s4c_left(rule_rec) + 1e-6 {
+        return Err(format!("{what}: laid again, but its mean up is left {:.4} degrees off against the carry's {:.4}", s4c_left(e_rec).to_degrees(), s4c_left(rule_rec).to_degrees()));
+    }
+    let exact_arc = !arc.stats().relaxed;
+    if !exact_arc {
+        if !s4c_same(e, arc) {
+            return Err(format!("{what}: laid again, but not the shortest arc's build (level {} / {})", ei.level_deg, arc.steady_info().level_deg));
+        }
+    } else {
+        // An exact shortest-arc seed: the same seed turned rigidly by the levelling (a rigid turn keeps it exact).
+        if e.stats().relaxed {
+            return Err(format!("{what}: an exact shortest-arc seed relaxed"));
+        }
+        let (sn, cs) = f64::from(ei.level_deg).to_radians().sin_cos();
+        let tol = 1e-4 * f64::from(p.half_size.x.abs());
+        let (a, b) = (testkit::layers(arc), testkit::layers(e));
+        if a.len() != b.len() || a.iter().zip(&b).any(|(x, y)| x.0 != y.0) {
+            return Err(format!("{what}: the levelled exact seed stores other triangles"));
+        }
+        let mut worst = 0.0f64;
+        for ((_, ca), (_, cb)) in a.iter().zip(&b) {
+            for (qa, qb) in ca.iter().zip(cb) {
+                for k in 0..3 {
+                    let (x, y) = (f64::from(qa[k][0]), f64::from(qa[k][1]));
+                    let turned = DVec2::new(cs * x - sn * y, sn * x + cs * y);
+                    worst = worst.max(turned.distance(DVec2::new(f64::from(qb[k][0]), f64::from(qb[k][1]))));
+                }
+            }
+        }
+        if worst > tol {
+            return Err(format!("{what}: the exact shortest-arc seed is not turned rigidly by its levelling: a corner {worst:.2e} off (tolerance {tol:.2e})"));
+        }
+    }
+    // S4c2: the production build compared the same two builds and recorded it.
+    let Some(g) = set.guard else { return Err(format!("{what}: laid again without the guard, but the production build recorded no comparison")) };
+    let (cov_carry, cov_arc) = (testkit::footprint_covered(rule), testkit::footprint_covered(e));
+    if !g.guarded
+        || (g.residual[0] - s4c_left(rule_rec)).abs() > 1e-6
+        || (g.residual[1] - s4c_left(e_rec)).abs() > 1e-6
+        || (f64::from(g.covered[0]) - cov_carry).abs() > 1e-5
+        || (f64::from(g.covered[1]) - cov_arc).abs() > 1e-5
+    {
+        return Err(format!("{what}: the guard's record {g:?} against the builds' residuals {:.6} / {:.6} and footprint shares {cov_carry:.6} / {cov_arc:.6}", s4c_left(rule_rec), s4c_left(e_rec)));
+    }
+    if g.covered[1] < g.covered[0] {
+        if g.arc_kept {
+            return Err(format!("{what}: the shortest arc covers less ({:.6} < {:.6}) but was kept", g.covered[1], g.covered[0]));
+        }
+        return kept(S4cClass::ClampedCovered);
+    }
+    if !g.arc_kept || !pi.arc_seed || !s4c_same(prod, e) {
+        return Err(format!("{what}: the shortest arc leaves less and covers as much ({:.6} >= {:.6}), but the production build is not it (arc_seed {})", g.covered[1], g.covered[0], pi.arc_seed));
     }
     if s4c_left(prod_rec) > s4c_left(rule_rec) + 1e-6 {
         return Err(format!("{what}: laid again, but its mean up is left {:.4} degrees off against the carry's {:.4}", s4c_left(prod_rec).to_degrees(), s4c_left(rule_rec).to_degrees()));
     }
-    if arc.stats().relaxed {
-        if layout_print(prod) != layout_print(arc) || pi.level_deg != arc.steady_info().level_deg {
-            return Err(format!("{what}: laid again, but not the shortest arc's build (level {} / {})", pi.level_deg, arc.steady_info().level_deg));
-        }
-        return Ok(S4cClass::ArcRelaxed);
-    }
-    // An exact shortest-arc seed: the same seed turned rigidly by the levelling (a rigid turn keeps it exact).
-    if prod.stats().relaxed {
-        return Err(format!("{what}: an exact shortest-arc seed relaxed"));
-    }
-    let (sn, cs) = f64::from(pi.level_deg).to_radians().sin_cos();
-    let tol = 1e-4 * f64::from(p.half_size.x.abs());
-    let (a, b) = (testkit::layers(arc), testkit::layers(prod));
-    if a.len() != b.len() || a.iter().zip(&b).any(|(x, y)| x.0 != y.0) {
-        return Err(format!("{what}: the levelled exact seed stores other triangles"));
-    }
-    let mut worst = 0.0f64;
-    for ((_, ca), (_, cb)) in a.iter().zip(&b) {
-        for (qa, qb) in ca.iter().zip(cb) {
-            for k in 0..3 {
-                let (x, y) = (f64::from(qa[k][0]), f64::from(qa[k][1]));
-                let turned = DVec2::new(cs * x - sn * y, sn * x + cs * y);
-                worst = worst.max(turned.distance(DVec2::new(f64::from(qb[k][0]), f64::from(qb[k][1]))));
-            }
-        }
-    }
-    if worst > tol {
-        return Err(format!("{what}: the exact shortest-arc seed is not turned rigidly by its levelling: a corner {worst:.2e} off (tolerance {tol:.2e})"));
-    }
-    Ok(S4cClass::ArcExact)
+    Ok(if exact_arc { S4cClass::ArcExact } else { S4cClass::ArcRelaxed })
 }
 
 /// `steady_s4c_lays_a_clamped_carried_layout_again_by_the_shortest_arc` (S4c, the main session's decision of 2026-12-02
@@ -9170,18 +9227,22 @@ fn s4c_class(what: &str, p: &Projector, builds: &[S4cBuild; 4]) -> Result<S4cCla
 /// production build is S4b's build wherever the seed carried along the view is exact (never turned), the spine closes
 /// or runs several turns, or the levelling along the view is not clamped; where it is clamped, the build whose anchor
 /// frame is laid by the shortest arc, relaxed and levelled along the view (an exact shortest-arc seed levelled by a
-/// rigid turn, still exact) when its mean up is left nearer the lock's, else S4b's (`s4c_class`). The carried classes
-/// and a layout laid again occur; every steady build has a look; the clamped placements are printed.
+/// rigid turn, still exact) when its mean up is left nearer the lock's and (S4c2, the coverage guard) it covers the
+/// picture's footprint at least as much, else S4b's (`s4c_class`; option (e) without the guard checked alongside). The
+/// carried classes, a layout laid again and (S4c2) a clamped layout the guard keeps occur (the cube corner's positions
+/// 19, 20 and 26 are added: every third position misses them); every steady build has a look; the clamped placements
+/// are printed.
 #[test]
 fn steady_s4c_lays_a_clamped_carried_layout_again_by_the_shortest_arc() {
     let src = cells();
-    let placements = s4c_placements(3);
+    let mut placements = s4c_placements(3);
+    placements.extend(s4c_corner_placements(&[19, 20, 26]));
     let rows = par_rows(&placements, |(what, model, p)| {
         let builds = s4c_builds(model, &src, p);
-        if builds[0].0.as_ref().is_some_and(|w| w.look().is_none()) {
+        if builds.b[0].0.as_ref().is_some_and(|w| w.look().is_none()) {
             return Err(format!("{what}: a steady build without a look"));
         }
-        let level = builds[0].0.as_ref().map_or(f32::NAN, |w| w.steady_info().level_deg);
+        let level = builds.b[0].0.as_ref().map_or(f32::NAN, |w| w.steady_info().level_deg);
         s4c_class(what, p, &builds).map(|c| (what.clone(), c, level))
     });
     let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
@@ -9190,7 +9251,7 @@ fn steady_s4c_lays_a_clamped_carried_layout_again_by_the_shortest_arc() {
         match r {
             Ok((what, c, level)) => {
                 *counts.entry(format!("{c:?}")).or_default() += 1;
-                if matches!(c, S4cClass::ClampedKept | S4cClass::ArcRelaxed | S4cClass::ArcExact) {
+                if matches!(c, S4cClass::ClampedKept | S4cClass::ClampedCovered | S4cClass::ArcRelaxed | S4cClass::ArcExact) {
                     println!("{what}: {c:?}, level_deg {level:.2}");
                 }
             }
@@ -9200,7 +9261,7 @@ fn steady_s4c_lays_a_clamped_carried_layout_again_by_the_shortest_arc() {
     println!("{} placements: {counts:?}", placements.len());
     assert!(fails.is_empty(), "{fails:#?}");
     let n = |k: &str| counts.get(k).copied().unwrap_or(0);
-    assert!(n("CarriedExact") >= 10 && n("CarriedLevelled") >= 30 && n("ArcRelaxed") + n("ArcExact") >= 2, "{counts:?}");
+    assert!(n("CarriedExact") >= 10 && n("CarriedLevelled") >= 30 && n("ArcRelaxed") + n("ArcExact") >= 2 && n("ClampedCovered") >= 1, "{counts:?}");
 }
 
 /// `steady_s4c_an_exact_shortest_arc_seed_is_levelled_rigidly` (the decision's "if the arc seed itself comes out exact,
@@ -9223,7 +9284,7 @@ fn steady_s4c_an_exact_shortest_arc_seed_is_levelled_rigidly() {
     for k in [0usize, 45] {
         let p = viewed(steady_frame_at(&model, &case.cam, &start, lock, &hits[k].0, m).expect("a frame"), hits[k].0.dir);
         let builds = s4c_builds(&model, &src, &p);
-        let [_, (Some(rule), _), (Some(b), Some(rec)), (Some(arc), _)] = &builds else { panic!("position {k}: the builds") };
+        let [_, (Some(rule), _), (Some(b), Some(rec)), (Some(arc), _), _] = &builds.b else { panic!("position {k}: the builds") };
         assert!(rule.stats().relaxed && !arc.stats().relaxed, "position {k}: the carried seed relaxed, the shortest arc's exact");
         let info = b.steady_info();
         assert!(info.arc_seed && !b.stats().relaxed && info.level_deg != 0.0, "position {k}: laid again, exact, turned: {info:?}");
@@ -9247,10 +9308,12 @@ fn steady_s4c_an_exact_shortest_arc_seed_is_levelled_rigidly() {
 
 /// check:S4c (decision 2: "deterministic, serial == parallel, reuse == fresh within a bucket"; the check-S4 test
 /// `check_s4_reuse_and_threads_with_the_view` meets no placement S4c lays again): the placements laid again by the
-/// shortest arc (`arc_seed`) - the noisy field's (0, -4) and (4, -4) and the cube corner's clamped drag positions - give
-/// the same parameterization (fingerprint: layout print and `SteadyInfo`, `arc_seed` and `level_clamped` included) and
-/// bakes (Preview, Full) on 1 and 8 threads, and twice in a row; in a document a size reused within its bucket
-/// bakes and reports as a fresh build, and both are laid again.
+/// shortest arc (`arc_seed`) - the noisy field's (0, -4) and (4, -4) - and (S4c2) the cube corner's clamped drag
+/// positions, where the coverage guard compares the two builds (laid again or kept by it), give the same
+/// parameterization (fingerprint: layout print and `SteadyInfo`, `arc_seed` and `level_clamped` included) and bakes
+/// (Preview, Full) on 1 and 8 threads, and twice in a row; in a document a size reused within its bucket bakes and
+/// reports as a fresh build, and both took the same build (the guard measures the bucketed footprint, so the sizes of
+/// a bucket decide alike).
 #[test]
 fn check_s4c_reuse_and_threads_laid_again() {
     use crate::document::Commit;
@@ -9275,7 +9338,7 @@ fn check_s4c_reuse_and_threads_laid_again() {
     for (k, (ray, _)) in hits.iter().enumerate() {
         let Some(p) = steady_frame_at(&model, &corner.cam, &start, lock, ray, m) else { continue };
         let p = viewed(p, ray.dir);
-        if model.param(&src, &p).is_some_and(|w| w.steady_info().arc_seed) {
+        if model.param(&src, &p).is_some_and(|w| w.steady_info().arc_seed || w.steady_info().level_clamped) {
             cases.push((format!("{} position {k}", corner.name), corner.raw.clone(), 256, p));
         }
     }
@@ -9312,12 +9375,14 @@ fn check_s4c_reuse_and_threads_laid_again() {
             assert_eq!(doc_state(&mut fresh).sets, bake.sets, "{what} x {f}: the reused and the fresh parameterization bake differently");
             assert_eq!(no_time(stats), no_time(fresh.stamp_wrap_stats(fid).expect("stats")), "{what} x {f}: other stats");
             assert_eq!(info, fresh_info, "{what} x {f}: other SteadyInfo");
-            assert!(info.arc_seed, "{what} x {f}: the document's build is not laid again: {info:?}");
+            let laid = model.param(&src, p).expect("a parameterization").steady_info();
+            assert!(info.arc_seed == laid.arc_seed && info.level_clamped == laid.level_clamped, "{what} x {f}: the document's build is not the placement's: {info:?}");
         }
         reused_total += reused;
-        println!("{what}: laid again, {reused} sizes reused and equal to fresh builds, threads equal");
+        let laid = model.param(&src, p).expect("a parameterization").steady_info();
+        println!("{what}: {}, {reused} sizes reused and equal to fresh builds, threads equal", if laid.arc_seed { "laid again" } else { "clamped, the carry kept" });
     }
-    assert!(laid_again >= 4 && reused_total >= 8, "{} placements, {laid_again} laid again, {reused_total} reused sizes", cases.len());
+    assert!(laid_again >= 2 && cases.len() >= 6 && reused_total >= 12, "{} placements, {laid_again} laid again, {reused_total} reused sizes", cases.len());
 }
 
 /// check:S4c (the steady anchor's offset in the shortest arc's frame, `hole_arc`; no placement of the other S4c tests
@@ -9409,7 +9474,8 @@ fn measure_check_s4c_cost() {
 
 /// S4c measurement: how often each class of `S4cClass` occurs on the noisy field and on every position of E0's seven
 /// drag lines; per placement S4c's, S4b's and option (b)'s `level_deg`, clamp and the mean up left after the levelling
-/// (degrees).
+/// (degrees). S4c2: the production build (option (e) with the coverage guard), the comparison it recorded (mean up left
+/// and the footprint's covered share, carry / arc) and option (e) without the guard next to the others.
 /// `cargo test -p wte_core --lib measure_s4c_seed_classes -- --ignored --nocapture`.
 #[test]
 #[ignore = "S4c measurement"]
@@ -9438,28 +9504,34 @@ fn measure_s4c_seed_classes() {
             }
         };
         let class = s4c_class(what, p, &builds).map_or_else(|e| format!("FAIL {e}"), |c| format!("{c:?}"));
-        format!("| {what} | {class} | {} | {} | {} | {} |", col(&builds[0]), col(&builds[1]), col(&builds[2]), col(&builds[3]))
+        let guard = builds.guard.map_or_else(
+            || "-".to_owned(),
+            |g| format!("left {:.2} / {:.2} deg, footprint covered {:.6} / {:.6} ({:+.2e}){}", g.residual[0].to_degrees(), g.residual[1].to_degrees(), g.covered[0], g.covered[1], g.covered[1] - g.covered[0], if g.arc_kept { ", arc kept" } else { ", carry kept" }),
+        );
+        let b = &builds.b;
+        format!("| {what} | {class} | {} | {guard} | {} | {} | {} | {} |", col(&b[0]), col(&b[4]), col(&b[1]), col(&b[2]), col(&b[3]))
     });
-    println!("| placement | class | S4c (e) | S4b | (b) | shortest arc always |");
-    println!("|---|---|---|---|---|---|");
+    println!("| placement | class | S4c2 = (e) + guard | guard: carry / arc | (e) without the guard | S4b | (b) | shortest arc always |");
+    println!("|---|---|---|---|---|---|---|---|");
     for r in rows {
         println!("{r}");
     }
 }
 
 /// S4c measurement: S4b's frozen drag table (build-S4b.md "Final limits", `s4b_rows`) measured again on the old path,
-/// S4b's rule (c761b18), option (b) and S4c (the production path, option (e)), step / drift per metric, with each row's
-/// check on S4b, (b) and S4c; the positions relaxed, laid again by the shortest arc, levelled; the coarse vertex rows
-/// the same way.
+/// S4b's rule (c761b18), option (e) without the coverage guard (S4c as built, 224f055) and S4c2 (the production path,
+/// option (e) with the guard), step / drift per metric, with each row's check on S4b, (e) and S4c2; the positions
+/// relaxed, laid again by the shortest arc, levelled; the coarse vertex rows the same way. (Option (b)'s columns are in
+/// build-S4c.md; S4c2 removed its drag path, `SeedRule::B` stays for the other measurements.)
 /// `cargo test -p wte_core --lib measure_s4c_drag_table -- --ignored --nocapture`.
 #[test]
 #[ignore = "S4c measurement"]
 fn measure_s4c_drag_table() {
     let rows = s4b_rows();
     let cases: Vec<DragCase> = drag_cases().into_iter().filter(|c| rows.iter().any(|r| r.name == c.name)).collect();
-    let paths = [S4bPath::Old, S4bPath::S4bRule, S4bPath::OptionB, S4bPath::S4b];
+    let paths = [S4bPath::Old, S4bPath::S4bRule, S4bPath::OptionE, S4bPath::S4b];
     let runs = par_rows(&cases, |case| paths.map(|path| s4b_drag(case, path, false)));
-    println!("| fixture | metric | check | old | S4b | (b) | S4c = (e) | holds: S4b / (b) / S4c |");
+    println!("| fixture | metric | check | old | S4b | (e) | S4c2 = (e) + guard | holds: S4b / (e) / S4c2 |");
     println!("|---|---|---|---|---|---|---|---|");
     let mut fails: [Vec<String>; 3] = Default::default();
     let holds = |f: &mut [Vec<String>; 3], what: &str, new: [f32; 3], old: f32, chk: Check| -> String {
@@ -9508,7 +9580,7 @@ fn measure_s4c_drag_table() {
         println!("| {} | mean x (recorded) | | {} | {} | {} | {} | |", case.name, f2(old.mean_x), f2(b.mean_x), f2(ob.mean_x), f2(c.mean_x));
     }
     println!();
-    println!("| coarse vertex fixture | check | old | S4b | (b) | S4c = (e) | floor | S4c level_deg |");
+    println!("| coarse vertex fixture | check | old | S4b | (e) | S4c2 = (e) + guard | floor | S4c2 level_deg |");
     println!("|---|---|---|---|---|---|---|---|");
     let towards = Vec3::new(0.2, 0.3, 1.0).normalize();
     for (name, raw, check) in [
@@ -9519,7 +9591,7 @@ fn measure_s4c_drag_table() {
     ] {
         let (oc, ou, _) = coarse_vertex_rows(raw.clone(), towards, None);
         let (bc, bu, _) = coarse_vertex_rows_rule(raw.clone(), towards, true, true, SeedRule::S4b);
-        let (xc, xu, _) = coarse_vertex_rows_rule(raw.clone(), towards, true, true, SeedRule::B);
+        let (xc, xu, _) = coarse_vertex_rows_rule(raw.clone(), towards, true, true, SeedRule::EUnguarded);
         let (cc, cu, cl) = coarse_vertex_rows_rule(raw.clone(), towards, true, true, SeedRule::E);
         let (fc, fu) = coarse_vertex_floor(raw, towards);
         let h0 = holds(&mut fails, &format!("{name} centre row"), [bc, xc, cc], oc, check);
@@ -9528,26 +9600,28 @@ fn measure_s4c_drag_table() {
     }
     println!();
     println!("S4b misses: {:#?}", fails[0]);
-    println!("(b) misses: {:#?}", fails[1]);
-    println!("S4c (e) misses: {:#?}", fails[2]);
+    println!("(e) misses: {:#?}", fails[1]);
+    println!("S4c2 = (e) + guard misses: {:#?}", fails[2]);
 }
 /// S4c measurement (the fixer of S4's first frame under an orbited camera with S4c): per row of `FIX_S4_LIMITS` and
-/// orbit, the re-based lock's largest turn with S4b's rule and with S4c (option (e)) and (b), and with `WTE_S4C_DETAIL`
-/// the per-press detail of the production path.
+/// orbit, the re-based lock's largest turn with S4b's rule, option (b), option (e) without the coverage guard and S4c2
+/// (the production path, option (e) with the guard; its limit: the row's or `FIX_S4_RECORDED`'s), and with
+/// `WTE_S4C_DETAIL` the per-press detail of the production path.
 /// `cargo test -p wte_core --lib measure_s4c_first_frames -- --ignored --nocapture --test-threads=1`.
 #[test]
 #[ignore = "S4c measurement"]
 fn measure_s4c_first_frames() {
     let detail = std::env::var("WTE_S4C_DETAIL").is_ok();
     let cases = drag_cases();
-    println!("| fixture | orbit | limits | S4b: centre / mean up | (b) | S4c = (e) |");
-    println!("|---|---|---|---|---|---|");
+    println!("| fixture | orbit | limits | S4b: centre / mean up | (b) | (e) | S4c2 = (e) + guard |");
+    println!("|---|---|---|---|---|---|---|");
     for &(name, strip, lc, lm, _, _) in FIX_S4_LIMITS.iter() {
         let case = cases.iter().find(|c| c.name == name).expect("a drag case");
         let half = if strip { Vec2::new(case.half.x, case.half.x / 8.0) } else { case.half };
         let what = if strip { format!("{name}, 8 : 1 strip") } else { name.to_owned() };
         for turn in [10.0f32, 20.0, 30.0, 45.0] {
-            let cols: Vec<String> = [SeedRule::S4b, SeedRule::B, SeedRule::E]
+            let (lc, lm) = FIX_S4_RECORDED.iter().find(|r| r.0 == name && r.1 == strip && r.2 == turn).map_or((lc, lm), |r| (r.3, r.4));
+            let cols: Vec<String> = [SeedRule::S4b, SeedRule::B, SeedRule::EUnguarded, SeedRule::E]
                 .into_iter()
                 .map(|rule| {
                     if detail && rule == SeedRule::E {
@@ -9639,12 +9713,129 @@ fn measure_fix4c_first_frame_correction() {
     for k in [19usize, 20, 21, 26, 27] {
         let (ray, _) = &hits[k];
         let p = viewed(steady_frame_at(&model, &case.cam, &start, lock, ray, m).expect("a frame"), ray.dir);
-        for (label, rule) in [("S4c", SeedRule::E), ("S4b's rule", SeedRule::S4b)] {
+        for (label, rule) in [("S4c2 = (e) + guard", SeedRule::E), ("(e)", SeedRule::EUnguarded), ("S4b's rule", SeedRule::S4b)] {
             let Some(w) = with_rule(rule, || model.param(&src, &p)) else { continue };
             let at = |x: f32| surface_angle(&model.mesh, &w, hh, Vec2::new(x, 0.0), &case.cam).map_or("none".to_owned(), |a| format!("{a:.2}"));
             let st = w.stats_for(&p);
             let i = w.steady_info();
             println!("| {k} | {label} | {} | {:+.2}{} | {} | {} | {:.4} | {:.4} | {} | {} |", i.arc_seed, i.level_deg, if i.level_clamped { " (clamped)" } else { "" }, at(-0.8 * case.half.x), at(0.8 * case.half.x), st.covered, st.lost_cut, st.seams, st.flipped);
         }
+    }
+}
+
+// ----- S4c2 (the main session's decision on check-S4c's open items): the coverage guard on option (e) -----
+
+/// One placement of `steady_s4c2_the_coverage_guard_keeps_the_build_that_covers_more`: the placement, whether the shortest
+/// arc's build is expected, and the drag's camera and picture half size for its far points (the cube corner).
+type GuardCase = (S4cPlacement, bool, Option<(Cam, Vec2)>);
+
+/// `steady_s4c2_the_coverage_guard_keeps_the_build_that_covers_more` (S4c2, the main session's decision of 2026-12-02 on
+/// check-S4c item ii): where the carried layout's levelling clamps and the shortest arc's build leaves the mean up
+/// nearer the lock's, that build is kept only when it covers the picture's footprint at least as much (a tie: the
+/// arc's). Round the cube corner (E0's drag) option (e) without the guard lays the picture again at positions 19, 20,
+/// 21 and 26; at 19, 20 and 26 it cuts off a part of the picture (19, 20: about 7 %; 26: its point at -0.8 hw), and the
+/// guard keeps the carried build (S4b's), which covers the picture at least as much as the build laid again (`covered`
+/// at the placement's size, as the sweeps measure it) and has both far points on the surface; at 21 both cover the
+/// footprint fully (a tie, their f64 sums 1.1e-16 apart) and the shortest arc's build is kept. On the noisy field's
+/// (0, -4) and (4, -4) the shortest arc's build covers as much (1.00) and is kept: the mean up within 0.01 degree of the
+/// lock's. Each placement is checked by `s4c_class` (the guard's record against the builds) and printed.
+#[test]
+fn steady_s4c2_the_coverage_guard_keeps_the_build_that_covers_more() {
+    let src = cells();
+    let corner = drag_cases().into_iter().find(|c| c.name == "seam_cube(1.5) round a corner").expect("the corner drag");
+    let mut placements: Vec<GuardCase> = s4c_corner_placements(&[19, 20, 21, 26]).into_iter().map(|pl| {
+        let arc = pl.0.ends_with("position 21");
+        (pl, arc, Some((corner.cam, corner.half)))
+    }).collect();
+    let (model, v, cases) = noisy_field_cases();
+    let model = std::sync::Arc::new(model);
+    for ((x, y), p) in cases {
+        if y == -4.0 && x >= 0.0 {
+            placements.push(((format!("noisy field ({x}, {y})"), model.clone(), Projector { steady: true, lock_view: Some(v), ..p }), true, None));
+        }
+    }
+    let mut fails = Vec::new();
+    for ((what, model, p), arc_expected, far) in &placements {
+        let set = s4c_builds(model, &src, p);
+        let class = match s4c_class(what, p, &set) {
+            Ok(c) => c,
+            Err(e) => {
+                fails.push(e);
+                continue;
+            }
+        };
+        let [(Some(prod), prod_rec), _, _, _, (Some(e), _)] = &set.b else { unreachable!("s4c_class checked the builds") };
+        let (cp, ce) = (prod.stats_for(p).covered, e.stats_for(p).covered);
+        let g = set.guard.expect("a clamped placement compares two builds");
+        println!(
+            "{what}: {class:?}; guard: left {:.2} / {:.2} deg, footprint covered {:.6} / {:.6} (carry / arc, arc - carry {:+.3e}); covered at the placement's size {cp:.4} (kept) / {ce:.4} ((e) without the guard)",
+            g.residual[0].to_degrees(),
+            g.residual[1].to_degrees(),
+            g.covered[0],
+            g.covered[1],
+            g.covered[1] - g.covered[0]
+        );
+        if *arc_expected {
+            // The noisy field's mean up is levelled in full; the cube corner's build laid again is clamped too (8.88
+            // degrees left against the carry's 16.75).
+            let levelled = far.is_some() || s4c_left(prod_rec).to_degrees() <= 0.01;
+            if class != S4cClass::ArcRelaxed || cp < 0.9999 || (far.is_some() && g.covered[1] != g.covered[0]) || !levelled {
+                fails.push(format!("{what}: expected laid again with covered 1.00 and the mean up levelled: {class:?}, covered {cp}, left {:.4} deg", s4c_left(prod_rec).to_degrees()));
+            }
+        } else if class != S4cClass::ClampedCovered || cp < ce {
+            fails.push(format!("{what}: expected the carry kept by the guard and covering at least as much: {class:?}, covered {cp} / {ce}"));
+        }
+        if let Some((cam, half)) = far {
+            for x in [-0.8f32, 0.8] {
+                if surface_angle(&model.mesh, prod, half.y, Vec2::new(x * half.x, 0.0), cam).is_none() {
+                    fails.push(format!("{what}: the picture's point at {x} hw is off the surface"));
+                }
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{fails:#?}");
+}
+
+/// S4c2 measurement (the guard's measure, build-S4c2.md): for every placement of `s4c_placements(1)` (and the cube
+/// corner's drag) whose carried layout clamps and is compared with the shortest arc's build, the footprint's covered
+/// share (the guard's bucketed measure, carry / arc) and the picture's `covered` as the sweeps measure it, carry / arc,
+/// at the placement's size and at the sizes x 0.80 .. 1.25 that share its reach bucket (a fresh build of S4b's rule at
+/// that size has the same bucketed reach): what a guard on the picture's own rectangle would decide at each size of one
+/// bucket, where a reused parameterization must equal a fresh one.
+/// `cargo test -p wte_core --lib measure_s4c2_guard_measure -- --ignored --nocapture`.
+#[test]
+#[ignore = "S4c2 measurement"]
+fn measure_s4c2_guard_measure() {
+    let src = cells();
+    let placements = s4c_placements(1);
+    let rows = par_rows(&placements, |(what, model, p)| {
+        let set = s4c_builds(model, &src, p);
+        let g = set.guard?;
+        let [(Some(prod), _), (Some(carry), _), _, _, (Some(e), _)] = &set.b else { return None };
+        let arc = if e.steady_info().arc_seed { e } else { return Some(format!("| {what} | the shortest arc leaves no less (carry kept by (e) too) | {g:?} | | |")) };
+        let mut sizes = Vec::new();
+        for f in [0.80f32, 0.85, 0.9, 0.95, 1.0, 1.05, 1.1, 1.15, 1.2, 1.25] {
+            let q = Projector { half_size: p.half_size * f, ..*p };
+            let same = with_rule(SeedRule::S4b, || model.param(&src, &q)).is_some_and(|w| testkit::reach(&w) == testkit::reach(carry));
+            if !same {
+                continue;
+            }
+            let (cc, ca) = (carry.stats_for(&q).covered, arc.stats_for(&q).covered);
+            sizes.push(format!("x{f:.2}: {cc:.4} / {ca:.4} ({})", if ca >= cc { "arc" } else { "carry" }));
+        }
+        Some(format!(
+            "| {what} | {} | {:.6} / {:.6} (arc - carry {:+.3e}: {}) | {} |",
+            if prod.steady_info().arc_seed { "laid again" } else { "carry kept" },
+            g.covered[0],
+            g.covered[1],
+            g.covered[1] - g.covered[0],
+            if g.covered[1] >= g.covered[0] { "arc" } else { "carry" },
+            sizes.join("; ")
+        ))
+    });
+    println!("| placement | S4c2 | footprint covered carry / arc (guard) | picture covered carry / arc per size of the bucket (a picture guard's choice) |");
+    println!("|---|---|---|---|");
+    for r in rows.into_iter().flatten() {
+        println!("{r}");
     }
 }

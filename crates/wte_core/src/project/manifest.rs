@@ -560,7 +560,8 @@ impl PlacementEntry {
                 mode: mode_of_key(mode).unwrap_or_default(),
                 wrap: WrapOptions { jump_gaps: wrap_gaps, overlap: wrap_overlap },
                 steady: wrap_steady,
-                lock_view: wrap_view.map(Vec3::from_array),
+                // A view without the flag (never written by WTE) is dropped: the session lays as a re-saved file.
+                lock_view: wrap_view.filter(|_| wrap_steady).map(Vec3::from_array),
             }),
             PlacementEntry::Uv { set, center_px, size_px, rotation, flip_x, flip_y, clip_to_islands } => {
                 Placement::Uv(UvPlacement {

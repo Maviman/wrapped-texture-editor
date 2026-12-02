@@ -2774,3 +2774,63 @@ fn the_steady_checkbox() {
     let actions: Vec<AppAction> = app.take().into_iter().filter(|a| !matches!(a, AppAction::LoadFontSamples)).collect();
     assert!(actions.is_empty(), "{actions:?}");
 }
+
+/// check:S4 (S4b, build-S4b.md deviation 0): the selected stamp's lock's view (`Projector::lock_view`) is kept only
+/// with Steady wrap: unticking drops it in the same entry, ticking again leaves the stamp without one (until its next
+/// drag), Wrap -> Project keeps flag and view, Project -> Wrap with the tools' Steady wrap off drops both; at every step
+/// the session's placement is the one a save and reload gives (the manifest entry read back); undo restores the view.
+#[test]
+fn the_steady_checkbox_drops_the_lock_view() {
+    use wte_core::SurfaceMode;
+    use wte_core::project::manifest::PlacementEntry;
+    let (mut app, id) = transform_app(false);
+    app.click_shown("Wrap");
+    app.take();
+    app.idle(2);
+    let reloaded = |p: Projector| match PlacementEntry::from(&Placement::Projected(p)).to_placement() {
+        Placement::Projected(q) => q,
+        Placement::Uv(_) => panic!("a UV placement"),
+    };
+    let now = |app: &PanelApp, what: &str| {
+        let p = projector_of(app, id);
+        assert_eq!(reloaded(p), p, "{what}: the session's placement differs from a reloaded file's");
+        (p.mode, p.steady, p.lock_view)
+    };
+    let view = Vec3::new(0.2, -0.3, -0.93).normalize();
+    let with_view = |app: &mut PanelApp| {
+        let p = projector_of(app, id);
+        app.state.doc_mut().unwrap().set_stamp_placement(id, Placement::Projected(Projector { lock_view: Some(view), ..p }), Commit::Final).unwrap();
+        app.idle(2);
+    };
+    with_view(&mut app);
+    assert_eq!(now(&app, "placed"), (SurfaceMode::Wrap, true, Some(view)));
+    let undo = |app: &PanelApp| app.state.doc().unwrap().history.undo_len();
+    let start = undo(&app);
+    app.click_shown("Steady wrap");
+    app.take();
+    assert_eq!(now(&app, "unticked"), (SurfaceMode::Wrap, false, None), "unticking drops the view");
+    assert_eq!(undo(&app), start + 1, "one entry");
+    app.idle(2);
+    app.click_shown("Steady wrap");
+    app.take();
+    assert_eq!(now(&app, "ticked again"), (SurfaceMode::Wrap, true, None), "no view until the next drag");
+    app.state.doc_mut().unwrap().undo();
+    app.state.doc_mut().unwrap().undo();
+    assert_eq!(now(&app, "undone twice"), (SurfaceMode::Wrap, true, Some(view)), "undo restores the view");
+    app.idle(2);
+    app.click_shown("Project");
+    app.take();
+    assert_eq!(now(&app, "to Project"), (SurfaceMode::Project, true, Some(view)), "Wrap -> Project keeps flag and view");
+    app.idle(2);
+    app.click_shown("Wrap");
+    app.take();
+    assert_eq!(now(&app, "back to Wrap"), (SurfaceMode::Wrap, true, Some(view)), "Project -> Wrap with the tools' Steady wrap on");
+    app.idle(2);
+    app.click_shown("Project");
+    app.take();
+    app.state.tools.stamp.steady = false;
+    app.idle(2);
+    app.click_shown("Wrap");
+    app.take();
+    assert_eq!(now(&app, "to Wrap, tools off"), (SurfaceMode::Wrap, false, None), "Project -> Wrap with the tools' Steady wrap off");
+}

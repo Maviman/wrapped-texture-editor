@@ -425,6 +425,16 @@ with an antenna). Decisions D1-D12 in section 6; design `docs/notes/wraplock/`; 
   centre limits or no regression; far points, the cube corner and coarse vertices recorded: geometric). A steady stamp
   without a view keeps S4's layout. The user is to be told that on low-poly models a flat picture must look different
   on each facet.
+- **check:S4** (S4 + S4b, `docs/notes/wraplock/check-S4.md`; verdict **fail** on one design consequence): the
+  implementation matches the plan and the S4b decisions item by item, every limit of the final table holds, legacy and
+  Project are untouched (legacy sweep = S4's, 305 / 305), the view levelling costs under 1 % and the drag preview
+  cadence is within 0.91-1.18 x of S4's. Fixed: a manifest view without `wrap_steady` is dropped on load; eight tests
+  added (two rules had no red test: unticking drops the view, exact seeds with a view are never levelled). **Open for
+  the main session:** the layout depends on the stored view, so the first frame of a drag under a camera turned since the
+  placement re-levels it along the new view: the picture turns on the screen by 4.5 / 8.7 / 11.9 / 16.9 degrees at the
+  centre (mean up 5.4 / 9.2 / 16.6 / 22.4) on the rough field for a 10 / 20 / 30 / 45-degree orbit (S4: at most 1.1;
+  old path: 0), 2-10 on the coarse balls (S4 similar, from the probe). Cone tips: the view levelling's mean is
+  ill-defined there and `level_deg` jumps up to 23 degrees between drag positions (minor).
 
 ### 5.1 Round 8 (branch `round8-wip`) — failed its gate, kept for a round 9
 

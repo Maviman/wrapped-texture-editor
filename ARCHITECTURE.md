@@ -6294,7 +6294,9 @@ manifest like any malformed field.
   migration step); the three frozen fixtures open with every stamp's flag off and the v3 fixture re-saves to the same
   manifest bytes as before the flag (`steady_old_files_open_off`, `E0_V3_RESAVE_MANIFEST`).
 - Steady wrap S4b: `wrap_view` is a placement key of format 4, written only together with `wrap_steady` (so
-  `required_reader` is 4 whenever it is written; no change to the rule); the save's float check covers it.
+  `required_reader` is 4 whenever it is written; no change to the rule); the save's float check covers it. Read only
+  together with `wrap_steady` too (check:S4): an entry with the view and without the flag (never written by WTE) loads
+  without a view, as the same stamp re-saved would.
 - Stickers S2: the live PNG copies and the watched folder live in `ui_state` too (`live_copies`, `watch_folder`, written
   only while used). No version change: older builds ignore the keys; `required_reader` is unchanged.
 - objects-tabs (1.9): the names of the hidden objects live in `ui_state` (`UiState::hidden_objects`, written only when
@@ -11333,6 +11335,17 @@ reader 4, a non-finite view refused), `steady_lock_view_is_part_of_the_reuse_key
 `measure_s4b_spike` (E0's drag rows on the old path, S4, the carry alone, S4b and two variants: frame, centre, far
 points, the windowed mean of the picture's up and x on the screen, the floor of an exact facet unfolding with a perfect
 centre angle, the centre-minus-mean difference no levelling changes, the coarse vertex rows) and `measure_s4b_detail`.
+check:S4 (docs/notes/wraplock/check-S4.md): `check_s4_the_turn_levels_the_picture_on_the_screen` (the sign of the turn
+derived with the tests' own screen metric: a hand turn of -+10 degrees shows clockwise on the screen and is undone,
+without a view and with views along `out`, 25 degrees off and 30 degrees sideways), `check_s4_a_long_picture_is_clamped`
+(an 8 : 1 strip turned back by exactly `asin(0.5 across / along)`), `check_s4_reuse_and_threads_with_the_view` (drag
+positions with their rays as views, levelled and exact seeds: 1 = 8 threads, reuse within the bucket = fresh),
+`check_s4_wa23_with_the_view`, `check_s4_closed_spines_with_the_view`, `check_s4_exact_seeds_with_the_view_are_never_levelled`
+(S4's fixtures with views), `check_s4_a_view_without_the_flag_is_dropped_on_load`; the perf tests
+`perf_steady_overhead_within_the_cap` and `perf_steady_parameterizations_within_200_ms` take every placement also with
+a view. Ignored measurements `measure_check_s4_times`, `measure_check_s4_cadence`, `measure_check_s4_view_change(_detail)`
+(the turn of the laid picture at a drag's first frame under a camera turned since the placement),
+`measure_check_s4_cone_tip_drag`.
 
 ### 9.2 `wte_app` tests
 
@@ -11342,7 +11355,9 @@ degrees, steady and legacy: the frame's screen angle within 0.1 degree, one entr
 gizmo within 3 px where the centre is kept; the old rule turns >= 0.2 degree on the same rays),
 `a_projected_drag_is_unchanged` (24 frames equal `moved_to` bit for bit), S4b's
 `a_steady_drag_stores_its_view_and_undo_restores_it` (the last frame's ray is a steady stamp's `lock_view`, a legacy one
-gets none; undo / redo restore the placements with their views), `a_drag_over_an_antenna_centres_on_its_foot`
+gets none; undo / redo restore the placements with their views), check:S4's `control_sweep::panel_tests::the_steady_checkbox_drops_the_lock_view`
+(unticking drops the view in the same entry, Wrap -> Project keeps it, Project -> Wrap with the tools' setting off drops
+it; the session's placement equals a reloaded file's at every step; undo restores it), `a_drag_over_an_antenna_centres_on_its_foot`
 (the cursor on the rod's tip and side: the centre within 1.5 r of the axis on the dome; the gizmo's distance from the
 cursor logged, C7), ignored `perf_steady_drag_frame` (4.2 line 1; `WTE_HIGH_POLY_SPHERE`); `tools::stamp_place::tests`
 `new_wrapped_stamps_are_steady_and_projected_ones_are_not` (image, tray sticker and text, S4b: with the click's ray as `lock_view`; Project never; with

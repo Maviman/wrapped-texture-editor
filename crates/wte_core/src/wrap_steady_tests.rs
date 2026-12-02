@@ -6862,3 +6862,490 @@ fn measure_s4_times() {
     }
     println!("{n} placements: not levelled {off:.1} ms, levelled {on:.1} ms (ratio {:.4}), the largest difference {:.2} ms ({})", on / off, worst.0, worst.1);
 }
+
+// ======================================================================================================================
+// S4b (main-session addition to the plan): the lock's view stored with a steady stamp; the anchor frame carried along it
+// and the levelling measured along it. The spike (`measure_s4b_spike`) compares the old path, S4 as committed and S4b
+// on E0's drag rows with the centre, far-point and mean metrics, and the geometric floor of an exact unfolding.
+// ======================================================================================================================
+
+use crate::wrap_param::base::s4b_knob::{self, S4b};
+
+/// Runs `f` with the S4b knob `k` set on this thread (reset afterwards).
+pub(crate) fn with_s4b<R>(k: S4b, f: impl FnOnce() -> R) -> R {
+    s4b_knob::set(k);
+    let r = f();
+    s4b_knob::set(S4b::default());
+    r
+}
+
+/// The S4b knob with both parts on and the view `v`.
+pub(crate) fn s4b_on(v: Vec3) -> S4b {
+    S4b { view: Some(v.as_dvec3()), carry: true, level: true, ..S4b::default() }
+}
+
+/// The circular mean of angles in degrees (equal weights); `None` without any.
+fn circ_mean(angles: &[f32]) -> Option<f32> {
+    if angles.is_empty() {
+        return None;
+    }
+    let (s, c) = angles.iter().fold((0.0f64, 0.0f64), |(s, c), a| (s + f64::from(a.to_radians()).sin(), c + f64::from(a.to_radians()).cos()));
+    Some(s.atan2(c).to_degrees() as f32)
+}
+
+/// The picture points of the mean metric: a grid of spacing `0.05 hw` within `0.5 hw` of the centre (equal picture
+/// area each).
+pub(crate) fn mean_points(half: Vec2) -> Vec<Vec2> {
+    let hw = half.x.abs();
+    let (r, h) = (0.5 * hw, 0.05 * hw);
+    let mut out = Vec::new();
+    for j in -10..=10 {
+        for i in -10..=10 {
+            let s = Vec2::new(i as f32 * h, j as f32 * h);
+            if s.length() <= r * (1.0 + 1e-6) {
+                out.push(s);
+            }
+        }
+    }
+    out
+}
+
+/// S4b's user-perceived metric: the circular mean (equal picture-area weights) of the laid picture's up and x
+/// directions on the screen over `mean_points` (each direction from the surface point of the picture point to that of
+/// the point moved by `0.05 hh` up, `0.05 hw` right), degrees clockwise from screen up.
+pub(crate) fn mean_angles(mesh: &MeshData, w: &WrapParam, half: Vec2, cam: &Cam) -> (Option<f32>, Option<f32>) {
+    let (hw, hh) = (half.x.abs(), half.y.abs());
+    let (mut ups, mut xs) = (Vec::new(), Vec::new());
+    for s in mean_points(half) {
+        let Some(a) = w.surface_of(mesh, s) else { continue };
+        if let Some(d) = w.surface_of(mesh, s + Vec2::new(0.0, 0.05 * hh)).and_then(|b| screen_dir(b.position - a.position, cam)) {
+            ups.push(d);
+        }
+        if let Some(d) = w.surface_of(mesh, s + Vec2::new(0.05 * hw, 0.0)).and_then(|b| screen_dir(b.position - a.position, cam)) {
+            xs.push(d);
+        }
+    }
+    (circ_mean(&ups), circ_mean(&xs))
+}
+
+/// An exact unfolding of a triangle mesh (welded by position): straight walks on the surface, a carried pair of
+/// directions turned about each crossed edge onto the next facet (S4b's geometric floor).
+pub(crate) struct Unfold {
+    pos: Vec<[DVec3; 3]>,
+    nrm: Vec<DVec3>,
+    nb: Vec<[Option<usize>; 3]>,
+    tiny: f64,
+}
+
+impl Unfold {
+    pub(crate) fn new(mesh: &MeshData) -> Unfold {
+        let mut ids: std::collections::BTreeMap<[u32; 3], u32> = std::collections::BTreeMap::new();
+        let mut pos = Vec::new();
+        let mut nrm = Vec::new();
+        let mut welded = Vec::new();
+        for t in 0..mesh.tri_count() {
+            let p = mesh.tri_positions(t);
+            let mut w = [0u32; 3];
+            for k in 0..3 {
+                let n = ids.len() as u32;
+                w[k] = *ids.entry(bits3(p[k])).or_insert(n);
+            }
+            let d = [p[0].as_dvec3(), p[1].as_dvec3(), p[2].as_dvec3()];
+            nrm.push((d[1] - d[0]).cross(d[2] - d[0]).normalize_or_zero());
+            pos.push(d);
+            welded.push(w);
+        }
+        let mut edges: std::collections::BTreeMap<(u32, u32), Vec<usize>> = std::collections::BTreeMap::new();
+        for (t, w) in welded.iter().enumerate() {
+            for k in 0..3 {
+                let (a, b) = (w[k], w[(k + 1) % 3]);
+                edges.entry((a.min(b), a.max(b))).or_default().push(t);
+            }
+        }
+        let nb = welded
+            .iter()
+            .enumerate()
+            .map(|(t, w)| {
+                let mut out = [None; 3];
+                for k in 0..3 {
+                    let (a, b) = (w[k], w[(k + 1) % 3]);
+                    let list = &edges[&(a.min(b), a.max(b))];
+                    if list.len() == 2 {
+                        out[k] = list.iter().copied().find(|&o| o != t);
+                    }
+                }
+                out
+            })
+            .collect();
+        Unfold { pos, nrm, nb, tiny: 1e-9 * f64::from(mesh.diag()) }
+    }
+
+    /// The facet nearest `p` (closest point; ties: lower id) and its normal.
+    pub(crate) fn locate(&self, p: DVec3) -> (usize, DVec3) {
+        let mut best = (f64::INFINITY, 0usize);
+        for (t, c) in self.pos.iter().enumerate() {
+            let q = closest_point_on_triangle(p.as_vec3(), c[0].as_vec3(), c[1].as_vec3(), c[2].as_vec3()).as_dvec3();
+            let d = q.distance(p);
+            if d < best.0 {
+                best = (d, t);
+            }
+        }
+        (best.1, self.nrm[best.1])
+    }
+
+    /// Walks `len` from `p` on facet `t` along `d` (in the facet's plane), carrying `carry` across the edges it crosses
+    /// (each turned about the edge onto the next facet). `None` at a mesh boundary.
+    pub(crate) fn walk(&self, mut t: usize, mut p: DVec3, d: DVec3, carry: [DVec3; 2], len: f64) -> Option<(usize, DVec3, [DVec3; 2])> {
+        let mut d = (d - self.nrm[t] * d.dot(self.nrm[t])).normalize_or_zero();
+        let mut carry = carry;
+        let mut left = len;
+        for _ in 0..100_000 {
+            let n = self.nrm[t];
+            let c = self.pos[t];
+            // The exit: of the edges the walk leaves through (moving outwards, `(d x e) . n > 0` for the triangle's
+            // winding), the nearest along `d` (the point is inside, so each distance is >= 0 up to rounding; the edge
+            // it came in through is one it enters through, never an exit).
+            let mut exit: Option<(f64, usize)> = None;
+            for k in 0..3 {
+                let (a, b) = (c[k], c[(k + 1) % 3]);
+                let e = b - a;
+                let den = d.cross(e).dot(n);
+                if den.is_nan() || den <= self.tiny * e.length() {
+                    continue;
+                }
+                let s = ((a - p).cross(e).dot(n) / den).max(0.0);
+                if exit.is_none_or(|(b, _)| s < b) {
+                    exit = Some((s, k));
+                }
+            }
+            let (s, k) = exit?;
+            if s >= left {
+                return Some((t, p + d * left, carry));
+            }
+            p += d * s;
+            left -= s;
+            let next = self.nb[t][k]?;
+            let turn = glam::DQuat::from_rotation_arc(n, self.nrm[next]);
+            d = turn * d;
+            d = (d - self.nrm[next] * d.dot(self.nrm[next])).normalize_or_zero();
+            carry = carry.map(|v| turn * v);
+            t = next;
+        }
+        None
+    }
+}
+
+/// The picture's frame carried onto a facet of normal `nf` along the view `v` (an independent copy of S4b's
+/// `oblique_axes`, up first): `(right_a, up_a)`.
+pub(crate) fn carried_axes(p: &Projector, nf: DVec3, v: DVec3) -> Option<(DVec3, DVec3)> {
+    let (right, up, _) = p.axes();
+    let (right, up) = (right.as_dvec3(), up.as_dvec3());
+    let _ = right;
+    let vn = v.dot(nf);
+    if vn.abs() < 0.1 {
+        return None;
+    }
+    let u = up - v * (up.dot(nf) / vn);
+    let u = (u - nf * u.dot(nf)).try_normalize()?;
+    Some((u.cross(nf), u))
+}
+
+/// S4b's geometric floor at one drag position: the frame `p` (the steady path's) carried onto the facet under its
+/// origin along the view `v` (so the centre's angle on the screen is exactly the lock's), the picture unfolded exactly
+/// over the facets from there (straight walks: along `-+right_a` to the far points `-+0.8 hw`; to every point of
+/// `mean_points` for the means), the carried up and right seen on the screen. Returns (centre, -0.8 hw, +0.8 hw,
+/// mean up, mean x), degrees clockwise from screen up.
+pub(crate) fn floor_at(u: &Unfold, p: &Projector, cam: &Cam, v: Vec3) -> [Option<f32>; 5] {
+    let o = p.origin.as_dvec3();
+    let (t0, mut nf) = u.locate(o);
+    let out = p.axes().2.as_dvec3();
+    if nf.dot(out) < 0.0 {
+        nf = -nf;
+    }
+    let Some((ra, ua)) = carried_axes(p, nf, v.as_dvec3()) else { return [None; 5] };
+    let sd = |d: DVec3| screen_dir(d.as_vec3(), cam);
+    let hw = f64::from(p.half_size.x.abs());
+    let far = |sign: f64| u.walk(t0, o, ra * sign, [ua, ra], 0.8 * hw).and_then(|(_, _, c)| sd(c[0]));
+    let (mut ups, mut xs) = (Vec::new(), Vec::new());
+    for s in mean_points(p.half_size) {
+        let len = f64::from(s.length());
+        let carried = if len == 0.0 {
+            Some([ua, ra])
+        } else {
+            let dir = (ra * f64::from(s.x) + ua * f64::from(s.y)) / len;
+            u.walk(t0, o, dir, [ua, ra], len).map(|(_, _, c)| c)
+        };
+        if let Some(c) = carried {
+            if let Some(a) = sd(c[0]) {
+                ups.push(a);
+            }
+            if let Some(a) = sd(c[1]) {
+                xs.push(a);
+            }
+        }
+    }
+    [sd(ua), far(-1.0), far(1.0), circ_mean(&ups), circ_mean(&xs)]
+}
+
+/// The paths the spike compares.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum S4bPath {
+    /// `moved_to` and the legacy layout.
+    Old,
+    /// The steady path as committed in S4 (probe, lock, steady layout, levelling about `out`).
+    S4,
+    /// S4 with the anchor frame carried along the view only (levelling as S4).
+    Carry,
+    /// S4b: the frame carried along the view and the levelling seen along it.
+    S4b,
+    /// Spike variant: S4b with a levelling window of 0.1 x the smaller reach (the angle near the centre).
+    Centre,
+    /// Spike variant: S4b with exact seeds levelled too.
+    All,
+}
+
+/// One position of a spike drag: relaxed, `level_deg`, the centre angle, the mean up angle, the floor's mean up angle.
+pub(crate) type S4bDetail = (bool, f32, Option<f32>, Option<f32>, Option<f32>);
+
+/// One drag measured for the spike: the frame, the centre, the far points, the means (up, x), how many positions were
+/// relaxed and turned, the turn's range; and the geometric floor on the S4b path's frames.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct S4bRun {
+    pub(crate) frame: AngleRun,
+    pub(crate) centre: AngleRun,
+    pub(crate) left: AngleRun,
+    pub(crate) right: AngleRun,
+    pub(crate) mean_up: AngleRun,
+    pub(crate) mean_x: AngleRun,
+    pub(crate) relaxed: usize,
+    pub(crate) levelled: usize,
+    pub(crate) level_max: f32,
+    pub(crate) floor: [AngleRun; 5],
+    /// Per position: the frame's up on the screen (the lock's angle).
+    pub(crate) frames: Vec<Option<f32>>,
+    /// Per position: relaxed, `level_deg`, centre angle, mean up angle; the floor's mean up angle.
+    pub(crate) detail: Vec<S4bDetail>,
+}
+
+/// A drag over `rays` on `path`: per position the frame (old: `moved_to` of the hit; else the probe and the lock, the
+/// view `ray.dir` for S4b), a parameterization, the metrics; with `floor` also `floor_at` on the frames.
+pub(crate) fn s4b_drag_run(model: &Model, cam: &Cam, rays: &[(Ray, Hit)], half: Vec2, path: S4bPath, floor: bool) -> S4bRun {
+    let src = cells();
+    let (hw, hh) = (half.x.abs(), half.y.abs());
+    let m = hw.min(hh);
+    let (start, lock) = steady_start(model, cam, &rays[0].0, half, WrapOptions::default());
+    let old_start = wrapped(rays[0].1.position, rays[0].1.normal, cam.up, half);
+    let unfold = floor.then(|| Unfold::new(&model.mesh));
+    let mut cols: [Vec<Option<f32>>; 6] = Default::default();
+    let mut fl: [Vec<Option<f32>>; 5] = Default::default();
+    let mut run = S4bRun::default();
+    for (ray, hit) in rays {
+        let p = match path {
+            S4bPath::Old => Some(old_start.moved_to(hit.position, hit.normal)),
+            _ => steady_frame_at(model, cam, &start, lock, ray, m),
+        };
+        let Some(p) = p else {
+            for c in cols.iter_mut() {
+                c.push(None);
+            }
+            continue;
+        };
+        let knob = match path {
+            S4bPath::Old | S4bPath::S4 => S4b::default(),
+            S4bPath::Carry => S4b { view: Some(ray.dir.as_dvec3()), carry: true, ..S4b::default() },
+            S4bPath::S4b => s4b_on(ray.dir),
+            S4bPath::Centre => S4b { window: 0.1, ..s4b_on(ray.dir) },
+            S4bPath::All => S4b { exact: true, ..s4b_on(ray.dir) },
+        };
+        let w = with_s4b(knob, || model.param(&src, &p));
+        cols[0].push(Some(screen_angle(&p, cam)));
+        run.frames.push(Some(screen_angle(&p, cam)));
+        let at = |x: f32| w.as_ref().and_then(|w| surface_angle(&model.mesh, w, hh, Vec2::new(x, 0.0), cam));
+        cols[1].push(at(0.0));
+        cols[2].push(at(-0.8 * hw));
+        cols[3].push(at(0.8 * hw));
+        let (mu, mx) = w.as_ref().map_or((None, None), |w| mean_angles(&model.mesh, w, half, cam));
+        cols[4].push(mu);
+        cols[5].push(mx);
+        if let Some(w) = &w {
+            run.relaxed += usize::from(w.stats().relaxed);
+            let l = w.steady_info().level_deg;
+            if l != 0.0 {
+                run.levelled += 1;
+                run.level_max = run.level_max.max(l.abs());
+            }
+        }
+        run.detail.push((w.as_ref().is_some_and(|w| w.stats().relaxed), w.as_ref().map_or(f32::NAN, |w| w.steady_info().level_deg), cols[1].last().copied().flatten(), mu, None));
+        if let Some(u) = &unfold {
+            let f = floor_at(u, &p, cam, ray.dir);
+            if let Some(d) = run.detail.last_mut() {
+                d.4 = f[3];
+            }
+            for (k, a) in f.into_iter().enumerate() {
+                fl[k].push(a);
+            }
+        }
+    }
+    let r: Vec<AngleRun> = cols.iter().map(|c| run_of(c)).collect();
+    (run.frame, run.centre, run.left, run.right, run.mean_up, run.mean_x) = (r[0], r[1], r[2], r[3], r[4], r[5]);
+    if floor {
+        run.floor = [run_of(&fl[0]), run_of(&fl[1]), run_of(&fl[2]), run_of(&fl[3]), run_of(&fl[4])];
+    }
+    run
+}
+
+/// One of E0's drag cases on `path` (48 positions).
+pub(crate) fn s4b_drag(case: &DragCase, path: S4bPath, floor: bool) -> S4bRun {
+    let model = Model::new(case.raw.clone(), 256);
+    let hits = drag_line(&|r| cast(&model, r), &case.cam, case.from, case.to, 48);
+    assert!(hits.len() == 48, "{}: {} of 48 rays hit", case.name, hits.len());
+    s4b_drag_run(&model, &case.cam, &hits, case.half, path, floor)
+}
+
+/// `coarse_vertex_rows_steady` with the S4b knob's parts `carry` / `level` (its view: the click ray's).
+pub(crate) fn coarse_vertex_rows_s4b(raw: RawMesh, towards: Vec3, carry: bool, level: bool) -> (f32, f32, f32) {
+    let v = raw.triangles.iter().flat_map(|t| t.positions).max_by(|a, b| a.normalize().dot(towards).total_cmp(&b.normalize().dot(towards))).unwrap();
+    let model = Model::new(raw, 64);
+    let cam = Cam::looking(-v.normalize(), Vec3::Y);
+    let half = Vec2::new(0.4, 0.2);
+    let ray = cam.ray_through(v, 5.0);
+    let (p, _) = steady_start(&model, &cam, &ray, half, WrapOptions::default());
+    let src = cells();
+    let k = S4b { view: Some(ray.dir.as_dvec3()), carry, level, ..S4b::default() };
+    let w = with_s4b(k, || model.param(&src, &p)).expect("a parameterization");
+    let diff = |y: f32| -> f32 {
+        match (row_dir(&model, &w, half.x, -0.5 * half.x, y, &cam), row_dir(&model, &w, half.x, 0.45 * half.x, y, &cam)) {
+            (Some(l), Some(r)) => wrap_deg(r - l).abs(),
+            _ => f32::NAN,
+        }
+    };
+    (diff(0.0), diff(0.5 * half.y), w.steady_info().level_deg)
+}
+
+/// The coarse vertex rows of an exact unfolding with a perfect centre angle (the floor of row 4): the picture's frame
+/// as the Stamp tool places a steady stamp on the vertex, carried onto the facet under the centre, unfolded to the
+/// rows' points (straight walks from the centre); the rows' direction there (the carried right) on the screen.
+pub(crate) fn coarse_vertex_floor(raw: RawMesh, towards: Vec3) -> (f32, f32) {
+    let v = raw.triangles.iter().flat_map(|t| t.positions).max_by(|a, b| a.normalize().dot(towards).total_cmp(&b.normalize().dot(towards))).unwrap();
+    let model = Model::new(raw, 64);
+    let cam = Cam::looking(-v.normalize(), Vec3::Y);
+    let half = Vec2::new(0.4, 0.2);
+    let ray = cam.ray_through(v, 5.0);
+    let (p, _) = steady_start(&model, &cam, &ray, half, WrapOptions::default());
+    let u = Unfold::new(&model.mesh);
+    let o = p.origin.as_dvec3();
+    let (t0, mut nf) = u.locate(o);
+    if nf.dot(p.axes().2.as_dvec3()) < 0.0 {
+        nf = -nf;
+    }
+    let Some((ra, ua)) = carried_axes(&p, nf, ray.dir.as_dvec3()) else { return (f32::NAN, f32::NAN) };
+    let row = |x: f64, y: f64| -> Option<f32> {
+        let s = DVec2::new(x, y);
+        let len = s.length();
+        let c = if len == 0.0 { [ua, ra] } else { u.walk(t0, o, (ra * s.x + ua * s.y) / len, [ua, ra], len)?.2 };
+        screen_dir(c[1].as_vec3(), &cam)
+    };
+    let (hw, hh) = (f64::from(half.x), f64::from(half.y));
+    let diff = |y: f64| match (row(-0.5 * hw, y), row(0.45 * hw, y)) {
+        (Some(l), Some(r)) => wrap_deg(r - l).abs(),
+        _ => f32::NAN,
+    };
+    (diff(0.0), diff(0.5 * hh))
+}
+
+/// The S4b spike (test knobs only): E0's drag rows on the old path, S4 as committed, S4 with the frame carried only and
+/// S4b, with the frame, centre, far-point (-+0.8 hw) and mean (up, x; within 0.5 hw) metrics, step / drift over the 48
+/// positions; the geometric floor of an exact unfolding on S4b's frames; the coarse vertex rows.
+#[test]
+#[ignore = "S4b measurement"]
+fn measure_s4b_spike() {
+    println!("| fixture | path | frame | centre | -0.8 hw | +0.8 hw | mean up | mean x | relaxed | levelled (max deg) |");
+    println!("|---|---|---|---|---|---|---|---|---|---|");
+    let cases = drag_cases();
+    let rows: Vec<Vec<String>> = par_rows(&cases, |case| {
+        let mut lines = Vec::new();
+        for path in [S4bPath::Old, S4bPath::S4, S4bPath::Carry, S4bPath::S4b, S4bPath::Centre, S4bPath::All] {
+            let r = s4b_drag(case, path, path == S4bPath::S4b);
+            lines.push(format!(
+                "| {} | {:?} | {} | {} | {} | {} | {} | {} | {} | {} ({:.2}) |",
+                case.name,
+                path,
+                f2(r.frame),
+                f2(r.centre),
+                f2(r.left),
+                f2(r.right),
+                f2(r.mean_up),
+                f2(r.mean_x),
+                r.relaxed,
+                r.levelled,
+                r.level_max
+            ));
+            if path == S4bPath::S4b {
+                let f = &r.floor;
+                lines.push(format!("| {} | floor (exact unfolding) | - | {} | {} | {} | {} | {} | - | - |", case.name, f2(f[0]), f2(f[1]), f2(f[2]), f2(f[3]), f2(f[4])));
+                // D = centre angle - mean up angle per position: a rigid turn of a layout moves both by about the same
+                // amount, so no levelling changes D; its largest step and its range bound max(centre, mean) from below
+                // (by half of each).
+                let d_s4b: Vec<Option<f32>> = r.detail.iter().map(|d| d.2.zip(d.3).map(|(c, m)| wrap_deg(c - m))).collect();
+                // The floor's centre is the lock's angle, the frame's (centre column of S4b's exact seeds).
+                let d_floor: Vec<Option<f32>> = r.detail.iter().zip(&r.frames).map(|(d, f)| f.zip(d.4).map(|(c, m)| wrap_deg(c - m))).collect();
+                let (a, b) = (run_of(&d_s4b), run_of(&d_floor));
+                let range = |v: &[Option<f32>]| {
+                    let x: Vec<f32> = v.iter().flatten().copied().collect();
+                    x.iter().copied().fold(f32::NEG_INFINITY, f32::max) - x.iter().copied().fold(f32::INFINITY, f32::min)
+                };
+                lines.push(format!(
+                    "| {} | D = centre - mean up: S4b step {:.2}, range {:.2}; floor step {:.2}, range {:.2} | | | | | | | | |",
+                    case.name,
+                    a.step_max,
+                    range(&d_s4b),
+                    b.step_max,
+                    range(&d_floor)
+                ));
+            }
+        }
+        lines
+    });
+    for r in rows {
+        for l in r {
+            println!("{l}");
+        }
+    }
+    println!();
+    println!("| fixture | old | S4 | S4b carry only | S4b | floor (exact unfolding) |");
+    println!("|---|---|---|---|---|---|");
+    let towards = Vec3::new(0.2, 0.3, 1.0).normalize();
+    for (name, raw) in [
+        ("icosphere (smooth)", samples::bumpy_sphere(1, 0, 0.0)),
+        ("faceted icosphere", samples::faceted(&samples::bumpy_sphere(1, 0, 0.0))),
+        ("uv_sphere(8, 6) (smooth)", samples::uv_sphere(8, 6, 1.0)),
+        ("faceted uv_sphere(8, 6)", samples::faceted(&samples::uv_sphere(8, 6, 1.0))),
+        ("control uv_sphere(64, 32)", samples::uv_sphere(64, 32, 1.0)),
+    ] {
+        let (oc, ou, _) = coarse_vertex_rows(raw.clone(), towards, None);
+        let (sc, su, _) = coarse_vertex_rows_s4b(raw.clone(), towards, false, false);
+        let (cc, cu, _) = coarse_vertex_rows_s4b(raw.clone(), towards, true, false);
+        let (bc, bu, bl) = coarse_vertex_rows_s4b(raw.clone(), towards, true, true);
+        let (fc, fu) = coarse_vertex_floor(raw, towards);
+        println!("| {name} | {oc:.2} / {ou:.2} | {sc:.2} / {su:.2} | {cc:.2} / {cu:.2} | {bc:.2} / {bu:.2} (level {bl:.2}) | {fc:.2} / {fu:.2} |");
+    }
+}
+
+/// S4b spike detail: per position of the faceted 8 x 6 ball's and the faceted icosphere's drags, on S4b and S4b with
+/// exact seeds levelled too: relaxed, `level_deg`, the centre angle and the mean up angle; the floor's mean up angle.
+#[test]
+#[ignore = "S4b measurement"]
+fn measure_s4b_detail() {
+    for case in drag_cases().into_iter().filter(|c| c.name.starts_with("faceted")) {
+        let b = s4b_drag(&case, S4bPath::S4b, true);
+        let a = s4b_drag(&case, S4bPath::Centre, false);
+        let c = s4b_drag(&case, S4bPath::Carry, false);
+        println!("{}: k | relaxed | carry centre | S4b level, centre, mean up | Centre variant level, centre, mean up | floor mean up", case.name);
+        let o = |x: Option<f32>| x.map_or("-".to_owned(), |x| format!("{x:7.2}"));
+        for k in 0..b.detail.len() {
+            let (r, l, ce, mu, fm) = b.detail[k];
+            let (_, al, ace, amu, _) = a.detail[k];
+            println!("{k:2} | {} | {} | {l:6.2} {} {} | {al:6.2} {} {} | {}", if r { "R" } else { "e" }, o(c.detail[k].2), o(ce), o(mu), o(ace), o(amu), o(fm));
+        }
+    }
+}

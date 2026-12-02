@@ -66,6 +66,10 @@ pub const LEVEL_WINDOW: f64 = 0.5;
 pub const LEVEL_MIN_DEG: f64 = 0.25;
 /// S4: the turn is at most this many degrees (and at most `asin(min(1, 0.5 across / along))` of the bucketed reach).
 pub const LEVEL_MAX_DEG: f64 = 15.0;
+/// S4b spike (test builds only, build-S4b.md; levelling seen along the lock's view): the sample grid's points per window
+/// radius (the grid's spacing is the window's radius over this; about `pi LEVEL_GRID^2` points lie in the window).
+#[cfg(test)]
+pub(crate) const LEVEL_GRID: u32 = 8;
 /// The fit set takes the triangles facing the axis (`geo . z > 0`); the feature set also those within this of
 /// edge-on (`geo . z > -0.2`: an antenna's sides belong to it, the far side of a shell does not).
 const FEATURE_FACING: f64 = -0.2;
@@ -828,6 +832,32 @@ pub(super) fn anchor_normal(patch: &Patch, t: u32, out: DVec3) -> DVec3 {
     }
 }
 
+/// S4b spike (test builds only, build-S4b.md): the anchor frame's `(right, up)` on the anchor triangle's plane (normal `nu`) carried by the oblique
+/// projection along the lock's view `v` (unit): `up_a = up - v (up . nu) / (v . nu)` normalised, `right_a = up_a x nu`.
+/// `up` (as `Projector::moved_locked` makes it) is itself the projection of the screen direction along the ray, so
+/// `up_a` shows the same direction on the screen as the frame's up, on whichever facet the anchor lies. When the up
+/// points along the view the right is carried instead (`right_a = right - v (right . nu) / (v . nu)`, `up_a = nu x
+/// right_a`), as the lock does. `None` when the plane is seen edge-on (`|v . nu| < LOCK_MIN_FACING`) or no direction
+/// is left: the caller takes the shortest arc (plan C8).
+#[cfg(test)]
+pub(super) fn oblique_axes(right: DVec3, up: DVec3, nu: DVec3, v: DVec3) -> Option<(DVec3, DVec3)> {
+    let vn = v.dot(nu);
+    if vn.is_nan() || vn.abs() < f64::from(crate::stamp_bake::LOCK_MIN_FACING) {
+        return None;
+    }
+    let carry = |a: DVec3| {
+        let b = a - v * (a.dot(nu) / vn);
+        let b = b - nu * b.dot(nu);
+        let len = b.length();
+        (len.is_finite() && len >= 1e-4).then(|| b / len)
+    };
+    if let Some(u) = carry(up) {
+        return Some((u.cross(nu), u));
+    }
+    let r = carry(right)?;
+    Some((r, nu.cross(r)))
+}
+
 /// S3 (plan 3.5 items 4-8): what the pressing did to one patch.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Pressing {
@@ -1134,6 +1164,249 @@ pub(super) fn level(patch: &Patch, tris: &mut [(u32, [DVec2; 3], [f64; 3])], sea
         turn_layout(tris, seams, theta);
     }
     theta
+}
+
+/// S4b spike: the screen of the lock's view `v` (unit, into the screen) as two unit directions `(e_right, e_up)`: `e_up` =
+/// the frame's `up` seen along `v` (its part perpendicular to `v`), `e_right = e_up x (-v)`. When the up points along
+/// the view the frame's right is used (`e_right` = its part perpendicular to `v`, `e_up = (-v) x e_right`).
+#[cfg(test)]
+fn view_screen(right: DVec3, up: DVec3, v: DVec3) -> Option<(DVec3, DVec3)> {
+    let flat = |a: DVec3| {
+        let b = a - v * a.dot(v);
+        let len = b.length();
+        (len.is_finite() && len >= 1e-6).then(|| b / len)
+    };
+    if let Some(u) = flat(up) {
+        return Some((u.cross(-v), u));
+    }
+    let r = flat(right)?;
+    Some((r, (-v).cross(r)))
+}
+
+/// S4b spike: one stored triangle the view levelling can sample: its layout corners, the surface images of the layout's x and
+/// y axes (world units per layout unit) and its weight factor (its facing of the view).
+#[cfg(test)]
+struct ViewTri {
+    q: [DVec2; 3],
+    x3: DVec3,
+    y3: DVec3,
+    facing: f64,
+}
+
+/// S4b spike: levelling seen along the lock's view: the picture's screen angle at a fixed grid of picture points in the window
+/// (`LEVEL_GRID` per window radius; picture-space area weights, independent of the tessellation) and the triangles
+/// under them.
+#[cfg(test)]
+pub(super) struct ViewLevel {
+    tris: Vec<ViewTri>,
+    /// Uniform cells over `[-rho, rho]^2` (side `cell`), each with the candidates whose layout box meets it, in stored order.
+    cells: Vec<Vec<u32>>,
+    side: usize,
+    cell: f64,
+    rho: f64,
+    /// The fixed picture points within `rho` of the centre and their weights (picture area x the window's fall-off
+    /// `(1 - (d / rho)^2)^2`, so the angle changes continuously as the surface moves under the samples).
+    samples: Vec<(DVec2, f64)>,
+    e_right: DVec3,
+    e_up: DVec3,
+    v: DVec3,
+}
+
+#[cfg(test)]
+impl ViewLevel {
+    /// The view levelling of layout `tris` (picture centre at (0, 0)) against the frame `[right, up, out]` seen along `v`
+    /// (unit), window radius `rho`. Candidates: laid, non-degenerate, unpressed stored triangles with finite corners
+    /// that face the view (the winding normal turned with the layout's orientation, as `level_angle`) and whose layout
+    /// box meets the window (a disc about the centre, so a turned sample stays in it). `None` when the frame has no
+    /// direction on the screen of `v` or the window is empty.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new(patch: &Patch, tris: &[(u32, [DVec2; 3], [f64; 3])], laid: &[bool], pressed: &[bool], frame: [DVec3; 3], v: DVec3, rho: f64) -> Option<ViewLevel> {
+        let [right, up, _] = frame;
+        let (e_right, e_up) = view_screen(right, up, v)?;
+        if !(rho > 0.0 && rho.is_finite()) {
+            return None;
+        }
+        let n = i64::from(LEVEL_GRID);
+        let h = rho / n as f64;
+        let mut samples = Vec::new();
+        for j in -n..=n {
+            for i in -n..=n {
+                let s = DVec2::new(i as f64 * h, j as f64 * h);
+                let d = s.length() / rho;
+                if d < 1.0 {
+                    let k = 1.0 - d * d;
+                    samples.push((s, k * k * h * h));
+                }
+            }
+        }
+        let side = 2 * n as usize;
+        let mut cells: Vec<Vec<u32>> = vec![Vec::new(); side * side];
+        let mut list = Vec::new();
+        let cell_of = |x: f64| (((x + rho) / h).floor().max(0.0) as usize).min(side - 1);
+        for (t, q, _) in tris {
+            let t = *t;
+            if !laid.get(t as usize).copied().unwrap_or(false) || patch.degenerate(t) || pressed.get(t as usize).copied().unwrap_or(false) {
+                continue;
+            }
+            if !q.iter().all(|c| c.is_finite()) {
+                continue;
+            }
+            let lo = q[0].min(q[1]).min(q[2]);
+            let hi = q[0].max(q[1]).max(q[2]);
+            if lo.x > rho || lo.y > rho || hi.x < -rho || hi.y < -rho {
+                continue;
+            }
+            let (e1, e2) = (q[1] - q[0], q[2] - q[0]);
+            let det = e1.perp_dot(e2);
+            if !(det != 0.0 && det.is_finite()) {
+                continue;
+            }
+            let p = patch.corners(t);
+            let (f1, f2) = (p[1] - p[0], p[2] - p[0]);
+            let x3 = (f1 * e2.y - f2 * e1.y) / det;
+            let y3 = (f2 * e1.x - f1 * e2.x) / det;
+            let facing = (det.signum() * patch.geo[t as usize].dot(-v)).max(0.0);
+            if !(facing > 0.0 && x3.is_finite() && y3.is_finite()) {
+                continue;
+            }
+            let k = list.len() as u32;
+            list.push(ViewTri { q: *q, x3, y3, facing });
+            for cy in cell_of(lo.y)..=cell_of(hi.y) {
+                for cx in cell_of(lo.x)..=cell_of(hi.x) {
+                    cells[cy * side + cx].push(k);
+                }
+            }
+        }
+        Some(ViewLevel { tris: list, cells, side, cell: h, rho, samples, e_right, e_up, v })
+    }
+
+    /// The candidate containing layout point `s` (the first in stored order; `None` off the laid surface).
+    fn under(&self, s: DVec2) -> Option<&ViewTri> {
+        if !(s.x.abs() <= self.rho && s.y.abs() <= self.rho) {
+            return None;
+        }
+        let cx = (((s.x + self.rho) / self.cell).floor().max(0.0) as usize).min(self.side - 1);
+        let cy = (((s.y + self.rho) / self.cell).floor().max(0.0) as usize).min(self.side - 1);
+        for &k in &self.cells[cy * self.side + cx] {
+            let tri = &self.tris[k as usize];
+            let [a, b, c] = tri.q;
+            let area = (b - a).perp_dot(c - a);
+            let w0 = (c - b).perp_dot(s - b) / area;
+            let w1 = (a - c).perp_dot(s - c) / area;
+            let w2 = 1.0 - w0 - w1;
+            if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 {
+                return Some(tri);
+            }
+        }
+        None
+    }
+
+    /// The windowed mean angle (radians, counter-clockwise on the screen from the frame's up seen along `v`) of the
+    /// picture's up over the samples, with the layout turned by `theta` (counter-clockwise, as `turn_layout`) first.
+    pub(super) fn angle(&self, theta: f64) -> LevelAngle {
+        let (sn, cs) = theta.sin_cos();
+        let (mut s, mut c, mut weight, mut count) = (0.0f64, 0.0f64, 0.0f64, 0u32);
+        for &(p, w0) in &self.samples {
+            // The picture point `p` of the turned layout lies at `R(-theta) p` of this one; the picture's up there is
+            // `R(-theta) (0, 1) = (sin, cos)` of this layout.
+            let at = DVec2::new(cs * p.x + sn * p.y, -sn * p.x + cs * p.y);
+            let Some(tri) = self.under(at) else { continue };
+            let u3 = tri.x3 * sn + tri.y3 * cs;
+            let us = u3 - self.v * u3.dot(self.v);
+            let phi = (-us.dot(self.e_right)).atan2(us.dot(self.e_up));
+            let w = w0 * tri.facing;
+            if !(phi.is_finite() && w > 0.0 && w.is_finite()) {
+                continue;
+            }
+            s += w * phi.sin();
+            c += w * phi.cos();
+            weight += w;
+            count += 1;
+        }
+        LevelAngle { phi: if count > 0 { s.atan2(c) } else { 0.0 }, weight, count }
+    }
+
+    /// The turn (radians) that zeroes `angle`, starting from the mean angle `m0 = angle(0).phi`: a Newton iteration
+    /// with a difference quotient (the screen is not conformal to the layout, so the angle is not linear in the turn),
+    /// the slope kept within 0.2 .. 5, at most 16 steps, the turn kept within `+-limit`.
+    pub(super) fn zeroing_turn(&self, m0: f64, limit: f64) -> f64 {
+        let (mut theta, mut f) = (0.0f64, m0);
+        for _ in 0..16 {
+            if f.is_nan() || f.abs() < 1e-12 {
+                break;
+            }
+            let d = 1e-5f64.copysign(f);
+            let g = self.angle(theta + d).phi;
+            let slope = ((f - g) / d).clamp(0.2, 5.0);
+            let next = (theta + f / slope).clamp(-limit, limit);
+            if next == theta {
+                break;
+            }
+            theta = next;
+            f = self.angle(theta).phi;
+        }
+        theta
+    }
+}
+
+/// S4b spike: levelling measured along the lock's view (`ViewLevel`): the windowed mean screen angle of the picture's up at
+/// the fixed sample grid; the skip and the ramp of `level_turn` on it; the turn that zeroes it (`zeroing_turn`, so the
+/// angle measured again after the turn is zero though the screen is not conformal to the layout), clamped as
+/// `level_turn` clamps; applied by `turn_layout`. Returns the turn (radians, 0 when skipped) and the mean angle before.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn level_view(patch: &Patch, tris: &mut [(u32, [DVec2; 3], [f64; 3])], seams: &mut [SeamEdge], laid: &[bool], pressed: &[bool], frame: [DVec3; 3], v: DVec3, reach: [f64; 2], diag: f64) -> (f64, LevelAngle) {
+    let window = Some(s4b_knob::get().window).filter(|w| *w > 0.0).unwrap_or(LEVEL_WINDOW);
+    let rho = window * reach[0].min(reach[1]);
+    let Some(view) = ViewLevel::new(patch, tris, laid, pressed, frame, v, rho) else { return (0.0, LevelAngle::default()) };
+    let m = view.angle(0.0);
+    let min = LEVEL_MIN_DEG.to_radians();
+    let enough = m.weight.partial_cmp(&(1e-12 * diag * diag)).is_some_and(|o| o != std::cmp::Ordering::Less);
+    if !enough || m.count < 3 || !m.phi.is_finite() || m.phi.abs() <= min {
+        return (0.0, m);
+    }
+    let ramp = ((m.phi.abs() - min) / min).min(1.0);
+    let lim = LEVEL_MAX_DEG.to_radians().min((0.5 * reach[1] / reach[0]).min(1.0).asin());
+    if !lim.is_finite() {
+        return (0.0, m);
+    }
+    let theta = (view.zeroing_turn(m.phi, std::f64::consts::FRAC_PI_2) * ramp).clamp(-lim, lim);
+    if theta != 0.0 {
+        turn_layout(tris, seams, theta);
+    }
+    (theta, m)
+}
+
+/// Test builds (S4b spike): per calling thread the lock's view a steady build uses (`None`: S4 as committed) and which
+/// of the two S4b parts run: the anchor frame carried along the view (`carry`) and the levelling seen along the view
+/// (`level`).
+#[cfg(test)]
+pub(crate) mod s4b_knob {
+    use std::cell::Cell;
+
+    use glam::DVec3;
+
+    #[derive(Copy, Clone, Debug, Default, PartialEq)]
+    pub(crate) struct S4b {
+        pub(crate) view: Option<DVec3>,
+        pub(crate) carry: bool,
+        pub(crate) level: bool,
+        /// Spike variants: the levelling window over the smaller reach (0: `LEVEL_WINDOW`) and exact seeds levelled too.
+        pub(crate) window: f64,
+        pub(crate) exact: bool,
+    }
+
+    thread_local! {
+        static K: Cell<S4b> = const { Cell::new(S4b { view: None, carry: false, level: false, window: 0.0, exact: false }) };
+    }
+
+    pub(crate) fn set(k: S4b) {
+        K.with(|c| c.set(k));
+    }
+
+    pub(crate) fn get() -> S4b {
+        K.with(Cell::get)
+    }
 }
 
 /// Test builds: per calling thread the triangles the capsule's sphere queries returned (each query's count, summed; the

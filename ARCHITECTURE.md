@@ -214,6 +214,15 @@ layout); each package adds its part here and in the sections it names.
   measure under 0.25 degree), and the steps come from elsewhere: the anchor triangle's tilt against the probe's averaged
   normal, seen obliquely (the plan's C8 rule), the unfolding across facets, and a vertex's angle defect split by the
   pinned spine. The S5 decision (plan 5 S5: over 2 x a limit = stop and ask) is the user's.
+- **S4b outcome (2026-12-01, `docs/notes/wraplock/build-S4b.md`, not built):** the main session's S4b (store the lock's
+  view with a steady stamp, carry the anchor frame onto the anchor facet along it, level along it at fixed picture
+  points) was spiked with test knobs only. The carry works (the centre's screen angle equals the lock on every exact
+  seed; the cube edge 2.14 -> 0.00, the faceted ball's centre 15.6 -> 4.5), but the go condition (centre **and** windowed
+  mean steady on the faceted ball, the icosphere, the rough field and the smooth control) is out of reach of any
+  levelling rule: on facets the centre's and the window's angle on the screen differ by an amount set by the laid
+  picture's shape, which a rigid turn does not change (faceted ball: at least 7.6 degrees either way; smooth control
+  1.5 against its 1-degree limit), and exact seeds (33 of the ball line's 48 positions) carry the exact unfolding's
+  mean, which drifts 9.7 degrees. Production code is unchanged; the decision is the main session's.
 - **Not yet**: islands larger than a fifth of the picture's footprint, parts running out of the base
   fit's capsule (a rod taller than about 2.4 x the picture's half size, a ledge) and a thin text line over a tall rod
   (the base fit refused) keep the legacy layout (D6, D8). The Rotation number, the text curve-point drag, the sticker
@@ -548,8 +557,8 @@ A4 = `app-panels`, A5 = `app-dialogs`, A6 = `app-selftest`.
 | `wrap_tests.rs` | round 6 A | the acceptance tests WA1-WA12, WA15-WA19 of the round-6 plan and (round 8) WA4 / WA4b, WA20-WA27, WA29 (round 9) WA31-WA34, WA36, WA37 and `r8_quality_survey` (test-only module) |
 | `wrap_stable_tests.rs` | stable (w1, w2) | the regression tests of the wrap correctness fixes after round 9 (`w1_*`, `w2_*`; a child module of `wrap_tests.rs`, test-only) |
 | `footprint.rs` | steady wrap S1 | the footprint probe (5.12, STEADY_WRAP_PLAN 3.2): `FootprintProbe`, `PROBE_*`, `Document::footprint_probe` |
-| `wrap_base.rs` | steady wrap S2, S3, S4 | child module `wrap_param::base`: the base fit (`BaseFit`, `base_fit`), the islands' detection (`Features`, `features`), whether the legacy anchor's part is small (`part_inside_capsule`, `part_vertices`), the steady anchor (`nearest_anchor`, off pressed triangles); S3: the separate small parts (`ProjPart`, `projected_parts`), the pressing (`Pressing`, `press`, `embed`) and the projection (`project_part`); S4: levelling (`LevelAngle`, `level_angle`, `level_turn`, `turn_layout`, `level`); the `BASE_*` / `ISLAND_*` / `BLUR_*` / `TUKEY_C` / `EMBED_*` / `LEVEL_*` constants (6.5a "Steady wrap", STEADY_WRAP_PLAN 3.3-3.6) |
-| `wrap_steady_tests.rs` | steady wrap E0, S1, S2, S3, S4 | the steady wrap tests and their harness (`steady_*`, ignored `measure_e0_*` / `measure_s1_*` / `measure_s2*` / `measure_s3_*` / `measure_s4_*`, `perf_steady_*`; test-only, 9.1) |
+| `wrap_base.rs` | steady wrap S2, S3, S4 | child module `wrap_param::base`: the base fit (`BaseFit`, `base_fit`), the islands' detection (`Features`, `features`), whether the legacy anchor's part is small (`part_inside_capsule`, `part_vertices`), the steady anchor (`nearest_anchor`, off pressed triangles); S3: the separate small parts (`ProjPart`, `projected_parts`), the pressing (`Pressing`, `press`, `embed`) and the projection (`project_part`); S4: levelling (`LevelAngle`, `level_angle`, `level_turn`, `turn_layout`, `level`); test builds only, the S4b spike (`oblique_axes`, `ViewLevel`, `level_view`, `s4b_knob`, build-S4b.md); the `BASE_*` / `ISLAND_*` / `BLUR_*` / `TUKEY_C` / `EMBED_*` / `LEVEL_*` constants (6.5a "Steady wrap", STEADY_WRAP_PLAN 3.3-3.6) |
+| `wrap_steady_tests.rs` | steady wrap E0, S1, S2, S3, S4, S4b | the steady wrap tests and their harness (`steady_*`, ignored `measure_e0_*` / `measure_s1_*` / `measure_s2*` / `measure_s3_*` / `measure_s4_*` / `measure_s4b_*`, `perf_steady_*`; test-only, 9.1) |
 | `doc_stamps.rs` | C4; round 6 A; stickers P3a | stamp/text commands on `Document`, source mip cache, `stamp_at`; round 6: the wrap dispatch of `bake_and_apply`, `ensure_wrap_param`, `stamp_wrap_*`, `stamp_ink_area`; P3a: sticker sources, the styled picture path of every bake (`bake_picture`, `derived_job_picture`), the bake placement at every bake / wrap call site, `job_inputs_current` |
 | `text/mod.rs` | S | `TextSpec` (with `fx: TextFx`), `FontRef`, `TextAlign`, `Outline`, `TextLayout`, `PlacedGlyph`; round 4: `TextFx`, `Gap`, `Warp`, `WarpStyle`, `TextPath`, `PathShape`, `TextFrame`, `RasterQuality`, `TextRaster`, the limits (`GAP_MIN_EM` ... `MAX_STYLED_PIXELS`), `TextSpec::new`/`sanitize_fx`/`floats`/`floats_mut`/`differs_only_in_spacing` (complete + tests) |
 | `text/font_catalog.rs` | C4; round 4 T3 | `FontCatalog` (fontdb; the Windows font folders, file sizes read once, faces shared per file), `FontCache` (fontdue), bundled fonts, `FaceTraits`, `face_traits`, `FontCatalog::sample` (picker samples drawn with the styled painter's outline and coverage code) |
@@ -11276,6 +11285,11 @@ field and the cube corner; the new path's frame keeps its screen angle). Ignored
 (build-S4.md; the S5 decision is the user's): `steady_drag_is_smooth_on_a_faceted_ball`,
 `steady_drag_across_a_cube_edge_and_corner`, `steady_centre_on_a_coarse_vertex`. Ignored measurements
 `measure_s4_drag`, `measure_s4_drag_detail`, `measure_s4_continuity`, `measure_s4_times`.
+S4b spike (a main-session addition, **blocked**, build-S4b.md; test builds only: `wrap_base::s4b_knob` and the
+prototypes it switches): ignored `measure_s4b_spike` (E0's drag rows on the old path, S4, S4 with the anchor frame
+carried along the lock's view, S4b and two variants: frame, centre, far points, the new windowed mean of the picture's up
+and x on the screen, the geometric floor of an exact facet unfolding with a perfect centre angle, the centre-minus-mean
+difference no levelling changes, the coarse vertex rows) and `measure_s4b_detail` (per position of the faceted balls).
 
 ### 9.2 `wte_app` tests
 

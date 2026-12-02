@@ -1714,6 +1714,16 @@ struct Trace {
     turn: i32,
 }
 
+/// S4b spike (test builds only; build-S4b.md): the anchor frame `(right_n, up_n)` (the shortest arc of 6.5a step 2,
+/// plan C8) replaced, for a steady build with the lock's view `view`, by the stamp frame's `(right, up)` carried onto
+/// the anchor triangle's plane along that view (`base::oblique_axes`: the picture's up then shows on the screen of the
+/// view exactly as the frame's up, on whichever facet the anchor lies); the shortest arc where the plane is seen
+/// edge-on.
+#[cfg(test)]
+fn s4b_axes(shortest: (DVec3, DVec3), right: DVec3, up: DVec3, nu: DVec3, view: Option<DVec3>) -> (DVec3, DVec3) {
+    view.and_then(|v| base::oblique_axes(right, up, nu, v)).unwrap_or(shortest)
+}
+
 /// The anchor of a wrapped stamp: its triangle, point, oriented normal and spine direction (4.3 step 2).
 struct Anchor {
     tri: u32,
@@ -2486,8 +2496,16 @@ fn wrap_param_from(
         Source::Graph(g) if p.steady => Some(base::analyse(mesh, bvh, g, p, reach.reach, Some(patch.tris[anchor_l as usize]))),
         _ => None,
     };
-    let (right, _, out) = p.axes();
-    let (right, out) = (dvec(right), dvec(out));
+    let (right, up, out) = p.axes();
+    let (right, up, out) = (dvec(right), dvec(up), dvec(out));
+    // S4b spike (test builds only, build-S4b.md): the lock's view of a steady build from the test knob; the anchor frame
+    // carried along it (`carry_view`) and the levelling measured along it (`level_view`).
+    #[cfg(test)]
+    let s4b = base::s4b_knob::get();
+    #[cfg(test)]
+    let view = s4b.view.filter(|_| p.steady).and_then(DVec3::try_normalize);
+    #[cfg(test)]
+    let (carry_view, level_view) = (view.filter(|_| s4b.carry), view.filter(|_| s4b.level));
     // Steady wrap (3.4): the case, and in cases C and D the patch grown from the base, the islands pressed (C, S3), the
     // steady anchor off the islands and the hole offset. `key_stop` is the reuse key's stop (S3: the hole offset no
     // longer grows the reach or the stop; only the relaxation's picture rectangle grows by it, `grow`).
@@ -2521,6 +2539,8 @@ fn wrap_param_from(
                         let nu = base::anchor_normal(&c.patch, t, out);
                         let right_n = DQuat::from_rotation_arc(out, nu) * right;
                         let up_n = nu.cross(right_n);
+                        #[cfg(test)]
+                        let (right_n, up_n) = s4b_axes((right_n, up_n), right, up, nu, carry_view);
                         let shift = DVec2::new((a - o_star).dot(right_n), (a - o_star).dot(up_n));
                         Some((c, pressing, t, a, shift))
                     };
@@ -2622,6 +2642,8 @@ fn wrap_param_from(
     let turn = DQuat::from_rotation_arc(out, nu);
     let right_n = turn * right;
     let up_n = nu.cross(right_n);
+    #[cfg(test)]
+    let (right_n, up_n) = s4b_axes((right_n, up_n), right, up, nu, carry_view);
     let (dir3, e) = if reach.spine_y { (up_n, DVec2::Y) } else { (right_n, DVec2::X) };
     let d = (dir3 - nu * dir3.dot(nu)).normalize_or_zero();
     let anchor = Anchor { tri: anchor_l, point, d, nu, e };
@@ -2826,8 +2848,20 @@ fn wrap_param_from(
         // Steady wrap (S4, plan 3.6): levelling, a rigid turn about the picture's centre that zeroes the relaxed layout's
         // mean angle against the stamp's frame near the centre; only for a relaxed (not exact) single open turn (an
         // exact seed, Overlap turns and a closed spine are never turned), after the hole offset, before `make_layer`.
+        // S4b spike (test builds): a variant that levels exact seeds too.
+        #[cfg(test)]
+        let exact = exact && !(level_view.is_some() && s4b.exact && !multi);
         if converge && !exact && !(spine.met_itself || spine.passed) {
-            let frame = [right, dvec(p.axes().1), out];
+            let frame = [right, up, out];
+            #[cfg(test)]
+            let rho = Some(s4b.window).filter(|w| *w > 0.0 && level_view.is_some()).unwrap_or(base::LEVEL_WINDOW) * along_r.min(across_r);
+            // S4b spike (test builds): with the knob's view the angle is measured on the screen of that view at a fixed
+            // grid of picture points (`base::level_view`); without one as S4 built it.
+            #[cfg(test)]
+            let measure = |tris: &[(u32, [DVec2; 3], [f64; 3])]| match level_view {
+                Some(v) => base::ViewLevel::new(&patch, tris, &laid, &pressing.pressed, frame, v, rho).map(|l| l.angle(0.0)).unwrap_or_default(),
+                None => base::level_angle(&patch, tris, &laid, &pressing.pressed, frame, rho),
+            };
             // Test builds: the layout turned by hand first, levelling switched off, the layout and the angle recorded
             // before and after the turn (`base::level_knob`).
             #[cfg(test)]
@@ -2836,17 +2870,24 @@ fn wrap_param_from(
                 if pre != 0.0 {
                     base::turn_layout(&mut tris, &mut seam_edges, pre.to_radians());
                 }
-                let before = base::level_angle(&patch, &tris, &laid, &pressing.pressed, frame, base::LEVEL_WINDOW * along_r.min(across_r));
+                let before = measure(&tris);
                 let captured = base::level_knob::capture().then(|| (tris.clone(), seam_edges.iter().map(|e| e.ends).collect::<Vec<_>>()));
                 (base::level_knob::off(), before, captured)
             };
             #[cfg(not(test))]
             let skip = false;
+            #[cfg(not(test))]
             let theta = if skip { 0.0 } else { base::level(&patch, &mut tris, &mut seam_edges, &laid, &pressing.pressed, frame, reach.reach, diag) };
+            #[cfg(test)]
+            let theta = match (skip, level_view) {
+                (true, _) => 0.0,
+                (false, Some(v)) => base::level_view(&patch, &mut tris, &mut seam_edges, &laid, &pressing.pressed, frame, v, reach.reach, diag).0,
+                (false, None) => base::level(&patch, &mut tris, &mut seam_edges, &laid, &pressing.pressed, frame, reach.reach, diag),
+            };
             #[cfg(test)]
             {
                 if !skip {
-                    base::level_knob::record((before, theta, base::level_angle(&patch, &tris, &laid, &pressing.pressed, frame, base::LEVEL_WINDOW * along_r.min(across_r))));
+                    base::level_knob::record((before, theta, measure(&tris)));
                 }
                 if let Some(b) = captured {
                     base::level_knob::store(b, (tris.clone(), seam_edges.iter().map(|e| e.ends).collect()));

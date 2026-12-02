@@ -208,3 +208,140 @@ jumps, covered within 0.02; measured equal). Both go red under M8.
 ignored measurements, `closed_spine_cases` and `exact_seed_cases` shared with S4's tests, the two perf tests with
 views), `crates/wte_app/src/control_sweep/panel_tests.rs` (one test), `ARCHITECTURE.md` (7.3, 9.1, 9.2), `HANDOFF.md`
 (5.5), this note.
+
+## Fixer (2026-12-02): the check's open items
+
+Fixer of the three items the check left open (finding 1, finding 2, the gate perf tests), branch `stickers`, worktree
+`_stk`, on 152fc41. Binding inputs as the check's, plus the main session's S4b decisions (S5 not built; the stored view,
+the carry, the view levelling of the mean up, exact seeds never turned; the final limits table). Builds used
+`CARGO_TARGET_DIR` on C: (`<scratchpad>\cargo-target\s1`); the machine was loaded by the user's own jobs while building
+(CPU 96 %) and idle (9-13 %) for the perf tests. Raw outputs: `target\wraplock\fix-s4\`.
+
+### Verdict as a checker: **pass after fixes**
+
+Finding 1 is fixed (option (a) of the check: the press re-bases the lock to the laid picture's look), which is a
+deviation from plan 3.1's lock for steady stamps whose layout the cache holds: **for the main session to confirm**.
+Finding 2 is not fixed: the suggested guard was built, measured and removed (it cannot tell a cone tip from a cube
+corner); it stays for the main session with the evidence below. The gate perf tests pass on the idle machine.
+
+### Finding 1: fixed, the press keeps the laid picture
+
+Why (a): D1's second sentence ("Turning the camera between drags does not turn it", plan 0.1) is the user's; S4b made the
+layout depend on the stored view, so keeping S1's reference (the frame's up) breaks it at the first frame after an orbit.
+(b) accepts the break; (c) keeps the old view for the whole drag under the new camera, losing the carry's exact centre
+and the view levelling exactly where the user drags. (a) keeps every S4b decision (the drag stores its own ray, the
+carry, the levelling along it, exact seeds never turned) and S1's rule during the drag (one screen angle from the first
+frame on); only the reference taken at the press changes, and only for a steady stamp whose layout the cache holds.
+
+What was built:
+
+| File | What |
+|---|---|
+| `wte_core/src/wrap_base.rs` | `Look` (kept by every steady build): the laid layout's anchor up `a0` (the anchor frame's up turned by the layout's turn) and plane normal `nu`; for a layout the levelling acts on, per sample of the levelling's grid the stored triangles containing it (`y3`, the orientation-turned normal), so that its mean along any view is `ViewLevel::angle(0)`'s; `turn_for(v)` = `clamp(t_R ramp(mu), +-lim)` (`mu` the laid picture's mean up on the screen of `v` against `a0`, `t_R` the anchor up whose screen direction is that mean, the mean's direction carried onto the anchor plane along `v`; 0 where the levelling skips, for exact seeds, several turns and closed spines); `lock_up(v)` = `a(t)` seen along `v`, `a(t) = cos t a0 + sin t (a0 x nu)`, `t = turn_for(v) + calib`; `calib` = at the layout's own lock view, the turn that gives the frame's own anchor up minus the predicted one. `ViewLevel::new` / `under` and `level_view` share helpers with it (`level_samples`, `window_cell`, `in_tri`, `WindowTri`, `level_rho`, `level_lim`, `level_scale`): moved code, the levelling bit for bit |
+| `wte_core/src/wrap_param.rs` | `WrapParam::look` (none for a legacy build), made after the levelling (`Look::levelled`, with the levelling's view for the calibration) or after the turns (`Look::anchor`); `WrapParam::steady_look(view)` |
+| `wte_core/src/doc_stamps.rs` | `Document::stamp_wrap_look(id, view)`: steady wrapped stamps only, from the cache |
+| `wte_app/src/tools/transform.rs` | `lock_of`: a steady stamp whose layout the cache holds locks `on_screen(stamp_wrap_look(id, v0))`; within `LOOK_SNAP` (sine 1e-5) of the frame's own up, and without a cached layout, the frame's up as before |
+| `ARCHITECTURE.md` | 1 (the outcome), 2.1, 5.12 (`steady_look`, `stamp_wrap_look`), 6.5a S4b (c) (the look), 8.6 (the lock), 9.1, 9.2 |
+| `HANDOFF.md` | 5.5, the fixer's line |
+
+Why it holds: a steady layout depends on its frame only through the anchor frame, carried along the lock's view onto the
+anchor plane (fixed by the frame's up seen along the view), and, where the levelling acts, through the levelling. Under
+the anchor up `a(t)` the unlevelled layout is the laid one turned by `t` (turning the anchor frame by `-t` about `nu`
+turns every layout coordinate by `R(t)`, which is `turn_layout(t)`); the first frame's levelling along `v` zeroes its
+mean against the frame's up seen along `v`, which the lock makes `a(t)` seen along `v`. With `t = t_R` the zeroed mean
+is the laid picture's mean (exact where the levelling zeroes in full); where it would skip, `t = 0` gives the laid layout
+itself; where it clamps, `t = +-lim` gives it back after the clamped turn. An exact seed is the unfolding from the anchor
+frame: `t = 0` gives it back.
+
+Measured (`fix_s4_first_frame_under_a_turned_camera_keeps_the_picture`, E0's drag lines, every fourth position, laid
+under E0's camera with its ray as the view, pressed at the same point under the camera orbited by 10 / 20 / 30 / 45
+degrees; the turn of the laid picture's centre / mean up on the new screen at the first frame, degrees, the largest over
+the positions; the limits are the re-based maxima x 1.15 rounded up to 0.1, the frame's up must turn >= 1.5 x them where
+marked):
+
+| fixture | frame's up (S4b as checked) | re-based | limit | frame's up >= 1.5 x |
+|---|---|---|---|---|
+| faceted uv_sphere(8, 6) | 2.19 / 4.74, 4.34 / 6.77, 6.38 / 8.58, 9.61 / 10.02 | 0.02 / 0.02, 1.04 / 4.14, 2.05 / 5.02, 3.66 / 5.80 | 4.3 / 6.7 | centre |
+| faceted icosphere | 2.39 / 2.22, 4.13 / 3.75, 5.89 / 5.13, 8.76 / 6.87 | 0.04 / 0.04, 0.05 / 0.04, 0.00 / 0.00, 3.43 / 3.23 | 4.0 / 3.8 | both |
+| control uv_sphere(64, 32) | 0.31 / 0.34, 0.35 / 0.40, 0.67 / 0.50, 0.77 / 0.93 | 0.02 / 0.02, 0.07 / 0.19, 0.09 / 0.17, 0.77 / 0.93 | 0.9 / 1.1 | - |
+| rough_field(24, 0.35, 7) | 4.52 / 5.40, 8.69 / 9.22, 11.89 / 16.64, 16.91 / 22.41 | 0.90 / 0.85, 1.92 / 0.96, 1.80 / 1.44, 1.50 / 1.18 | 2.3 / 1.7 | both |
+| seam_cube(1.5) across an edge | 0.14 / 0.12, 0.28 / 0.21, 0.43 / 0.27, 0.63 / 0.30 | 0.00 / 0.00 at every orbit | 0.1 / 0.1 | both |
+| rough field, 8 : 1 strip (clamp 3.8 degrees) | 5.59 / 5.04, 11.73 / 10.10, 15.02 / 15.33, 21.88 / 22.32 | 4.02 / 2.39, 4.87 / 3.30, 4.63 / 3.13, 2.96 / 1.53 | 5.7 / 3.8 | both |
+| faceted icosphere, 8 : 1 strip | 0.81 / 0.76, 1.65 / 1.53, 2.99 / 3.57, 5.53 / 7.42 | 0.03 / 0.03, 0.06 / 0.06, 0.37 / 0.50, 3.18 / 2.60 | 3.7 / 3.0 | mean up |
+
+What is left (`measure_fix_s4_detail` (c): per position the frame's up, the re-based lock, and the re-based lock at the
+start's own origin and normal): the last two columns are equal wherever they both exist, so the remainder is not the
+footprint probe under the new camera; it is second order in the frame's turn at the press (up to about 10-20 degrees):
+the frame-aligned footprint, spine and relaxed rectangle turn with the frame against the surface, so the relaxed shape
+differs a little (rough field position 28: centre 1.92, mean up 0.20), and on the coarse 8 x 6 ball the one relaxed
+position of the line keeps 1.04-3.66 / 4.14-5.80. Grazing presses (`|v . nu| < LOCK_MIN_FACING`, the control at 45
+degrees, position 4) fall back to the frame's up (0.77 / 0.93 as before). The levelling's metric (the window mean it
+zeroes) is kept exactly; the tests' metric (equal weights over 0.5 hw) follows the shape.
+
+Under the laid view (`fix_s4_the_look_is_the_frames_up_under_the_same_view`, every fourth position of all seven E0 drag
+lines, the ray as both the view and the press ray): 84 of 84 presses keep the frame's up bit for bit. Before the
+calibration was added the re-based lock differed there by up to 0.10 degree (faceted icosphere position 40: the levelling's
+Newton zeroing stopped 0.10 degree short), 0.04 (rough field, the ramp), 0.02 (icosphere, the ramp and the screen's
+non-conformity) and 1.01 on the cube corner (the fade of finding 2, then built); a press after a drag would have turned
+the frame by that much. The look measures exactly as the levelling (`fix_s4_the_look_measures_like_the_levelling`: 78
+levelled layouts, the look's mean against the frame's up = the levelling's own measure after its turn within 1e-12,
+the same sample count and weights).
+
+App (`a_steady_drag_after_an_orbit_keeps_the_picture`, the faceted 8 x 6 ball document of S1's test, dragged once under
+camera A so that it has a view, then a one-frame drag of 2 px after an orbit of 0.6 rad yaw and 0.3 pitch, measured on
+the new screen through `Document::stamp_wrap_surface` and the camera's projection): with the layout in the cache the
+frame turns 9.89 degrees and the picture's centre 0.000 / mean up 4.240 (limits 0.1 / 4.9); without it (the cache dropped
+by hiding and showing the model: the frame's up) the picture turns 9.892 / 16.239; under camera A again the frame keeps
+its screen angle (0.0000 degree; the 2-px move itself turns the mean up by 0.366).
+
+Unchanged, checked: the S4b drag-table tests and the S4b tests (`steady_drag_is_smooth_on_a_faceted_ball`,
+`steady_drag_across_a_cube_edge_and_corner`, `steady_centre_on_a_coarse_vertex`, the carry, the levelling's continuity,
+the view in the file and the reuse key; 9 tests) print every number as in build-S4b's run (`s4b_tests.txt`: the sorted
+prints differ by nothing); S1's app test (`a_wrapped_drag_keeps_its_screen_angle_on_a_faceted_ball`, no cached layout at
+the press) and S4b's app test pass; identity sweeps (this exe, `tools/wraplock/jobs_identity.txt`): legacy run
+(`WTE_WRAP_LAYOUT=centre`) 25 / 25 ok, 305 / 305 files equal to the check's legacy run; steady run 25 / 25 ok, 305 / 305
+files equal to the check's steady run (no scenario drags a steady stamp after an orbit; every press there is under the
+laid view or has no cached layout).
+
+### Finding 2: not fixed (the suggested guard measured and removed)
+
+The check's guard (fade the view levelling's turn where the samples' resultant length `|sum w e^(i phi)| / sum w` is
+low, 0.9 -> 0.8) was built (production, with a test knob) and measured (`run1.txt`): the smallest resultant the levelling
+saw at WA23's cone tip is 0.895 (along the axis, square picture), 0.916 (0.4 x 0.2), 0.923 and 0.976 (30 degrees off);
+on the drag table it is 0.887 on the cube corner, 0.992-0.999 elsewhere. With the band the tip's `level_deg` steps were
+unchanged (15.00, 14.83, 23.06, 7.19 with and without), while the corner's levelled positions fell inside the band. The
+"200 degrees of up" round the apex hold for unweighted directions; the facing and fall-off weights leave a resultant
+like a cube corner's. The mechanism of the jumps: along the axis 32 of 48 positions are not turned (exact seeds of the
+cone's developable side, or the dead band) and the relaxed ones are clamped at -+15, so `level_deg` steps between 0 and
+the clamp. A rule that removed it would stop levelling where the zeroing turn exceeds the clamp, or level exact seeds
+(against "exact seeds are never turned"); both change rows of the drag table (the cube corner levels by up to 13.7 and
+clamps). The guard was removed again (no production change remains from it); for the main session.
+
+### The gate perf tests (the check's third item)
+
+Run serially on the machine while it was idle (CPU 9-13 % at the start; `perf.txt`), every placement also with a view
+(the check's change): `perf_steady_overhead_within_the_cap` **passes** (the perf list and S3's domes: legacy 49,624 ms,
+steady 48,250 ms in all, 0.972 x; the worst placement 0.90 ms under its limit, WA7 open_box) and
+`perf_steady_parameterizations_within_200_ms` **passes** (slowest steady parameterization 109.6 ms, WA7 two_blocks with
+Jump and Overlap; limit 200). The look adds one pass over the window's triangles and one look-up per sample to a steady
+build (the levelling with a view does the same about 35 times); `stamp_wrap_look` at a press is one pass over about
+200 samples.
+
+### Results
+
+- **Workspace tests** (this commit): **2,066 passed / 1 failed (WA20, `cells 0.689751281166193..1.9861376786437033`, the
+  known red, the same value) / 108 ignored**: wte_app 791 / 0 / 28, wte_core 1,216 / 1 / 80, brush_tips 15, end_to_end 9,
+  objects 8, project_roundtrip 27 (+ 4 tests, + 1 ignored measurement against the check).
+- **Clippy** `--workspace --all-targets`: 0 warnings.
+- **Release build** OK, SHA-256 `4f64210904b8ddca7b629f0eebab6bd146c577ed0e2a34d87c711f70b9cb513c`, copied to
+  `target\release\wrapped_texture_editor.exe` and `target\wraplock\bin\wte_fix_s4.exe`.
+- **Identity sweeps** (this exe): legacy 25 / 25 ok, 305 / 305 files equal to the check's legacy run; steady 25 / 25 ok,
+  305 / 305 equal to the check's steady run (`compare_*_vs_check.txt`).
+- **Audits**: no `Cargo.toml` / `Cargo.lock` change; every edited file LF as before; no test knob left switched on.
+
+### Files changed by the fixer
+
+`crates/wte_core/src/wrap_base.rs`, `crates/wte_core/src/wrap_param.rs`, `crates/wte_core/src/doc_stamps.rs`,
+`crates/wte_core/src/wrap_steady_tests.rs` (three tests, one ignored measurement, `rebased_lock`),
+`crates/wte_app/src/tools/transform.rs` (`lock_of`, `LOOK_SNAP`, one test), `ARCHITECTURE.md`, `HANDOFF.md`, this note.
+All LF; no `Cargo.toml` / `Cargo.lock` change.

@@ -1734,6 +1734,18 @@ impl Document {
         self.serving_wrap_param(id).map(|w| w.steady_info())
     }
 
+    /// Fixer of S4 (check-S4 finding 1): for a steady wrapped stamp `id`, the direction a drag pressed along `view` keeps
+    /// as the frame's up seen along its rays so that the laid picture does not turn at the drag's first frame
+    /// (`WrapParam::steady_look`), from the cache. `None` for a stamp that is not wrapped or not steady, when the cache
+    /// holds no parameterization of its current placement, or where the anchor plane is seen edge-on: the drag then locks
+    /// the frame's up (STEADY_WRAP_PLAN 3.1).
+    pub fn stamp_wrap_look(&self, id: StampId, view: glam::Vec3) -> Option<glam::Vec3> {
+        if !self.wrapped_projector(id)?.steady {
+            return None;
+        }
+        self.serving_wrap_param(id)?.steady_look(view)
+    }
+
     /// The border of wrapped stamp `id`'s picture on the surface (`WrapParam::outline`, top turn), from the cache;
     /// empty when the cache has no parameterization of its placement.
     pub fn stamp_wrap_outline(&self, id: StampId, samples_per_edge: usize) -> Vec<Vec<SurfacePoint>> {

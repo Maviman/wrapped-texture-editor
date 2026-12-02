@@ -279,6 +279,9 @@ pub struct WrapParam {
     steady_info: SteadyInfo,
     /// Steady wrap (S2): the case of plan 3.4 (`None` for a legacy build).
     steady_case: Option<SteadyCase>,
+    /// Fixer of S4 (check-S4 finding 1): how the laid picture shows along any view, for the lock of a drag pressed under
+    /// another camera (`steady_look`; `None` for a legacy build). A function of the layout: equal on reuse.
+    look: Option<base::Look>,
     /// Bucketed reach along and across the spine (world units).
     reach: [f64; 2],
     /// Overlap with later turns: the exact half extent along the spine the turns were chosen for (bits).
@@ -2723,6 +2726,8 @@ fn wrap_param_from(
     let multi = turns.len() > 1;
     let axis = usize::from(reach.spine_y);
     let mut layers: Vec<(i32, WrapLayer)> = Vec::new();
+    // Fixer of S4: the look of a levelled layout (set in the turn loop).
+    let mut look: Option<base::Look> = None;
     for &(turn_id, lo, hi, period) in &turns {
         let mut strips: Vec<&StripTri> = spine.strips.iter().filter(|s| s.turn == turn_id).collect();
         if strips.is_empty() {
@@ -2899,6 +2904,16 @@ fn wrap_param_from(
                 }
             }
             steady_info.level_deg = theta.to_degrees() as f32;
+            // Fixer of S4 (check-S4 finding 1): how the laid layout shows along any view (`WrapParam::steady_look`):
+            // the anchor up turned by the layout's whole turn (the levelling's; test builds: and the turn by hand), so
+            // that the unlevelled layout under it is the laid one, and the levelling's samples of the laid layout.
+            if p.steady {
+                #[cfg(test)]
+                let turned = theta + base::level_knob::pre_turn().to_radians();
+                #[cfg(not(test))]
+                let turned = theta;
+                look = Some(base::Look::levelled(&patch, &tris, &laid, &pressing.pressed, [right_n, up_n], nu, turned, level_view, reach.reach, diag));
+            }
         }
         // Per local triangle its area ratio's distance from 1 (`stretch`; NaN: left out).
         let mut ratio: Vec<f32> = vec![f32::NAN; patch.tv.len()];
@@ -2959,6 +2974,9 @@ fn wrap_param_from(
     if layers.is_empty() {
         return None;
     }
+    // Fixer of S4: a steady layout the levelling does not act on (an exact seed, several turns, a closed spine) is fixed
+    // by its anchor frame alone; a legacy build has no look.
+    let look = if p.steady { look.or_else(|| Some(base::Look::anchor(up_n, nu))) } else { None };
     // Bottom first: the layer later along the picture's spine axis lies on top, like tape wound from the picture's
     // start (its end on top); a flip on that axis reverses the order.
     let flip = if reach.spine_y { p.flip_y } else { p.flip_x };
@@ -3007,6 +3025,7 @@ fn wrap_param_from(
         view_bits: steady_view_bits(p),
         steady_info,
         steady_case,
+        look,
         reach: reach.reach,
         needed_along: overlap_turns.then_some(reach.needed_along.to_bits()),
         src_size,
@@ -4062,6 +4081,22 @@ impl WrapParam {
     /// Steady wrap (S2): the case of plan 3.4 this parameterization was built in; `None` for a legacy build.
     pub fn steady_case(&self) -> Option<SteadyCase> {
         self.steady_case
+    }
+
+    /// Fixer of S4 (check-S4 finding 1, D1 "turning the camera between drags does not turn it"): for a steady
+    /// build, the direction (world, unit, perpendicular to `view`) a drag pressed along `view` keeps as the frame's up
+    /// seen along its rays, so that its first frame at the same point (which stores `view` as the lock's view and lays
+    /// the picture along it) lays the picture as it lies now (`base::Look::lock_up`): the laid picture's look along
+    /// `view`, not the frame's up. `None` for a legacy build (its layout ignores the view: the frame's up is right) and
+    /// where the anchor plane is seen edge-on along `view`.
+    pub fn steady_look(&self, view: Vec3) -> Option<Vec3> {
+        self.look.as_ref()?.lock_up(view.as_dvec3()).map(|d| d.as_vec3())
+    }
+
+    /// Test builds: the look of a steady build (fixer of S4).
+    #[cfg(test)]
+    pub(crate) fn look(&self) -> Option<&base::Look> {
+        self.look.as_ref()
     }
 
     /// Steady wrap (S2): one log line for a steady build (`None` for a legacy one), e.g. `case B: base_ok true,

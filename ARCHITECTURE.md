@@ -226,6 +226,21 @@ layout); each package adds its part here and in the sections it names.
   mean): the limits are the measured values + 15 % where the old path is at least 1.5 x them, else no regression
   against the old path; far points, the cube corner and coarse vertices are geometric and recorded. A steady stamp
   without a view (made before S4b) keeps S4's layout. Main-session decision, S5 not built.
+- **Fixer of S4 (2026-12-02, `docs/notes/wraplock/check-S4.md`, "Fixer"): a press keeps the laid picture, not the
+  frame's up.** A steady layout depends on its lock's view (S4b), and a drag's first frame stores its own ray as the
+  view: pressed under a camera turned since the stamp was laid, the first frame re-levelled the picture along the new
+  view and turned it on the screen (4.5-16.9 degrees at the centre on the rough field for a 10-45 degree orbit), against
+  D1 ("turning the camera between drags does not turn it"). The press now locks, for a steady stamp whose layout the
+  cache holds, the direction under which the first frame lays the picture again as it lies
+  (`Document::stamp_wrap_look`, `WrapParam::steady_look`): the frame turns at that frame, the picture does not, and both
+  keep that screen angle for the rest of the drag. Under the view the layout was laid along (a drag after a drag) the
+  frame's up comes back bit for bit; without a cached layout the frame's up as before. The layout, the levelling and
+  legacy stamps are unchanged. On the rough field the first frame's turn drops from 16.9 / 22.4 to 1.9 / 1.4 degrees
+  (centre / mean up); what is left is second order (the frame-aligned footprint, spine and relaxed rectangle turn with
+  the frame against the surface; on a coarse ball a seed can switch between exact and relaxed). A cone tip's
+  levelling jumps (check-S4 finding 2) stay open: the suggested fade by the mean's resultant length cannot tell a cone
+  tip (0.90-0.98) from a cube corner (0.89), and the jumps lie between exact seeds (never turned) and relaxed layouts
+  clamped at 15 degrees.
 - **Not yet**: islands larger than a fifth of the picture's footprint, parts running out of the base
   fit's capsule (a rod taller than about 2.4 x the picture's half size, a ledge) and a thin text line over a tall rod
   (the base fit refused) keep the legacy layout (D6, D8). The Rotation number, the text curve-point drag, the sticker
@@ -560,7 +575,7 @@ A4 = `app-panels`, A5 = `app-dialogs`, A6 = `app-selftest`.
 | `wrap_tests.rs` | round 6 A | the acceptance tests WA1-WA12, WA15-WA19 of the round-6 plan and (round 8) WA4 / WA4b, WA20-WA27, WA29 (round 9) WA31-WA34, WA36, WA37 and `r8_quality_survey` (test-only module) |
 | `wrap_stable_tests.rs` | stable (w1, w2) | the regression tests of the wrap correctness fixes after round 9 (`w1_*`, `w2_*`; a child module of `wrap_tests.rs`, test-only) |
 | `footprint.rs` | steady wrap S1 | the footprint probe (5.12, STEADY_WRAP_PLAN 3.2): `FootprintProbe`, `PROBE_*`, `Document::footprint_probe` |
-| `wrap_base.rs` | steady wrap S2, S3, S4 | child module `wrap_param::base`: the base fit (`BaseFit`, `base_fit`), the islands' detection (`Features`, `features`), whether the legacy anchor's part is small (`part_inside_capsule`, `part_vertices`), the steady anchor (`nearest_anchor`, off pressed triangles); S3: the separate small parts (`ProjPart`, `projected_parts`), the pressing (`Pressing`, `press`, `embed`) and the projection (`project_part`); S4: levelling (`LevelAngle`, `level_angle`, `level_turn`, `turn_layout`, `level`); S4b: the anchor frame carried along the lock's view (`oblique_axes`) and the levelling seen along it (`ViewLevel`, `level_view`; test builds: the measuring variants `s4b_knob`); the `BASE_*` / `ISLAND_*` / `BLUR_*` / `TUKEY_C` / `EMBED_*` / `LEVEL_*` constants (6.5a "Steady wrap", STEADY_WRAP_PLAN 3.3-3.6) |
+| `wrap_base.rs` | steady wrap S2, S3, S4 | child module `wrap_param::base`: the base fit (`BaseFit`, `base_fit`), the islands' detection (`Features`, `features`), whether the legacy anchor's part is small (`part_inside_capsule`, `part_vertices`), the steady anchor (`nearest_anchor`, off pressed triangles); S3: the separate small parts (`ProjPart`, `projected_parts`), the pressing (`Pressing`, `press`, `embed`) and the projection (`project_part`); S4: levelling (`LevelAngle`, `level_angle`, `level_turn`, `turn_layout`, `level`); S4b: the anchor frame carried along the lock's view (`oblique_axes`) and the levelling seen along it (`ViewLevel`, `level_view`; test builds: the measuring variants `s4b_knob`); fixer of S4: how the laid picture shows along any view, for a drag's lock (`Look`, `lock_up`); the `BASE_*` / `ISLAND_*` / `BLUR_*` / `TUKEY_C` / `EMBED_*` / `LEVEL_*` constants (6.5a "Steady wrap", STEADY_WRAP_PLAN 3.3-3.6) |
 | `wrap_steady_tests.rs` | steady wrap E0, S1, S2, S3, S4, S4b | the steady wrap tests and their harness (`steady_*`, ignored `measure_e0_*` / `measure_s1_*` / `measure_s2*` / `measure_s3_*` / `measure_s4_*` / `measure_s4b_*`, `perf_steady_*`; test-only, 9.1) |
 | `doc_stamps.rs` | C4; round 6 A; stickers P3a | stamp/text commands on `Document`, source mip cache, `stamp_at`; round 6: the wrap dispatch of `bake_and_apply`, `ensure_wrap_param`, `stamp_wrap_*`, `stamp_ink_area`; P3a: sticker sources, the styled picture path of every bake (`bake_picture`, `derived_job_picture`), the bake placement at every bake / wrap call site, `job_inputs_current` |
 | `text/mod.rs` | S | `TextSpec` (with `fx: TextFx`), `FontRef`, `TextAlign`, `Outline`, `TextLayout`, `PlacedGlyph`; round 4: `TextFx`, `Gap`, `Warp`, `WarpStyle`, `TextPath`, `PathShape`, `TextFrame`, `RasterQuality`, `TextRaster`, the limits (`GAP_MIN_EM` ... `MAX_STYLED_PIXELS`), `TextSpec::new`/`sanitize_fx`/`floats`/`floats_mut`/`differs_only_in_spacing` (complete + tests) |
@@ -1988,6 +2003,10 @@ impl WrapParam {
     pub fn steady(&self) -> bool;
     pub fn steady_case(&self) -> Option<SteadyCase>;
     pub fn steady_summary(&self) -> Option<String>;
+    /// Fixer of S4 (6.5a "S4b", (c)): for a steady build, the direction (world, unit, perpendicular to `view`) a drag
+    /// pressed along `view` locks as the frame's up seen along its rays, so that its first frame lays the picture as it
+    /// lies now. `None` for a legacy build and where the anchor plane is seen edge-on along `view`.
+    pub fn steady_look(&self, view: Vec3) -> Option<Vec3>;
     pub fn local_of(&self, tri: TriId, bary: [f32; 3]) -> Option<Vec2>;          // surface -> stamp-local (top turn)
     pub fn surface_of(&self, mesh: &MeshData, local: Vec2) -> Option<SurfacePoint>; // stamp-local -> surface (top turn)
     pub fn outline(&self, mesh: &MeshData, half_size: Vec2, samples_per_edge: usize) -> Vec<Vec<SurfacePoint>>;
@@ -3054,6 +3073,7 @@ impl Document {
     pub fn ensure_wrap_param(&mut self, id: StampId) -> Option<WrapStats>;
     pub fn stamp_wrap_stats(&self, id: StampId) -> Option<WrapStats>;                        // from the cache
     pub fn stamp_wrap_steady(&self, id: StampId) -> Option<SteadyInfo>;                      // steady wrap; from the cache
+    pub fn stamp_wrap_look(&self, id: StampId, view: Vec3) -> Option<Vec3>;                   // fixer of S4; steady only, from the cache
     pub fn stamp_wrap_outline(&self, id: StampId, samples_per_edge: usize) -> Vec<Vec<SurfacePoint>>;
     pub fn stamp_wrap_local(&self, id: StampId, tri: TriId, bary: [f32; 3]) -> Option<Vec2>;
     pub fn stamp_wrap_surface(&self, id: StampId, local: Vec2) -> Option<SurfacePoint>;
@@ -5081,6 +5101,21 @@ layout). f64, serial, ascending triangle id.
   The angles near the centre and over the window differ on facets by an amount set by the laid picture's shape (a flat
   picture shows another up on each facet seen at another tilt): no turn changes it, so the levelling serves the mean,
   the user's perceived angle, and the carry keeps exact seeds' centres.
+  (c) **The look (fixer of S4, `wrap_base::Look`, kept by every steady build: `WrapParam::steady_look`).** A steady layout
+  depends on its frame only through the anchor frame (carried along the lock's view onto the anchor plane: fixed by the
+  frame's up seen along the view) and, where the levelling acts, through the levelling. The look keeps the laid
+  layout's anchor up `a0` (the anchor frame's up turned by the layout's turn, so that the unlevelled layout under `a0`
+  is the laid one; `r0 = a0 x nu`) and, for a layout the levelling acts on, per sample of the levelling's grid the
+  stored triangles containing it (`y3` and the orientation-turned normal: `ViewLevel`'s choice along any view; a test
+  checks that it measures exactly as the levelling). `lock_up(v)`: with `a(t) = cos t a0 + sin t r0` the unlevelled
+  layout under `a(t)` is the laid one turned by `t`; the first frame's levelling along `v` turns it by about `-t_R
+  ramp(mu)` (clamped), `mu` the laid picture's mean up on the screen of `v` against `a0`, `t_R` the anchor up whose
+  screen direction is that mean (the mean's direction carried onto the anchor plane along `v`); so `t = clamp(t_R
+  ramp(mu), +-lim) + calib` (0 where the levelling would skip; `t_R` where it zeroes in full, exact; the clamp where it
+  clamps; 0 for an exact seed, several turns or a closed spine) and the answer is `a(t)` seen along `v`. `calib` makes
+  the answer at the layout's own lock view exactly the frame's own anchor up (the ramp, a Newton zeroing stopped short
+  and the screen's non-conformity leave the prediction a few hundredths of a degree off there); 0 without a view.
+  `None` where `|v . nu| < LOCK_MIN_FACING`. A function of the layout: equal on reuse, serial, f64.
 
 
 **Round 8 (`wrap_relax.rs`, a child module of `wrap_param.rs`; plan R8 2-3): the picture lies once, whole and smooth.**
@@ -7837,7 +7872,10 @@ anchor shift (`anchored`) applies after the probe. With the cursor on a small ra
 at the part's foot (C7). *Transform*: the body drag of a **wrapped** stamp (steady or not, D3) is screen-locked: at the
 press `TransformTool::start` takes `Drag::lock = Lock { s, from_right, m }` (`lock_of`: `v0` = the ray through the
 gizmo's centre, `w0 = a - v0 (a . f) / (v0 . f)` of the start frame's up `a`, `s = (w0 . cr, w0 . cu)` normalised; the
-right instead when the up points along the view; `m` from `Document::bake_placement`); each drag frame casts the ray at
+right instead when the up points along the view; `m` from `Document::bake_placement`; fixer of S4: for a steady stamp
+whose layout the cache holds `a` = `Document::stamp_wrap_look(id, v0)` instead, the direction under which the first
+frame lays the picture again as it lies, so a drag after an orbit does not turn the picture at its first frame (D1);
+within `LOOK_SNAP` (sine 1e-5) of the frame's own up, and without a cached layout, the frame's up); each drag frame casts the ray at
 the cursor plus the grab offset, takes the probe's origin and normal (steady) or the hit's (not steady) and returns
 `start.moved_locked(position, normal, cr s.x + cu s.y, ray.dir)` (`moved_locked_right` with `from_right`; a steady
 stamp stores `ray.dir` as its `lock_view`, S4b: each Preview its own, the Final the last frame's); no hit = no
@@ -11346,6 +11384,15 @@ positions with their rays as views, levelled and exact seeds: 1 = 8 threads, reu
 a view. Ignored measurements `measure_check_s4_times`, `measure_check_s4_cadence`, `measure_check_s4_view_change(_detail)`
 (the turn of the laid picture at a drag's first frame under a camera turned since the placement),
 `measure_check_s4_cone_tip_drag`.
+Fixer of S4 (check-S4.md, "Fixer"): `fix_s4_first_frame_under_a_turned_camera_keeps_the_picture` (a steady stamp laid
+under E0's camera and pressed at the same point under the camera orbited by 10-45 degrees: the first frame with the
+re-based lock (`rebased_lock`, the app's `lock_of`) turns the laid picture's centre and mean up by at most the measured
+limits x 1.15 on the faceted ball, icosphere, control, rough field, cube edge and two 8 : 1 strips; the frame's-up lock at
+least 1.5 x them where the table says), `fix_s4_the_look_is_the_frames_up_under_the_same_view` (every fourth position of
+E0's drags: under the laid view the re-based lock is the frame's up bit for bit), `fix_s4_the_look_measures_like_the_levelling`
+(the look's mean against the frame's up equals the levelling's own measure after its turn, 78 layouts); ignored
+`measure_fix_s4_detail` (per position: the same view, and under an orbit the frame's up / re-based / re-based at the
+start's own origin and normal).
 
 ### 9.2 `wte_app` tests
 
@@ -11355,7 +11402,9 @@ degrees, steady and legacy: the frame's screen angle within 0.1 degree, one entr
 gizmo within 3 px where the centre is kept; the old rule turns >= 0.2 degree on the same rays),
 `a_projected_drag_is_unchanged` (24 frames equal `moved_to` bit for bit), S4b's
 `a_steady_drag_stores_its_view_and_undo_restores_it` (the last frame's ray is a steady stamp's `lock_view`, a legacy one
-gets none; undo / redo restore the placements with their views), check:S4's `control_sweep::panel_tests::the_steady_checkbox_drops_the_lock_view`
+gets none; undo / redo restore the placements with their views), the fixer of S4's `a_steady_drag_after_an_orbit_keeps_the_picture`
+(dragged once under camera A, then a one-frame drag after an orbit of 0.6 rad: with the layout in the cache the frame
+turns and the picture does not; without it the picture turns; under camera A again the frame keeps its screen angle), check:S4's `control_sweep::panel_tests::the_steady_checkbox_drops_the_lock_view`
 (unticking drops the view in the same entry, Wrap -> Project keeps it, Project -> Wrap with the tools' setting off drops
 it; the session's placement equals a reloaded file's at every step; undo restores it), `a_drag_over_an_antenna_centres_on_its_foot`
 (the cursor on the rod's tip and side: the centre within 1.5 r of the axis on the dome; the gizmo's distance from the

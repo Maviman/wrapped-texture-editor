@@ -49,7 +49,8 @@ struct Drag {
 #[derive(Copy, Clone, Debug)]
 struct Lock {
     /// The start frame's up (`from_right`: its right) as seen along the press ray, as a unit direction in the camera's
-    /// (right, up) plane.
+    /// (right, up) plane; for a steady stamp whose layout the cache holds, the up that keeps the laid picture as it lies
+    /// (fixer of S4, `lock_of`).
     s: egui::Vec2,
     from_right: bool,
     /// The smaller half size of the stamp's bake placement (the footprint probe's `m`; steady stamps).
@@ -60,6 +61,16 @@ struct Lock {
 /// `(cr, cu, f)` the camera's basis and `v0` the ray through the gizmo's centre, the start frame's up `a` seen along
 /// `v0` is `w0 = a - v0 (a . f) / (v0 . f)` (a vector in the camera plane), `s = (w0 . cr, w0 . cu)` normalised; when
 /// the up points along the view (`|s| < 1e-4`) the right is locked instead. `None` for any other placement or view.
+///
+/// Fixer of S4 (check-S4 finding 1; D1: "turning the camera between drags does not turn it"): a steady stamp's layout
+/// depends on the view its lock was made along (S4b: carried and levelled along `lock_view`), and the drag's first frame
+/// stores `v0`'s successor as the new view. Pressed under another camera, the frame's up would re-level the picture along
+/// the new view and turn it on the screen at that frame. So for a steady stamp whose parameterization the cache holds
+/// the lock takes `a` = the direction under which the laid picture lies again as it lies now
+/// (`Document::stamp_wrap_look`, the laid picture's look along `v0`); the frame turns at the first frame, the picture
+/// does not, and both then keep that screen angle for the rest of the drag. Within `LOOK_SNAP` of the frame's own up
+/// (pressed along the view it was laid along, e.g. a drag after a drag) the frame's up is kept bit for bit; without a
+/// cached layout (a pending bake) the frame's up as before.
 fn lock_of(state: &AppState, xf: &ViewXform, id: StampId, placement: &Placement, center: egui::Pos2) -> Option<Lock> {
     let Placement::Projected(p) = placement else { return None };
     if !xf.is_3d || p.mode != SurfaceMode::Wrap {
@@ -84,12 +95,30 @@ fn lock_of(state: &AppState, xf: &ViewXform, id: StampId, placement: &Placement,
     if !len.is_finite() || len < 1e-4 {
         return None;
     }
+    let (mut s, mut from_right) = (s.normalized(), from_right);
+    if p.steady
+        && let Some(a) = state.doc().and_then(|d| d.stamp_wrap_look(id, v0))
+    {
+        let t = on_screen(a);
+        let tl = t.length();
+        if tl.is_finite() && tl >= 1e-4 {
+            let t = t / tl;
+            let same = !from_right && s.dot(t) > 0.0 && (s.x * t.y - s.y * t.x).abs() <= LOOK_SNAP;
+            if !same {
+                (s, from_right) = (t, false);
+            }
+        }
+    }
     let bake = match state.doc().and_then(|d| d.bake_placement(id)) {
         Some(Placement::Projected(b)) => b,
         _ => *p,
     };
-    Some(Lock { s: s.normalized(), from_right, m: bake.half_size.x.abs().min(bake.half_size.y.abs()) })
+    Some(Lock { s, from_right, m: bake.half_size.x.abs().min(bake.half_size.y.abs()) })
 }
+
+/// Fixer of S4 (`lock_of`): the laid picture's look along the press ray within this (the sine of the angle) of the
+/// frame's own up keeps the frame's up (about 6e-4 degree: rounding of the same view).
+const LOOK_SNAP: f32 = 1e-5;
 
 /// Steady wrap (STEADY_WRAP_PLAN 3.1): a wrapped stamp's body drag frame under the screen lock: the surface point and
 /// normal under the ray (a steady stamp: the footprint probe's, `steady_frame`; else the hit's), the frame
@@ -1256,6 +1285,101 @@ mod tests {
             assert_eq!(placement(&state, id), Placement::Projected(end), "steady {steady}: redo the dragged one");
         }
     }
+
+    /// The laid picture of wrapped stamp `id` as seen in `xf` (its parameterization made first when the cache has none):
+    /// the screen direction (degrees clockwise from up) from the surface point of a picture point to that of the point
+    /// 0.05 hh above it, at the centre and as the circular mean over a grid (0.05 hw apart) within 0.5 hw of it.
+    fn picture_look(state: &mut AppState, id: StampId, xf: &ViewXform) -> (f32, f32) {
+        state.doc_mut().unwrap().ensure_wrap_param(id).expect("a parameterization");
+        let doc = state.doc().unwrap();
+        let Placement::Projected(p) = doc.stamp(id).unwrap().placement else { panic!("projected") };
+        let (hw, hh) = (p.half_size.x.abs(), p.half_size.y.abs());
+        let dir = |s: Vec2| -> Option<f32> {
+            let a = xf.world_to_screen(doc.stamp_wrap_surface(id, s)?.position)?;
+            let b = xf.world_to_screen(doc.stamp_wrap_surface(id, s + Vec2::new(0.0, 0.05 * hh))?.position)?;
+            let d = b - a;
+            (d.length() > 1e-4).then(|| d.x.atan2(-d.y).to_degrees())
+        };
+        let centre = dir(Vec2::ZERO).expect("the centre is on the surface");
+        let (mut s, mut c) = (0.0f64, 0.0f64);
+        for j in -10..=10 {
+            for i in -10..=10 {
+                let q = Vec2::new(i as f32, j as f32) * (0.05 * hw);
+                if q.length() <= 0.5 * hw
+                    && let Some(a) = dir(q)
+                {
+                    s += f64::from(a.to_radians()).sin();
+                    c += f64::from(a.to_radians()).cos();
+                }
+            }
+        }
+        (centre, s.atan2(c).to_degrees() as f32)
+    }
+
+    /// Fixer of S4 (check-S4 finding 1; D1: "turning the camera between drags does not turn it"): a steady stamp dragged
+    /// once under camera A (so it has a view) and then dragged by one frame of 2 px under the camera orbited by 0.6 rad
+    /// (and 0.3 up): with its layout in the cache at the press (as in the app, where the selected stamp's bake brings it)
+    /// the lock takes the laid picture's look along the press ray (`Document::stamp_wrap_look`): the frame turns on the
+    /// screen, the picture does not (within `limit`); without it (the frame's up, S4b as checked) the picture turns by
+    /// more. Under camera A again, with the cache, the press keeps the frame's up exactly (a drag after a drag).
+    #[test]
+    fn a_steady_drag_after_an_orbit_keeps_the_picture() {
+        let mut turns = Vec::new();
+        for (orbit, cached) in [(0.0f32, true), (0.6, true), (0.6, false)] {
+            let doc = wte_core::testutil::doc_from_raw(samples::faceted(&samples::uv_sphere(8, 6, 1.0)), 256);
+            let (mut state, id, xf_a) = wrapped_on(doc, 0.2, 0.15, (0.40, 0.38), 0.25, 0.0, true);
+            let first = locked_run(&mut state, id, &xf_a, 6, &|t: f32| egui::vec2(40.0 * t, 25.0 * t));
+            assert_eq!(first.entries, 1);
+            let session = state.session.as_mut().unwrap();
+            session.camera.yaw += orbit;
+            session.camera.pitch += 0.5 * orbit;
+            let xf = xf_3d(&mut state);
+            let Placement::Projected(start) = placement(&state, id) else { panic!("projected") };
+            assert!(start.lock_view.is_some(), "the first drag stored a view");
+            let shape = gizmo::gizmo_shape(&Placement::Projected(start), &xf).expect("the gizmo in view");
+            let v0 = xf.camera.ray(shape.center, xf.rect, xf.scene_radius).dir;
+            if !cached {
+                // The first drag's Final left its layout in the cache: hiding and showing the model drops it.
+                let doc = state.doc_mut().unwrap();
+                doc.set_hidden_objects(&[true]).unwrap();
+                doc.set_hidden_objects(&[false]).unwrap();
+            }
+            let before = cached.then(|| picture_look(&mut state, id, &xf));
+            assert_eq!(state.doc().unwrap().stamp_wrap_look(id, v0).is_some(), cached, "orbit {orbit}: the cache holds the layout: {cached}");
+            let frame0 = screen_up_deg(&xf, &start, v0);
+            let mut tools = ToolController::new();
+            let press = pointer(&state, &xf, shape.center, egui::Modifiers::NONE);
+            tools.press(&mut state, &xf, &press, egui::PointerButton::Primary);
+            let to = shape.center + egui::vec2(2.0, 0.0);
+            let p = pointer(&state, &xf, to, egui::Modifiers::NONE);
+            tools.drag(&mut state, &xf, &p);
+            tools.release(&mut state, &xf, &p);
+            let Placement::Projected(end) = placement(&state, id) else { panic!("projected") };
+            assert_ne!(end, start, "orbit {orbit}: the frame moved the stamp");
+            let frame = deg_apart(screen_up_deg(&xf, &end, xf.camera.ray(to, xf.rect, xf.scene_radius).dir), frame0);
+            let after = picture_look(&mut state, id, &xf);
+            let before = before.unwrap_or_else(|| {
+                state.doc_mut().unwrap().undo().expect("the drag's entry");
+                let b = picture_look(&mut state, id, &xf);
+                state.doc_mut().unwrap().redo().expect("the drag's entry");
+                b
+            });
+            let (centre, mean) = (deg_apart(after.0, before.0), deg_apart(after.1, before.1));
+            eprintln!("fixer S4: orbit {orbit} rad, layout cached {cached}: the frame turned {frame:.4} deg, the picture's centre {centre:.3}, mean up {mean:.3}");
+            turns.push((frame, centre, mean));
+        }
+        let (same, fixed, old) = (turns[0], turns[1], turns[2]);
+        assert!(same.0 <= 1e-3, "under the laid view the press keeps the frame's up: the frame turned {}", same.0);
+        let (lc, lm) = FIX_S4_APP_LIMITS;
+        assert!(fixed.1 <= lc && fixed.2 <= lm, "after the orbit the picture turned {} / {} with the re-based lock (limits {lc} / {lm})", fixed.1, fixed.2);
+        assert!(fixed.0 >= 1.0, "the re-based lock turns the frame: {}", fixed.0);
+        assert!(old.1 >= 1.5 * lc && old.2 >= 1.5 * lm, "without the layout the frame's up turns the picture by only {} / {}", old.1, old.2);
+    }
+
+    /// Fixer of S4: the limits of `a_steady_drag_after_an_orbit_keeps_the_picture` (degrees: centre, mean up), the
+    /// measured 0.000 / 4.240 x 1.15 rounded up to 0.1 (the centre at least 0.1); the frame's up (no cached layout) turned
+    /// the picture 9.892 / 16.239 there. The 2-px move alone (camera A) turns the mean up by 0.366.
+    const FIX_S4_APP_LIMITS: (f32, f32) = (0.1, 4.9);
 
     /// Steady wrap S1 (`a_projected_drag_is_unchanged`, hard rule 1): 24 frames of a Project stamp's body drag give
     /// `start.moved_to(hit.position, hit.normal)` bit for bit (origin, rotation and every flag; the depth is re-fitted

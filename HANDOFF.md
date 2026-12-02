@@ -435,6 +435,14 @@ with an antenna). Decisions D1-D12 in section 6; design `docs/notes/wraplock/`; 
   centre (mean up 5.4 / 9.2 / 16.6 / 22.4) on the rough field for a 10 / 20 / 30 / 45-degree orbit (S4: at most 1.1;
   old path: 0), 2-10 on the coarse balls (S4 similar, from the probe). Cone tips: the view levelling's mean is
   ill-defined there and `level_deg` jumps up to 23 degrees between drag positions (minor).
+- **Fixer of S4** (check-S4.md, "Fixer"; D1 "turning the camera between drags does not turn it"): the press of a steady
+  stamp whose layout the cache holds locks the direction under which the first frame lays the picture again as it lies
+  (`Document::stamp_wrap_look`), not the frame's up: the frame turns at the first frame, the picture does not (rough
+  field, 45-degree orbit: 16.9 / 22.4 -> 1.9 / 1.4 degrees, centre / mean up; second-order remainders up to 3.7 / 5.8 on
+  the faceted 8 x 6 ball). Under the laid view the frame's up bit for bit; layout, levelling, legacy and Project
+  unchanged. A deviation from plan 3.1's lock for steady stamps, for the main session to confirm. Cone tips (finding 2)
+  stay open: the suggested resultant-length fade was built, measured and removed (a cone tip's resultant, 0.90-0.98, is
+  a cube corner's, 0.89; the jumps lie between never-turned exact seeds and relaxed layouts clamped at 15 degrees).
 
 ### 5.1 Round 8 (branch `round8-wip`) — failed its gate, kept for a round 9
 

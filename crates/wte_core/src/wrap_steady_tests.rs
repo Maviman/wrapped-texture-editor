@@ -8098,3 +8098,266 @@ fn measure_check_s4_view_change_detail() {
         }
     }
 }
+
+// ----- Fixer of S4 (check-S4 finding 1): the re-based lock -----
+
+/// Fixer of S4: a drag's lock as `TransformTool::start` takes it for a steady stamp `placed` (the app's `lock_of`): the
+/// laid picture's look along the press ray `v0` when its layout `w` is at hand (`WrapParam::steady_look`; within the
+/// app's `LOOK_SNAP`, 1e-5, of the frame's own up the frame's up), else the frame's up (`lock_of`, plan 3.1).
+pub(crate) fn rebased_lock(placed: &Projector, w: Option<&WrapParam>, v0: Vec3, cam: &Cam) -> (Vec3, bool) {
+    let (s1, from_right) = lock_of(placed, v0, cam);
+    let Some(a) = w.filter(|_| placed.steady).and_then(|w| w.steady_look(v0)) else { return (s1, from_right) };
+    let f = cam.forward;
+    let w0 = a - v0 * (a.dot(f) / v0.dot(f));
+    let t = Vec2::new(w0.dot(cam.right), w0.dot(cam.up));
+    if t.length().is_nan() || t.length() < 1e-4 {
+        return (s1, from_right);
+    }
+    let t = t.normalize();
+    let s = Vec2::new(s1.dot(cam.right), s1.dot(cam.up));
+    if !from_right && s.dot(t) > 0.0 && s.perp_dot(t).abs() <= 1e-5 {
+        return (s1, from_right);
+    }
+    (cam.right * t.x + cam.up * t.y, false)
+}
+
+/// Fixer of S4: the laid picture's look on `cam`'s screen: its up at the centre (`surface_angle`) and its mean up
+/// (`mean_angles`), degrees clockwise from screen up.
+fn look_on(model: &Model, w: &WrapParam, half: Vec2, cam: &Cam) -> Option<(f32, f32)> {
+    Some((surface_angle(&model.mesh, w, half.y.abs(), Vec2::ZERO, cam)?, mean_angles(&model.mesh, w, half, cam).0?))
+}
+
+/// Fixer of S4: the camera of E0's drag case `cam` orbited by `turn` degrees (about y, and half of it about x), as the
+/// check's `measure_check_s4_view_change_detail` turns it.
+fn orbited(cam: &Cam, turn: f32) -> Cam {
+    let q = glam::Quat::from_rotation_y(turn.to_radians()) * glam::Quat::from_rotation_x(-0.5 * turn.to_radians());
+    Cam::looking(q * cam.forward, Vec3::Y)
+}
+
+/// Fixer of S4: per E0 drag fixture and camera orbit, the turn of the laid picture (centre, mean up; degrees on the new
+/// camera's screen, max over every fourth drag position) at the first frame of a drag pressed at the same point under
+/// the orbited camera: with the frame's up as the lock (S4b as checked: `[0]`) and with the re-based lock (`[1]`); the
+/// presses measured and how many of them the re-base changed. The picture's half size `half`.
+fn first_frame_turns(case: &DragCase, half: Vec2, turn: f32) -> ([[f32; 2]; 2], usize, usize) {
+    let src = cells();
+    let model = Model::new(case.raw.clone(), 256);
+    let hits = drag_line(&|r| cast(&model, r), &case.cam, case.from, case.to, 48);
+    let m = half.x.min(half.y);
+    let cam_b = orbited(&case.cam, turn);
+    let mut worst = [[0.0f32; 2]; 2];
+    let (mut n, mut rebased) = (0, 0);
+    for k in (0..hits.len()).step_by(4) {
+        let (start, _) = steady_start(&model, &case.cam, &hits[k].0, half, WrapOptions::default());
+        let placed = viewed(start, hits[k].0.dir);
+        let Some(w0) = model.param(&src, &placed) else { continue };
+        let ray_b = cam_b.ray_through(start.origin, 10.0);
+        if cast(&model, &ray_b).is_none_or(|h| h.position.distance(start.origin) > 0.05 * m) {
+            continue;
+        }
+        let Some(before) = look_on(&model, &w0, half, &cam_b) else { continue };
+        let old = lock_of(&placed, ray_b.dir, &cam_b);
+        let new = rebased_lock(&placed, Some(&w0), ray_b.dir, &cam_b);
+        rebased += usize::from(new != old);
+        n += 1;
+        for (i, lock) in [old, new].into_iter().enumerate() {
+            let Some(moved) = steady_frame_at(&model, &cam_b, &placed, lock, &ray_b, m) else { continue };
+            let Some(w1) = model.param(&src, &viewed(moved, ray_b.dir)) else { continue };
+            let Some(after) = look_on(&model, &w1, half, &cam_b) else { continue };
+            worst[i][0] = worst[i][0].max(wrap_deg(after.0 - before.0).abs());
+            worst[i][1] = worst[i][1].max(wrap_deg(after.1 - before.1).abs());
+        }
+    }
+    (worst, n, rebased)
+}
+
+/// Fixer of S4 (check-S4 finding 1; D1: "turning the camera between drags does not turn it"): a steady stamp laid under
+/// one camera (its view the click ray) and dragged after the camera was orbited by 10, 20, 30 and 45 degrees: at the
+/// drag's first frame (the same point, the new ray stored as the view, the layout carried and levelled along it) the
+/// laid picture's centre and mean up turn on the new screen by at most the limits `FIX_S4_LIMITS` with the re-based lock
+/// (the laid picture's look along the press ray, `WrapParam::steady_look`); with the frame's up as the lock (S4b as
+/// checked) the picture turns by at least 1.5 x them where the table says so (the check measured 4.5-16.9 / 5.4-22.4
+/// on the rough field). The rest is second order: the re-based frame turns the frame-aligned footprint, spine and
+/// relaxed rectangle against the surface (and on a coarse ball can switch a seed between exact and relaxed). E0's drag
+/// fixtures without the corner (geometric) and the smooth 8 x 6 ball (a variant of the faceted one), and 8 : 1 strips on
+/// the rough field and the faceted icosphere (the levelling's clamp of about 3.8 degrees).
+#[test]
+fn fix_s4_first_frame_under_a_turned_camera_keeps_the_picture() {
+    let mut fails = Vec::new();
+    println!("| fixture | orbit | frame's up: centre / mean up | re-based: centre / mean up | presses (re-based) |");
+    println!("|---|---|---|---|---|");
+    let cases = drag_cases();
+    for (row, &(name, strip, lc, lm, old_c, old_m)) in FIX_S4_LIMITS.iter().enumerate() {
+        let case = cases.iter().find(|c| c.name == name).expect("a drag case");
+        let half = if strip { Vec2::new(case.half.x, case.half.x / 8.0) } else { case.half };
+        let what = if strip { format!("{name}, 8 : 1 strip") } else { name.to_owned() };
+        let mut old_max = [0.0f32; 2];
+        for turn in [10.0f32, 20.0, 30.0, 45.0] {
+            let (w, n, rebased) = first_frame_turns(case, half, turn);
+            println!("| {what} | {turn} | {:.2} / {:.2} | {:.3} / {:.3} | {n} ({rebased}) |", w[0][0], w[0][1], w[1][0], w[1][1]);
+            assert!(n >= 6, "{what}, {turn}: only {n} presses");
+            if w[1][0] > lc || w[1][1] > lm {
+                fails.push(format!("{what}, orbit {turn}: the picture turned {} / {} (limits {lc} / {lm})", w[1][0], w[1][1]));
+            }
+            old_max = [old_max[0].max(w[0][0]), old_max[1].max(w[0][1])];
+        }
+        println!("{what} (row {row}): the frame's-up lock at most {:.2} / {:.2}", old_max[0], old_max[1]);
+        if (old_c && old_max[0] < 1.5 * lc) || (old_m && old_max[1] < 1.5 * lm) {
+            fails.push(format!("{what}: the frame's-up lock turns only {old_max:?}, under 1.5 x the limits {lc} / {lm}"));
+        }
+    }
+    assert!(fails.is_empty(), "{fails:#?}");
+}
+
+/// Fixer of S4: the rows of `fix_s4_first_frame_under_a_turned_camera_keeps_the_picture`: E0 drag case, 8 : 1 strip,
+/// the limits (centre, mean up; degrees: the re-based lock's largest turn over the four orbits x 1.15, rounded up to
+/// 0.1, as the main session's S4b rule) and whether the frame's-up lock (S4b as checked) must turn at least 1.5 x the
+/// limit there (where it does; elsewhere the row only bounds the re-based lock: the control ball, whose frame's-up turn
+/// is under 1 degree, and two rows a little under 1.5 x). Measured (check-S4.md, the fixer's section): re-based / frame's
+/// up 3.66 / 9.61 and 5.80 / 10.02 on the faceted ball, 3.43 / 8.76 and 3.23 / 6.87 on the icosphere, 0.77 / 0.77 and
+/// 0.93 / 0.93 on the control (one grazing press falls back to the frame's up), 1.92 / 16.91 and 1.44 / 22.41 on the
+/// rough field, 0.001 / 0.63 and 0.000 / 0.30 across the cube edge, 4.87 / 21.88 and 3.30 / 22.32 for the strip on the
+/// rough field, 3.18 / 5.53 and 2.60 / 7.42 for the strip on the icosphere.
+const FIX_S4_LIMITS: [(&str, bool, f32, f32, bool, bool); 7] = [
+    ("faceted uv_sphere(8, 6)", false, 4.3, 6.7, true, false),
+    ("faceted icosphere", false, 4.0, 3.8, true, true),
+    ("control uv_sphere(64, 32)", false, 0.9, 1.1, false, false),
+    ("rough_field(24, 0.35, 7)", false, 2.3, 1.7, true, true),
+    ("seam_cube(1.5) across an edge", false, 0.1, 0.1, true, true),
+    ("rough_field(24, 0.35, 7)", true, 5.7, 3.8, true, true),
+    ("faceted icosphere", true, 3.7, 3.0, false, true),
+];
+
+/// Fixer of S4: under the camera a steady stamp was laid along (its view the press ray: a drag after a click or after a
+/// drag), the re-based lock is the frame's up (snapped within 1e-5, else within `FIX_S4_SAME_VIEW`): drags under one
+/// camera, and with them every number of the drag table, are as before. Every fourth position of E0's drag lines, as the
+/// drag tests place them (the probe and the frame's-up lock from the first position, the ray as the view).
+#[test]
+fn fix_s4_the_look_is_the_frames_up_under_the_same_view() {
+    let src = cells();
+    for case in drag_cases() {
+        let model = Model::new(case.raw.clone(), 256);
+        let hits = drag_line(&|r| cast(&model, r), &case.cam, case.from, case.to, 48);
+        let (start, lock) = steady_start(&model, &case.cam, &hits[0].0, case.half, WrapOptions::default());
+        let m = case.half.x.min(case.half.y);
+        let (mut worst, mut snapped, mut n) = (0.0f32, 0, 0);
+        for (ray, _) in hits.iter().step_by(4) {
+            let Some(p) = steady_frame_at(&model, &case.cam, &start, lock, ray, m) else { continue };
+            let placed = viewed(p, ray.dir);
+            let Some(w) = model.param(&src, &placed) else { continue };
+            let (s1, _) = lock_of(&placed, ray.dir, &case.cam);
+            let (s, _) = rebased_lock(&placed, Some(&w), ray.dir, &case.cam);
+            n += 1;
+            snapped += usize::from(s == s1);
+            let d = wrap_deg((s.dot(case.cam.right).atan2(s.dot(case.cam.up)) - s1.dot(case.cam.right).atan2(s1.dot(case.cam.up))).to_degrees()).abs();
+            worst = worst.max(d);
+        }
+        println!("{}: {n} presses under the laid view, {snapped} kept the frame's up exactly, the largest difference {worst:.5} deg", case.name);
+        assert!(worst <= FIX_S4_SAME_VIEW, "{}: the re-based lock differs by {worst} degrees under the laid view", case.name);
+    }
+}
+
+/// Fixer of S4: the tolerance of `fix_s4_the_look_is_the_frames_up_under_the_same_view` (degrees): none, the look is
+/// calibrated at the layout's own view (`Look::calib`), so every press there keeps the frame's up bit for bit.
+const FIX_S4_SAME_VIEW: f32 = 0.0;
+
+/// Fixer of S4 (the look's measure is the levelling's): for steady stamps with the lock's view along E0's drag lines on
+/// the relaxed fixtures, turned by hand by 0 and -+5 degrees first, the look's mean of the laid layout against the
+/// frame's up (`Look::mean_against`) equals the levelling's own measure after its turn (`level_knob`'s record): the same
+/// samples, triangles and weights.
+#[test]
+fn fix_s4_the_look_measures_like_the_levelling() {
+    let src = cells();
+    let mut compared = 0;
+    for case in drag_cases().into_iter().filter(|c| matches!(c.name, "faceted uv_sphere(8, 6)" | "faceted icosphere" | "control uv_sphere(64, 32)" | "rough_field(24, 0.35, 7)")) {
+        let model = Model::new(case.raw.clone(), 256);
+        let hits = drag_line(&|r| cast(&model, r), &case.cam, case.from, case.to, 48);
+        let (start, lock) = steady_start(&model, &case.cam, &hits[0].0, case.half, WrapOptions::default());
+        let m = case.half.x.min(case.half.y);
+        for (ray, _) in hits.iter().step_by(6) {
+            let Some(p) = steady_frame_at(&model, &case.cam, &start, lock, ray, m) else { continue };
+            let p = viewed(p, (ray.dir + case.cam.up * 0.2).normalize());
+            for pre in [0.0f64, 5.0, -5.0] {
+                let (w, rec) = turned_by_hand(&model, &src, &p, pre);
+                let (Some(w), Some((_, _, after))) = (w, rec) else { continue };
+                let look = w.look().expect("a steady build has a look");
+                let (right, up, _) = p.axes();
+                let v = p.lock_view.unwrap().as_dvec3().normalize();
+                let got = look.mean_against(v, right.as_dvec3(), up.as_dvec3()).expect("a screen");
+                assert!(
+                    (got.phi - after.phi).abs() <= 1e-12 && got.count == after.count && (got.weight - after.weight).abs() <= 1e-12 * after.weight,
+                    "{}, {pre:+}: the look measures {got:?}, the levelling {after:?}",
+                    case.name
+                );
+                compared += 1;
+            }
+        }
+    }
+    println!("{compared} levelled layouts compared");
+    assert!(compared >= 30, "only {compared} levelled layouts");
+}
+
+
+/// Fixer of S4 measurement: the detail behind the fixer's tests. (a) Under the laid view, per position whose re-based
+/// lock differs from the frame's up: the layout's `level_deg`, the levelling's measure and the difference. (c) Under an
+/// orbited camera: the first frame's turn with the frame's up, the re-based lock, and the re-based
+/// lock at the start's own origin and normal (no footprint probe under the new camera). Serial:
+/// `cargo test -p wte_core --lib measure_fix_s4_detail -- --ignored --nocapture --test-threads=1`.
+#[test]
+#[ignore = "fixer of S4 measurement"]
+fn measure_fix_s4_detail() {
+    let src = cells();
+    println!("(a) under the laid view");
+    for case in drag_cases() {
+        let model = Model::new(case.raw.clone(), 256);
+        let hits = drag_line(&|r| cast(&model, r), &case.cam, case.from, case.to, 48);
+        let (start, lock) = steady_start(&model, &case.cam, &hits[0].0, case.half, WrapOptions::default());
+        let m = case.half.x.min(case.half.y);
+        for (k, (ray, _)) in hits.iter().enumerate().step_by(4) {
+            let Some(p) = steady_frame_at(&model, &case.cam, &start, lock, ray, m) else { continue };
+            let placed = viewed(p, ray.dir);
+            let _ = level_knob::take();
+            let Some(w) = model.param(&src, &placed) else { continue };
+            let rec = level_knob::take();
+            let (s1, _) = lock_of(&placed, ray.dir, &case.cam);
+            let (s, _) = rebased_lock(&placed, Some(&w), ray.dir, &case.cam);
+            if s != s1 {
+                let d = wrap_deg((s.dot(case.cam.right).atan2(s.dot(case.cam.up)) - s1.dot(case.cam.right).atan2(s1.dot(case.cam.up))).to_degrees());
+                let r = rec.map(|(b, t, a)| format!("before phi {:.4} deg, turn {:.4}, after phi {:.6}", b.phi.to_degrees(), t.to_degrees(), a.phi.to_degrees()));
+                println!("  {} position {k}: relaxed {}, level_deg {:.4}, re-based differs by {d:+.5} deg; {r:?}", case.name, w.stats().relaxed, w.steady_info().level_deg);
+            }
+        }
+    }
+    println!("(c) under an orbited camera: frame's up / re-based / re-based at the start's origin and normal (centre, mean up)");
+    for case in drag_cases().into_iter().filter(|c| !c.name.starts_with("smooth") && c.name != "seam_cube(1.5) round a corner") {
+        let model = Model::new(case.raw.clone(), 256);
+        let hits = drag_line(&|r| cast(&model, r), &case.cam, case.from, case.to, 48);
+        let m = case.half.x.min(case.half.y);
+        for turn in [20.0f32, 45.0] {
+            let cam_b = orbited(&case.cam, turn);
+            for k in (0..hits.len()).step_by(4) {
+                let (start, _) = steady_start(&model, &case.cam, &hits[k].0, case.half, WrapOptions::default());
+                let placed = viewed(start, hits[k].0.dir);
+                let Some(w0) = model.param(&src, &placed) else { continue };
+                let ray_b = cam_b.ray_through(start.origin, 10.0);
+                if cast(&model, &ray_b).is_none_or(|h| h.position.distance(start.origin) > 0.05 * m) {
+                    continue;
+                }
+                let Some(before) = look_on(&model, &w0, case.half, &cam_b) else { continue };
+                let old = lock_of(&placed, ray_b.dir, &cam_b);
+                let new = rebased_lock(&placed, Some(&w0), ray_b.dir, &cam_b);
+                let probe = crate::footprint::footprint_probe_by(&|r: &Ray| cast(&model, r), &ray_b, cam_b.right, cam_b.up, m);
+                let shift = probe.map_or(f32::NAN, |q| q.origin.distance(start.origin) / m);
+                let tilt = probe.map_or(f32::NAN, |q| q.normal.angle_between(start.axes().2).to_degrees());
+                let mut cols = Vec::new();
+                for (i, lock) in [old, new, new].into_iter().enumerate() {
+                    let moved = if i == 2 { locked(&placed, start.origin, start.axes().2, lock, ray_b.dir) } else { steady_frame_at(&model, &cam_b, &placed, lock, &ray_b, m) };
+                    let Some(moved) = moved else { continue };
+                    let Some(w1) = model.param(&src, &viewed(moved, ray_b.dir)) else { continue };
+                    let Some(after) = look_on(&model, &w1, case.half, &cam_b) else { continue };
+                    cols.push(format!("{:+.2} / {:+.2}", wrap_deg(after.0 - before.0), wrap_deg(after.1 - before.1)));
+                }
+                println!("  {} orbit {turn} position {k}: {} (relaxed {}, level_deg {:.2}; the probe under the new camera: origin {shift:.3} m away, normal {tilt:.2} deg off)", case.name, cols.join(" | "), w0.stats().relaxed, w0.steady_info().level_deg);
+            }
+        }
+    }
+}

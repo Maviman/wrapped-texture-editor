@@ -472,6 +472,13 @@ with an antenna). Decisions D1-D12 in section 6; design `docs/notes/wraplock/`; 
   with the view (0.76 against at least 0.85). Options for the main session are in check-S6.md. The checker also made
   the scenario assert what ARCHITECTURE says it does (the ring's centre at the origin, the text's island, one entry for
   the ring's placement) and broke the lock and the hole offset on purpose to see `wrap_steady` go red.
+- **Fixer of S6** (check-S6.md "Fixer"; verdict still fail, finding 1 is the main session's): on noisy400 the view's
+  carry onto a steep facet seen obliquely turns the seed 20-45 degrees, the levelling clamps at every turn and the
+  picture stays turned on the screen by 6-34 degrees (the user's complaint, not only a metric); the coverage drop is
+  that clamped turn. high_poly_sphere's seams jump with the turn with and without the view (S3's converged relaxation
+  on spikes; the angle is right there). Measured for the choice: the check's (b) (shortest arc, view levelling: noisy400
+  within 4 degrees at 8 of 9 turns) and (d) (lay again when clamped: erratic on noisy400). Red reproduction
+  `steady_view_keeps_a_picture_upright_on_a_noisy_field` (ignored until the choice). No production behaviour changed.
 
 ### 5.1 Round 8 (branch `round8-wip`) — failed its gate, kept for a round 9
 

@@ -235,3 +235,145 @@ production code changed.
   loaded); run again alone it is ok and its step (10) lines equal the builder's.
 - Identity sweeps (above): legacy and steady 305 / 305 equal to the builder's (run with 5361e08's exe; the fix changes
   only `wrap_steady`).
+
+## Fixer (2026-12-02): the check's open items
+
+Fixer of S6 on 925613c, same rules and target directory as the check (`<scratchpad>\cargo-target\s1`; the machine was
+idle this time). Raw outputs: `target\wraplock\fixer-s6\` (`mechanism.txt`, `noisy_field.txt`, `reseed.txt`,
+`test_workspace.txt`, `clippy.txt`, `build_release.txt`, `wrap_steady\`).
+
+### Verdict as a checker: **fail, unchanged** (finding 1 stays with the main session; nothing else was open to fix)
+
+| Item | What the fixer did |
+|---|---|
+| Finding 1 (17-model sweep, major) | **Not fixed**: it is the S3 / S4b design the main session decided, and every option changes S4b's frozen drag limits. Measured the mechanism (below), added a fast red reproduction (ignored), measured the check's option (b) and a fourth option (d). No production behaviour changed (one `#[cfg(test)]` knob, inert by default, not in the release exe). |
+| Findings 2-4 (minor) | Fixed by the check; its asserts pass in this run (`wrap_steady` ok, below). |
+| Observation 5 (the ball's mean up step 6.19 against 6.4) | Not a defect: the scenario is deterministic (the check's three reps and this run identical); the 3 % margin holds for this path and camera only. Nothing to fix. |
+| Observation 6 (Rotation -105.0 near the pole) | Out of scope: plan D9 ("The Rotation number in the panel is left as it is"); the user may notice it in hand test 27. |
+| Carried items: hand tests 26-29; telling the user about facets; confirming the S4 fixer's lock deviation; check-S4 finding 2 (a cone tip's levelling jumps) | The user's and the main session's; nothing a fixer can do. For check-S4 finding 2: option (d) below would also change the cone tip, whose relaxed positions are the ones clamped at -+15. |
+
+### Finding 1: the mechanism (`measure_fixer_s6_view_mechanism`, `mechanism.txt`)
+
+The sweep's own placement of each model (Jump off), turned by -8 .. 8 degrees in steps of 2, laid steady without and
+with the click's view; per turn the anchor facet under the origin, the levelling's record (`level_knob`: mean angle
+before / turn / after, degrees) and the same layout with the levelling switched off ("unturned").
+
+**noisy400** (400 x 400 unit cells, heights within -+0.5): the anchor facet is tilted 24.6 degrees from `out` and faces
+the view at 0.557 only (56 degrees); the carried up lies 17.3-20.6 degrees from the shortest arc's on it.
+
+| turn | with the view: before / turn / after | covered (unturned) | without a view: before / turn / after | covered |
+|---|---|---|---|---|
+| -8 | -43.82 / -14.83 / **-33.54** | 1.0000 (0.8617) | -19.48 / -14.83 / -4.65 | 0.9707 |
+| -6 | -35.84 / -14.83 / **-20.37** | 1.0000 (1.0000) | -51.92 / -14.83 / -37.09 | 0.8586 |
+| -4 | -33.09 / -14.83 / **-23.22** | 1.0000 (1.0000) | not levelled | 0.9873 |
+| -2 | -25.93 / -14.83 / **-13.02** | 0.9900 (1.0000) | +3.95 / +3.95 / 0.00 | 1.0000 |
+| 0 (the app's) | -35.60 / -14.83 / **-20.69** | **0.7786** (1.0000) | +4.29 / +4.29 / 0.00 | 1.0000 |
+| 2 | -27.72 / -14.83 / **-10.99** | 0.8118 (1.0000) | +9.15 / +9.15 / 0.00 | 1.0000 |
+| 4 | -26.17 / -14.83 / **-11.91** | 1.0000 (1.0000) | +5.87 / +5.87 / 0.00 | 1.0000 |
+| 6 | -19.48 / -14.83 / **-6.11** | 0.7566 (0.9790) | +20.46 / +14.83 / +5.63 | 0.8623 |
+| 8 | -31.37 / -14.83 / **-17.92** | 1.0000 (1.0000) | -13.03 / -13.03 / 0.00 | 0.9840 |
+
+So with the view the levelling is clamped at every turn (14.83 = `asin(0.5 across / along)` of this 2 : 1 picture's
+bucketed reach) and **the picture stays turned on the screen by 6-34 degrees, 20.7 at the app's own placement**: the
+user's complaint (the sticker turning by itself), not only a metric. The carry onto a steep facet seen obliquely turns
+the seed by 20-45 degrees against the surrounding mean surface. The coverage drop of finding 1 is that clamped turn: the
+layout is laid round its spine and turned afterwards, so a long picture's corners leave the laid band (turn 0: 1.0000
+unturned, 0.7786 turned). Without a view 3 of 9 turns clamp (after -4.65, -37.09, +5.63) and coverage stays >= 0.8586.
+
+**high_poly_sphere** (the spiky sphere): the anchor facet is tilted 41.6 degrees from `out`, facing 0.789, carry - arc
++5.3 .. +6.0 degrees. The levelling works at every turn, with and without the view (after at most 0.18 degree; the
+largest turn 14.26, under the clamp), covered >= 0.98 and the same unturned. Seams and flips jump with the turn **with
+and without the view** (rules 2 and 5):
+
+| turn | -8 | -6 | -4 | -2 | 0 | 2 | 4 | 6 | 8 |
+|---|---|---|---|---|---|---|---|---|---|
+| without a view: seams / flipped | **126 / 62** | 0 / 3 | 0 / 1 | 38 / 0 | 6 / 2 | 78 / 2 | 7 / 0 | 0 / 0 | 3 / 0 |
+| with the view: seams / flipped | 0 / 15 | 0 / 0 | 0 / 0 | **250 / 36** | 54 / 3 | 198 / 0 | 31 / 9 | 23 / 0 | 59 / **72** |
+
+At -8 degrees (outside the check's -6 .. 6 band) the build without a view reaches 126 / 62, so high_poly_sphere's
+excess over the legacy band (at most 29 / 1 over -6 .. 6; -8 and 8 not measured) comes with S3's converged relaxation
+on the spikes; the view moves where the bad turns fall and raises the median (seams 31 against 6); the picture's angle
+and coverage are right. The seams show as small cuts on the bumps ("Cut where it cannot lie flat").
+
+### A fast reproduction for whichever option is chosen
+
+`steady_view_keeps_a_picture_upright_on_a_noisy_field` (ignored "open for the main session", 1.5 s, `noisy_field.txt`):
+`rough_field(60, 0.5, 11)` seen as the default camera sees an XY plane, a 28 x 14 picture whose up is the screen's up
+carried along the view, nine points round the centre, Steady wrap on with the view. Asserts the mean up after the
+levelling within 1 degree of the screen's up and covered >= 0.95. **Red today at 2 of 9 points**: before +20.90 /
+-17.94, turn -+14.83 (the clamp), after **+7.16 / -4.36** (covered 1.00: this picture is shorter than noisy400's).
+Without a view 1 of 9 clamps (+15.98 before, +1.15 after), so the 1-degree limit is red for the no-view layout too at
+one point; the limit is the fixer's proposal, the main session sets it with its choice.
+
+### Options (b) and (d) measured (`measure_fixer_s6_reseed_when_clamped`, `reseed.txt`)
+
+Test knob `wrap_param::seed_turn_knob` (`#[cfg(test)]`; at 0 / off the code path is unchanged): `set_arc` lays the
+anchor frame by the shortest arc although there is a view (the levelling still along the view: the check's option
+(b) on these relaxed builds); `set` turns the view-carried frame about the facet's normal.
+
+**(b)**: noisy field 1 of 9 points over 1 degree (+1.32, clamped like the no-view build's +1.15), covered 1.00;
+noisy400 after -3.97, -38.44 (clamped), not levelled, -1.58, +3.24, -3.90, -1.04, +1.71, 0.00 over the nine turns, so 7
+of 9 over 1 degree but all but one within 4, covered >= 0.8586; high_poly_sphere after <= 0.01, seams 115 / 0 / 0 /
+41 / 4 / 78 / 7 / 0 / 3, flipped 48 / 6 / 4 / 0 / 2 / 2 / 0 / 0 / 0. On noisy400 the residuals of the unclamped turns
+are the view levelling's own: its Newton steps do not converge where the picture is shredded (the mean angle jumps as
+the samples land on other pieces); the no-view build's zeros are in S4's own measure about `out`, not along the view.
+
+**(d) lay again when the levelling clamps**: the measurement lays the stamp again with the carried frame turned by minus
+the measured mean, at most twice; the last build's levelling takes the rest.
+
+- Noisy field: both clamped points are fixed by one more build (before +1.32 and +11.15, after 0.00, covered 1.00).
+- noisy400: **erratic**. After one or two more builds the after angle over the nine turns is 0.00, -8.17, +1.29, -1.86,
+  +2.52, +0.05, not levelled (covered 0.82), 0.00, **+30.56**: 5 of 9 still over 1 degree, one worse than today. On a
+  -+0.5 noise field (2,100-3,900 seams per layout) the relaxed layout's mean up does not follow the seed's turn (a seed
+  turned by 35.6 degrees moved it by 49, one turned by 31.4 by -6).
+- high_poly_sphere: never clamps, unchanged.
+- Cost: one or two more parameterizations exactly where it clamps; it would also change the clamped rows of S4b's
+  table (the cube corner) and the cone tip (check-S4 finding 2).
+
+### Summary for the main session's choice (the check's (a)-(c) and (d))
+
+| Option | noisy field: points left turned > 1 degree | noisy400: turns left turned > 1 degree / covered < 0.85 | high_poly_sphere (-8 .. 8) | S4b drag table |
+|---|---|---|---|---|
+| today (S4b: the carry on every facet) | 2 (7.16, 4.36) | 9 (6-34) / 3 (0.76, 0.78, 0.81) | angle right; seams 0-250, flipped 0-72 | as frozen |
+| (b) the carry only on exact seeds (measured: shortest arc, levelling along the view) | 1 (1.32) | 7 (1.0-4.0, one clamped at 38.4) / 0 | angle right; seams 0-115, flipped 0-48 | re-measure (relaxed rows) |
+| (c) the shortest arc on steep facets | as (b) on these fixtures (facets 24.6 and 41.6 degrees off `out`), with the threshold to be chosen | as (b) | as (b) | re-measure |
+| (for comparison) a steady stamp without a view (S4's levelling about `out`, its own measure) | 1 (1.15) | 3 (4.7, 37.1, 5.6) / 0 | seams 0-126, flipped 0-62 | - |
+| (d) lay again when clamped | 0 | 5 (up to 30.6) / 1 (0.82) | unchanged | the clamped rows and the cone tip change |
+| (a) accept as known limits | 2 | 9 / 3 | as today | as frozen |
+
+Facts only; the choice is the main session's. No option makes noisy400's angle reliable (a -+0.5 noise field shreds
+the picture into thousands of seams in every layout, legacy included); (b) and (c) bring its turned pictures from 6-34
+degrees down to within 4 at 8 of 9 turns and remove its coverage drop; (d) fixes the moderate noise field but not
+noisy400; high_poly_sphere's seams come with S3's converged relaxation (the user's "full smoothing"): (b) / (c) give
+the no-view range (at most 115-126 / 48-62 over -8 .. 8) instead of the view's (250 / 72), none removes them.
+
+### Results
+
+- **Workspace tests** (`test_workspace.txt`): **2,066 passed / 1 failed (WA20, `cells 0.689751281166193..1.9861376786437033`,
+  the known value) / 114 ignored** (the check's 111 + 3: `steady_view_keeps_a_picture_upright_on_a_noisy_field`,
+  `measure_fixer_s6_view_mechanism`, `measure_fixer_s6_reseed_when_clamped`); wte_app 791 / 0 / 28, wte_core lib 1,216 / 1
+  / 86, brush_tips 15, end_to_end 9, objects 8, project_roundtrip 27. The first run did not link (rust-lld: undefined
+  `anon.*` symbols, a stale incremental cache after a build of mine I had stopped); with the wte_core incremental caches
+  removed it built and ran as above. No timing-sensitive test failed (idle machine).
+- **Clippy** `--workspace --all-targets`: **0 warnings** (`clippy.txt`; the first pass flagged the new fixture's return
+  type, now the alias `NoisyCase`).
+- **Release build** OK (`build_release.txt`), SHA-256 `19d36505ed39cd8e8155725df913c2a87c8c64d6c5571152b9f7302971bc4132`,
+  copied to `target\release\wrapped_texture_editor.exe` and `target\wraplock\fixer-s6\bin\wte_fs6.exe`. It differs from the
+  check's `29af85db...` in 216 of 34,428,416 bytes (same size: the header's stamp and panic locations, whose line
+  numbers in `wrap_param.rs` moved; the code added there is `#[cfg(test)]` only).
+- **Scenarios**: `wrap_steady` ok (`wrap_steady\`): all 14 shots pixel for pixel equal to the check's `rep1`, every JSON
+  number equal but `longest_frame_ms` (12.36 against 12.71); `smoke` ok. The identity and 17-model sweeps were not run
+  again: no production behaviour changed, the check's runs stand.
+- **Files**: `wrap_param.rs` (`seed_turn_knob`, `#[cfg(test)]`, and its two `#[cfg(test)]` lines in `anchor_axes`),
+  `wrap_steady_tests.rs` (the red reproduction, `noisy_field_cases`, two ignored measurements), ARCHITECTURE 1.6e / 9.1,
+  HANDOFF (S6), this note. Every changed file LF; no `Cargo.toml` / `Cargo.lock` change.
+
+### Still open after the fixer
+
+1. Finding 1: the main session's choice among (a)-(d) above (each but (a) means measuring S4b's drag table again and
+   setting the reproduction's limit); then un-ignore `steady_view_keeps_a_picture_upright_on_a_noisy_field` or record
+   noisy400 as a known limit.
+2. Owed to the user: hand tests 26-29; being told that on low-poly models a flat picture must look different on each
+   facet.
+3. The main session: confirm the S4 fixer's lock deviation; check-S4 finding 2 (cone tip levelling jumps).
+4. Observations 5 (the ball's 3 % margin) and 6 (Rotation near the pole, D9) recorded, nothing to fix.

@@ -268,6 +268,17 @@ layout); each package adds its part here and in the sections it names.
   it: high_poly_sphere (seams / flipped over the seven turns: legacy at most 29 / 1, steady without a view 78 / 3,
   steady with the view 250 / 36) and noisy400's coverage with the view (down to 0.76; legacy and steady without a view
   at least 0.85). For the main session.
+- **Fixer of S6 (2026-12-02, check-S6.md "Fixer"): the mechanism, for the main session's choice.** On noisy400 the
+  anchor facet is tilted 24.6 degrees and seen at 56 degrees; the carry along the view turns the seed 20-45 degrees off
+  the mean surface, the view levelling is clamped (14.83 degrees for its 2 : 1 picture) at all nine turns of -8 .. 8 and
+  **the picture stays turned on the screen by 6-34 degrees** (20.7 at the app's placement); the coverage drop is that
+  clamped turn moving the long picture's corners off the laid band (1.00 unturned). On high_poly_sphere (facets 41.6
+  degrees off `out`) the levelling works at every turn; its seams and flips jump with the turn with and without the
+  view (without one 126 / 62 at -8 degrees): S3's converged relaxation on spikes. Measured options: (b) the shortest
+  arc with the view's levelling (noisy400 within 4 degrees at 8 of 9 turns, coverage >= 0.86; high_poly_sphere at most
+  115 / 48), (d) lay again when the levelling clamps (fixes a moderate noise field, erratic on noisy400). A fast red
+  reproduction, `steady_view_keeps_a_picture_upright_on_a_noisy_field`, is ignored until the choice. No production
+  behaviour changed.
 - **Not yet**: islands larger than a fifth of the picture's footprint, parts running out of the base
   fit's capsule (a rod taller than about 2.4 x the picture's half size, a ledge) and a thin text line over a tall rod
   (the base fit refused) keep the legacy layout (D6, D8). The Rotation number, the text curve-point drag, the sticker
@@ -11442,6 +11453,14 @@ check-S6: ignored `measure_check_s6_sweep17_with_view` (the same placements also
 the default camera and the legacy run's origin: what the app laid) and `measure_check_s6_sweep17_turn_band` (each
 placement turned by -6 .. 6 degrees, legacy / steady without a view / steady with the view: the metrics' noise band),
 check-S6.md.
+Fixer of S6: ignored `steady_view_keeps_a_picture_upright_on_a_noisy_field` ("open for the main session", red today:
+`rough_field(60, 0.5, 11)` seen as the default camera sees an XY plane, a 28 x 14 picture at nine points, Steady wrap
+with the view; asserts the mean up after the levelling within 1 degree of the screen's up and covered >= 0.95; 2 of 9
+points are left turned 7.16 / 4.36 degrees by the clamp), ignored `measure_fixer_s6_view_mechanism` (per turn of the
+sweep's placements: the anchor facet's tilt, facing and carry - arc, the levelling's record, covered turned and
+unturned, seams by rule) and `measure_fixer_s6_reseed_when_clamped` (the check's option (b) and a re-seed when the
+levelling clamps, through the test knob `wrap_param::seed_turn_knob`: the view-carried anchor frame turned by hand or
+laid by the shortest arc; inert by default), check-S6.md "Fixer".
 
 ### 9.2 `wte_app` tests
 

@@ -4313,6 +4313,301 @@ fn measure_check_s6_sweep17_turn_band() {
     }
 }
 
+/// Fixer of S6 (check-S6.md, "Fixer"): what the lock's view does on the models outside the noise of the 17-model sweep.
+/// Each placement of `WTE_S6_SWEEP` (with the 7th field, as `measure_check_s6_sweep17_with_view`) whose path contains
+/// one of the comma-separated `WTE_S6_ONLY` substrings (all when unset), Jump small gaps off only, turned about its
+/// normal by -8 .. 8 degrees in steps of 2, laid steady without and with the click's view. Per turn: the anchor facet
+/// (the triangle under the origin along `out`) - its tilt from `out`, the view's facing of it and the in-plane angle of
+/// the carried up (`oblique_axes`' formula) from the shortest arc's; the levelling's mean angle before, its turn and the
+/// mean angle after (`level_knob`, degrees); covered and shown with the levelling and with it switched off (the same
+/// layout, unturned); seams by rule, flipped and CG iterations.
+/// `cargo test -p wte_core --lib measure_fixer_s6_view_mechanism -- --ignored --nocapture --test-threads=1`.
+#[test]
+#[ignore = "fixer-S6 measurement (needs the sweep's models)"]
+fn measure_fixer_s6_view_mechanism() {
+    use crate::doc_build::TextureChoice;
+    use base::level_knob;
+    let Ok(list) = std::env::var("WTE_S6_SWEEP") else {
+        eprintln!("WTE_S6_SWEEP not set, skipped");
+        return;
+    };
+    let only: Vec<String> = std::env::var("WTE_S6_ONLY").map(|s| s.split(',').map(str::to_owned).collect()).unwrap_or_default();
+    let src = cells();
+    let mut loaded: Option<(String, crate::document::Document, WrapMesh)> = None;
+    let bits3 = |s: &str| -> Vec<f32> { s.split(',').map(|v| f32::from_bits(v.trim().parse::<u32>().unwrap())).collect() };
+    println!("| model | turn | layout | facet tilt / facing / carry - arc | level before / turn / after | covered / shown | unturned covered / shown | seams (by rule) | flipped | cg |");
+    println!("|---|---|---|---|---|---|---|---|---|---|");
+    for line in std::fs::read_to_string(list).expect("the list").lines().filter(|l| !l.trim().is_empty()) {
+        let f: Vec<&str> = line.split('|').collect();
+        let path = f[0];
+        if f[2] == "true" || !(only.is_empty() || only.iter().any(|o| path.contains(o.as_str()))) {
+            continue;
+        }
+        if loaded.as_ref().is_none_or(|l| l.0 != path) {
+            let model = crate::import::import_from_path(std::path::Path::new(path), &Default::default(), &crate::progress::NoProgress).expect("the model");
+            let n = model.mesh.sets.len();
+            let doc = crate::document::Document::from_import(model, vec![TextureChoice::Detected; n], &crate::progress::NoProgress).expect("a document");
+            let graph = WrapMesh::build(&doc.mesh);
+            loaded = Some((path.to_owned(), doc, graph));
+        }
+        let (_, doc, graph) = loaded.as_ref().unwrap();
+        let g: Vec<Vec<f32>> = f[1].split(';').map(bits3).collect();
+        let mut p = wrapped(Vec3::ZERO, Vec3::Y, Vec3::X, Vec2::ONE);
+        p.origin = Vec3::new(g[0][0], g[0][1], g[0][2]);
+        p.rotation = glam::Quat::from_xyzw(g[1][0], g[1][1], g[1][2], g[1][3]);
+        p.half_size = Vec2::new(g[2][0], g[2][1]);
+        p.wrap = WrapOptions { jump_gaps: false, overlap: false };
+        p.flip_x = f[3] == "true";
+        p.flip_y = f[4] == "true";
+        let b = doc.mesh.bounds;
+        let distance = b.diagonal() * 0.5 / (std::f32::consts::FRAC_PI_4 * 0.5).sin() * 1.15;
+        let (sy, cy) = 0.6f32.sin_cos();
+        let (sp, cp) = 0.35f32.sin_cos();
+        let eye = b.center() + distance * Vec3::new(cp * sy, sp, cp * cy);
+        let Some(view) = f.get(6).copied().map(bits3).map(|o| (Vec3::new(o[0], o[1], o[2]) - eye).normalize()) else { continue };
+        let maps = doc.texel_maps();
+        let name = std::path::Path::new(path).file_name().unwrap().to_string_lossy().into_owned();
+        let diag = doc.mesh.diag();
+        for k in -4i32..=4 {
+            let turned = p.rotated((2.0 * k as f32).to_radians());
+            // The anchor facet: the triangle under the origin along `out` (case B lays from the legacy anchor there).
+            let (right, up, out) = turned.axes();
+            let (right, up, out) = (right.as_dvec3(), up.as_dvec3(), out.as_dvec3());
+            let ray = Ray::new(turned.origin + out.as_vec3() * (1e-3 * diag), -out.as_vec3());
+            let facet = doc.bvh.raycast(&doc.mesh, &ray, 0.0, f32::INFINITY, Cull::None).map(|h| {
+                let [a, b2, c] = doc.mesh.tri_positions(h.tri);
+                let nu = (b2 - a).cross(c - a).as_dvec3().normalize();
+                let nu = if nu.dot(out) < 0.0 { -nu } else { nu };
+                let v = view.as_dvec3();
+                let carried = {
+                    let u = up - v * (up.dot(nu) / v.dot(nu));
+                    (u - nu * u.dot(nu)).normalize()
+                };
+                let arc_right = glam::DQuat::from_rotation_arc(out, nu) * right;
+                let arc_up = nu.cross(arc_right);
+                let carry_arc = arc_up.cross(carried).dot(nu).atan2(arc_up.dot(carried)).to_degrees();
+                (nu.dot(out).clamp(-1.0, 1.0).acos().to_degrees(), v.dot(nu).abs(), carry_arc)
+            });
+            let facet = facet.map_or_else(|| "no hit".to_owned(), |(tilt, facing, ca)| format!("{tilt:.1} / {facing:.3} / {ca:+.2}"));
+            for (what, lock_view) in [("steady, no view", None), ("steady + view", Some(view))] {
+                let q = Projector { steady: true, lock_view, ..turned };
+                let build = |off: bool| {
+                    level_knob::set_off(off);
+                    let _ = level_knob::take();
+                    let w = crate::wrap_param::wrap_param_in(&doc.mesh, &doc.bvh, graph, &maps, src.size(), &q);
+                    level_knob::set_off(false);
+                    (w, level_knob::take())
+                };
+                let (Some(w), rec) = build(false) else {
+                    println!("| {name} | {} | {what} | {facet} | no parameterization | | | | | |", 2 * k);
+                    continue;
+                };
+                let (Some(u), _) = build(true) else { continue };
+                let (s, su) = (w.stats_for(&q), u.stats_for(&q));
+                let level = rec.map_or_else(
+                    || "not levelled".to_owned(),
+                    |(before, theta, after)| format!("{:+.2} / {:+.2} / {:+.2}", before.phi.to_degrees(), theta.to_degrees(), after.phi.to_degrees()),
+                );
+                println!(
+                    "| {name} | {} | {what} | {facet} | {level} | {:.4} / {:.4} | {:.4} / {:.4} | {} {:?} | {} | {} |",
+                    2 * k,
+                    s.covered,
+                    s.shown,
+                    su.covered,
+                    su.shown,
+                    s.seams,
+                    s.seams_by_rule,
+                    s.flipped,
+                    s.cg_iters
+                );
+            }
+        }
+    }
+}
+
+/// Fixer of S6 (check-S6.md "Fixer", for the main session's choice on finding 1): the sweep's `noisy400` without its
+/// 21 MB model. A 60 x 60 field of unit cells with heights within +-0.5 (`rough_field(60, 0.5, 11)`, the facets tilted
+/// up to about 45 degrees) seen as the default camera sees an XY plane (yaw 0.6, pitch 0.35, Y up: the view about 39
+/// degrees off the normal); a 28 x 14 picture whose up is the screen's up carried along the view (as the lock makes it),
+/// at nine points round the centre, Steady wrap on with the view as its lock. Asserted (the user's D1 and the coverage
+/// the sweep asks for): after the levelling the picture's mean up seen along the view within 1 degree of the screen's up,
+/// and covered >= 0.95. Prints, per point, the levelling's mean angle before / turn / after (`level_knob`), covered with
+/// the levelling and unturned (levelling off), and the same without a view (S4's levelling about `out`).
+/// Red on c761b18's design: the carry along the view onto a steep anchor facet seen obliquely turns the seed by up to 45
+/// degrees, the levelling's clamp (`LEVEL_MAX_DEG`, `asin(0.5 across / along)`) stops it short and the picture stays
+/// turned on the screen; on a longer picture the clamped turn also moves its corners off the laid band. Here 2 of 9
+/// points: mean up before +20.90 / -17.94, turn +-14.83 (the clamp), after +7.16 / -4.36 degrees, covered 1.00; without
+/// a view 1 of 9 is clamped (+15.98 before, +1.15 after). The sweep's noisy400 (`measure_fixer_s6_view_mechanism`):
+/// with the view clamped at all nine turns -8 .. 8, before -19 .. -44, after -6 .. -34 degrees, covered 0.76 - 1.00
+/// (1.00 unturned at the app's own turn); without a view clamped at 3 of 9 (after -37 .. +6).
+/// `cargo test -p wte_core --lib steady_view_keeps_a_picture_upright_on_a_noisy_field -- --ignored --nocapture`.
+#[test]
+#[ignore = "open for the main session (check-S6 finding 1): red with S4b's carry on steep facets"]
+fn steady_view_keeps_a_picture_upright_on_a_noisy_field() {
+    use base::level_knob;
+    let src = cells();
+    let (model, v, cases) = noisy_field_cases();
+    let mut bad = Vec::new();
+    println!("| point | view: level before / turn / after | covered / unturned | no view: level before / turn / after | covered |");
+    println!("|---|---|---|---|---|");
+    for ((x, y), base_p) in cases {
+        let build = |q: &Projector, off: bool| {
+            level_knob::set_off(off);
+            let _ = level_knob::take();
+            let w = model.param(&src, q);
+            level_knob::set_off(false);
+            (w.map(|w| w.stats_for(q).covered), level_knob::take())
+        };
+        let deg = |r: Option<level_knob::Record>| r.map(|(b, t, a)| (b.phi.to_degrees(), t.to_degrees(), a.phi.to_degrees()));
+        let with = Projector { steady: true, lock_view: Some(v), ..base_p };
+        let without = Projector { steady: true, lock_view: None, ..base_p };
+        let (covered, rec) = build(&with, false);
+        let (unturned, _) = build(&with, true);
+        let (covered_nv, rec_nv) = build(&without, false);
+        let (lv, lnv) = (deg(rec), deg(rec_nv));
+        let fmt = |l: Option<(f64, f64, f64)>| l.map_or_else(|| "not levelled".to_owned(), |(b, t, a)| format!("{b:+.2} / {t:+.2} / {a:+.2}"));
+        println!(
+            "| ({x}, {y}) | {} | {:.4} / {:.4} | {} | {:.4} |",
+            fmt(lv),
+            covered.unwrap_or(f32::NAN),
+            unturned.unwrap_or(f32::NAN),
+            fmt(lnv),
+            covered_nv.unwrap_or(f32::NAN)
+        );
+        let after = lv.map_or(0.0, |l| l.2);
+        if after.abs() > 1.0 || !covered.is_some_and(|c| c >= 0.95) {
+            bad.push(format!("({x}, {y}): after {after:+.2} degrees, covered {covered:?}"));
+        }
+    }
+    assert!(bad.is_empty(), "a steady picture with its view left turned on the screen or uncovered at {} of 9 points: {bad:?}", bad.len());
+}
+
+/// One placement of `noisy_field_cases`: the grid point and the projector.
+type NoisyCase = ((f32, f32), Projector);
+
+/// The fixture of `steady_view_keeps_a_picture_upright_on_a_noisy_field`: the field, the view (unit, into the screen)
+/// and the nine placements (point, legacy-flag projector without a view) whose up is the screen's up carried along it.
+fn noisy_field_cases() -> (Model, Vec3, Vec<NoisyCase>) {
+    let model = Model::new(rough_field(60, 0.5, 11), 128);
+    let (sy, cy) = 0.6f32.sin_cos();
+    let (sp, cp) = 0.35f32.sin_cos();
+    // The default camera's eye direction in a Y-up world, the XY field's normal taken as the world's Z.
+    let v = -Vec3::new(cp * sy, sp, cp * cy);
+    let screen_right = v.cross(Vec3::Y).normalize();
+    let screen_up = screen_right.cross(v);
+    let up = (screen_up - v * (screen_up.z / v.z)).normalize();
+    let half = Vec2::new(14.0, 7.0);
+    let mut cases = Vec::new();
+    for (x, y) in [(-4.0f32, -4.0f32), (0.0, -4.0), (4.0, -4.0), (-4.0, 0.0), (0.0, 0.0), (4.0, 0.0), (-4.0, 4.0), (0.0, 4.0), (4.0, 4.0)] {
+        let at = Vec3::new(x + 0.37, y + 0.21, 0.0);
+        let hit = cast(&model, &Ray::new(at - v * 50.0, v)).expect("the field");
+        cases.push(((x, y), wrapped(hit.position, Vec3::Z, up, half)));
+    }
+    (model, v, cases)
+}
+
+/// Fixer of S6 (check-S6.md "Fixer", option (d) for the main session; not built): a steady build with a view whose
+/// levelling clamps is laid again with the carried anchor frame turned by minus the mean angle it measured
+/// (`seed_turn_knob`), and once more by the second build's own mean angle when that one clamps too; the last build's
+/// levelling takes the rest. Prints per placement the first and the re-seeded builds' level before / turn / after,
+/// covered, seams, flipped and parameterization time (test profile), the no-view build's for comparison and the check's
+/// option (b) on these relaxed builds: the view kept, the anchor frame laid by the shortest arc (`set_arc`). Fixtures:
+/// the noisy field's nine points, and with `WTE_S6_SWEEP` (as `measure_fixer_s6_view_mechanism`, `WTE_S6_ONLY`, Jump
+/// off) the sweep's placements turned by -8 .. 8 degrees.
+/// `cargo test -p wte_core --lib measure_fixer_s6_reseed_when_clamped -- --ignored --nocapture --test-threads=1`.
+#[test]
+#[ignore = "fixer-S6 measurement"]
+fn measure_fixer_s6_reseed_when_clamped() {
+    use crate::doc_build::TextureChoice;
+    use crate::wrap_param::seed_turn_knob;
+    use base::level_knob;
+    type Row = (Option<(f64, f64, f64)>, f32, u32, u32, f64);
+    let run = |build: &dyn Fn(&Projector) -> Option<WrapParam>, q: &Projector, seed_deg: f64, arc: bool| -> Option<Row> {
+        seed_turn_knob::set(seed_deg);
+        seed_turn_knob::set_arc(arc);
+        let _ = level_knob::take();
+        let w = build(q);
+        seed_turn_knob::set(0.0);
+        seed_turn_knob::set_arc(false);
+        let rec = level_knob::take().map(|(b, t, a)| (b.phi.to_degrees(), t.to_degrees(), a.phi.to_degrees()));
+        let w = w?;
+        let s = w.stats_for(q);
+        Some((rec, s.covered, s.seams, s.flipped, s.micros as f64 / 1e3))
+    };
+    let fmt = |r: &Option<Row>| match r {
+        None => "no parameterization".to_owned(),
+        Some((l, c, s, f, ms)) => format!(
+            "{} cov {c:.4} seams {s} flip {f} {ms:.0} ms",
+            l.map_or_else(|| "not levelled".to_owned(), |(b, t, a)| format!("{b:+.2} / {t:+.2} / {a:+.2}"))
+        ),
+    };
+    let clamped = |r: &Option<Row>| r.as_ref().and_then(|r| r.0).filter(|l| l.2.abs() > 0.5).map(|l| l.0);
+    let case = |name: &str, build: &dyn Fn(&Projector) -> Option<WrapParam>, p: &Projector, view: Vec3| {
+        let with = Projector { steady: true, lock_view: Some(view), ..*p };
+        let first = run(build, &with, 0.0, false);
+        let no_view = run(build, &Projector { steady: true, lock_view: None, ..*p }, 0.0, false);
+        let arc = run(build, &with, 0.0, true);
+        let mut line = format!("| {name} | {} | {} | {} |", fmt(&first), fmt(&no_view), fmt(&arc));
+        let mut seed = 0.0;
+        let mut last = first;
+        for _ in 0..2 {
+            let Some(before) = clamped(&last) else { break };
+            seed -= before;
+            last = run(build, &with, seed, false);
+            line.push_str(&format!(" seed {seed:+.1}: {} |", fmt(&last)));
+        }
+        println!("{line}");
+    };
+    println!("| placement | view (level before / turn / after) | no view | (b): shortest arc, view levelling | re-seeded ... |");
+    println!("|---|---|---|---|---|");
+    let src = cells();
+    let (model, v, cases) = noisy_field_cases();
+    for ((x, y), p) in &cases {
+        case(&format!("noisy field ({x}, {y})"), &|q| model.param(&src, q), p, v);
+    }
+    let Ok(list) = std::env::var("WTE_S6_SWEEP") else {
+        return;
+    };
+    let only: Vec<String> = std::env::var("WTE_S6_ONLY").map(|s| s.split(',').map(str::to_owned).collect()).unwrap_or_default();
+    let bits3 = |s: &str| -> Vec<f32> { s.split(',').map(|v| f32::from_bits(v.trim().parse::<u32>().unwrap())).collect() };
+    let mut loaded: Option<(String, crate::document::Document, WrapMesh)> = None;
+    for line in std::fs::read_to_string(list).expect("the list").lines().filter(|l| !l.trim().is_empty()) {
+        let f: Vec<&str> = line.split('|').collect();
+        let path = f[0];
+        if f[2] == "true" || !(only.is_empty() || only.iter().any(|o| path.contains(o.as_str()))) {
+            continue;
+        }
+        if loaded.as_ref().is_none_or(|l| l.0 != path) {
+            let m = crate::import::import_from_path(std::path::Path::new(path), &Default::default(), &crate::progress::NoProgress).expect("the model");
+            let n = m.mesh.sets.len();
+            let doc = crate::document::Document::from_import(m, vec![TextureChoice::Detected; n], &crate::progress::NoProgress).expect("a document");
+            let graph = WrapMesh::build(&doc.mesh);
+            loaded = Some((path.to_owned(), doc, graph));
+        }
+        let (_, doc, graph) = loaded.as_ref().unwrap();
+        let g: Vec<Vec<f32>> = f[1].split(';').map(bits3).collect();
+        let mut p = wrapped(Vec3::ZERO, Vec3::Y, Vec3::X, Vec2::ONE);
+        p.origin = Vec3::new(g[0][0], g[0][1], g[0][2]);
+        p.rotation = glam::Quat::from_xyzw(g[1][0], g[1][1], g[1][2], g[1][3]);
+        p.half_size = Vec2::new(g[2][0], g[2][1]);
+        p.wrap = WrapOptions { jump_gaps: false, overlap: false };
+        p.flip_x = f[3] == "true";
+        p.flip_y = f[4] == "true";
+        let b = doc.mesh.bounds;
+        let distance = b.diagonal() * 0.5 / (std::f32::consts::FRAC_PI_4 * 0.5).sin() * 1.15;
+        let (sy, cy) = 0.6f32.sin_cos();
+        let (sp, cp) = 0.35f32.sin_cos();
+        let eye = b.center() + distance * Vec3::new(cp * sy, sp, cp * cy);
+        let Some(view) = f.get(6).copied().map(bits3).map(|o| (Vec3::new(o[0], o[1], o[2]) - eye).normalize()) else { continue };
+        let maps = doc.texel_maps();
+        let name = std::path::Path::new(path).file_name().unwrap().to_string_lossy().into_owned();
+        let build = |q: &Projector| crate::wrap_param::wrap_param_in(&doc.mesh, &doc.bvh, graph, &maps, src.size(), q);
+        for k in -4i32..=4 {
+            case(&format!("{name} turn {}", 2 * k), &build, &p.rotated((2.0 * k as f32).to_radians()), view);
+        }
+    }
+}
+
 /// Checker of S2 (check-S2.md finding 2, the sweep's `tiles300`: 90,000 separate quads with gaps): a picture over a
 /// floor of separate tiles (24 x 24 tiles of 0.09 with gaps of 0.01, each its own part), centred on a tile and in a
 /// gap, Jump small gaps off and on, stays case B with the legacy layout. With the builder's seed rule the triangle

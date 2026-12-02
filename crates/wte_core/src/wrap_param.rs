@@ -1725,7 +1725,13 @@ struct Trace {
 /// plane along that view (`base::oblique_axes`: the picture's up then shows on the screen of the view exactly as the
 /// frame's up, on whichever facet the anchor lies; the shortest arc where the plane is seen edge-on).
 fn anchor_axes(right: DVec3, up: DVec3, out: DVec3, nu: DVec3, view: Option<DVec3>) -> (DVec3, DVec3) {
+    // Fixer of S6, test builds: the shortest arc although there is a view (`seed_turn_knob::set_arc`; off: unchanged).
+    #[cfg(test)]
+    let view = view.filter(|_| !seed_turn_knob::arc());
     if let Some(axes) = view.and_then(|v| base::oblique_axes(right, up, nu, v)) {
+        // Fixer of S6, test builds: the carried frame turned about `nu` by hand (`seed_turn_knob`; 0: unchanged).
+        #[cfg(test)]
+        let axes = seed_turn_knob::turn(axes, nu);
         return axes;
     }
     let right_n = DQuat::from_rotation_arc(out, nu) * right;
@@ -3310,6 +3316,44 @@ fn steady_case_without_islands(an: &base::Analysis, patch: &Patch, anchor_l: u32
         Ok(l) if part(l) == part(anchor_l as usize) => SteadyCase::B,
         _ if !an.lg_part_inside => SteadyCase::B,
         _ => SteadyCase::D,
+    }
+}
+
+/// Fixer of S6 (check-S6.md "Fixer"), test builds: turns the anchor frame a steady build with a view carries onto the
+/// anchor facet (`anchor_axes`) by `deg` degrees about the facet's normal, counter-clockwise seen from the front, or
+/// (`set_arc`) lays it by the shortest arc although there is a view (the levelling still along the view), on the
+/// calling thread (0 / off, the defaults: unchanged, bit for bit). Measures a re-seed of a layout whose levelling clamps
+/// and the check's option (b) (`measure_fixer_s6_reseed_when_clamped`); no production path sets it.
+#[cfg(test)]
+pub(crate) mod seed_turn_knob {
+    use std::cell::Cell;
+
+    use glam::{DQuat, DVec3};
+
+    thread_local! {
+        static DEG: Cell<f64> = const { Cell::new(0.0) };
+        static ARC: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(crate) fn set(deg: f64) {
+        DEG.with(|c| c.set(deg));
+    }
+
+    pub(crate) fn set_arc(on: bool) {
+        ARC.with(|c| c.set(on));
+    }
+
+    pub(crate) fn arc() -> bool {
+        ARC.with(Cell::get)
+    }
+
+    pub(crate) fn turn(axes: (DVec3, DVec3), nu: DVec3) -> (DVec3, DVec3) {
+        let deg = DEG.with(Cell::get);
+        if deg == 0.0 {
+            return axes;
+        }
+        let q = DQuat::from_axis_angle(nu, deg.to_radians());
+        (q * axes.0, q * axes.1)
     }
 }
 

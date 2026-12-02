@@ -443,6 +443,24 @@ with an antenna). Decisions D1-D12 in section 6; design `docs/notes/wraplock/`; 
   unchanged. A deviation from plan 3.1's lock for steady stamps, for the main session to confirm. Cone tips (finding 2)
   stay open: the suggested resultant-length fade was built, measured and removed (a cone tip's resultant, 0.90-0.98, is
   a cube corner's, 0.89; the jumps lie between never-turned exact seeds and relaxed layouts clamped at 15 degrees).
+- **S6** (scenario, sweeps, documents; `docs/notes/wraplock/build-S6.md`): the scenario `wrap_steady` (8.11 of
+  ARCHITECTURE; 13 named shots, per-frame angles in `OUT.json` "data", about 10 s, three runs identical): a layered
+  arrow sticker dragged in a zigzag of 24 frames over six facets of a flat-shaded 8 x 6 ball keeps its frame's screen
+  angle exactly (0.0000 degrees; the old rule turns it up to 18.7), the laid picture's mean up steps 6.2 / drifts 4.0
+  degrees (old path 14.9 / 14.6; S4b's limits 6.4 / 8.8) and its centre 4.8 / 4.8 (old 19.1 / 18.7); a Project drag
+  along the same zigzag equals `moved_to` bit for bit; the Cube sample across an edge (exact) and round a corner (cut)
+  with the frame locked; the ring round the welded rod on the dome (tip, side, beside: one island pressed, roundness
+  0.025-0.026 at 0.8 hw, centred on the rod's foot; unticked: the old torn ring, 1.82); the ring as a layered sticker
+  with a 12-px stroke; the text "STEADY" over the rod (rows within 1.15 degrees); save / reopen. Runner additions for
+  it: `Step::Watch`, `Scratch::data` / `frames`, `ToolProbe::body_drag_ray` / `pressed_line`,
+  `PanelHit::StampSteadyWrap`, `Toasts::dismiss_timed`. Hand tests 26-29 in `dist/HOW_TO_TEST.txt` (chapter "Steady
+  wrap"), the 0.4.0 release-notes line, a README paragraph. Identity sweep: the legacy run is the E0 baseline but for
+  the 14 known wrapped-drag / toast files, both runs equal the fixer of S4's (305 / 305). **Status partial: the
+  17-model sweep with Steady wrap on is worse than E0 beyond noise on seven models** (high_poly_sphere seams 0 -> 54,
+  torus_knot seams 48 -> 70, noisy400 lost_cut 2.5 -> 20.9 %, Lantern shown 0.73 -> 0.69, ...; better elsewhere, e.g.
+  ABeautifulGame Jump off ink 0.06 -> 1.00); mostly the probe's other placement, partly the layout itself (rebuilt on
+  the same placements: Lantern covered 0.97 -> 0.87, torus_knot seams +7 %, DamagedHelmet, high_poly_sphere); the legacy
+  run equals E0 in all 34 settings. For the main session (build-S6.md section (c)).
 
 ### 5.1 Round 8 (branch `round8-wip`) — failed its gate, kept for a round 9
 
@@ -556,8 +574,16 @@ shares texels with its mirror half); ABeautifulGame's blobs on other pieces come
    S4 built but **blocked** (build-S4.md: levelling works; the drag-smoothness limits are missed by more than 2 x, the S5
    decision and what to do about the centre's step are the user's); S4b (the lock's view) built after the main
    session's decision (build-S4b.md: limits from what is reachable; on facets the centre and the windowed mean cannot
-   both be steady, the levelling serves the mean; S5 not built); S6 and the gate to come; S5 (free solve) is not
-   built without the user's OK; hand tests 26-29 come with S6. S1 leftovers:
+   both be steady, the levelling serves the mean; S5 not built); the fixer of S4 (the press keeps the laid picture: a
+   deviation from plan 3.1 for the main session to confirm); S6 built (build-S6.md); the gate to come. Owed and open:
+   hand tests 26-29 (`dist/HOW_TO_TEST.txt`, chapter "Steady wrap"); the user to be told that on low-poly models a flat
+   picture must look a little different on each facet (the frame and the picture's mean angle near its centre stay,
+   single points can wobble a few degrees where the picture crosses a facet edge: the S4b table's far points, cube
+   corner and coarse vertices are geometric); S5 (free solve) not built (main-session decision; not without the user's
+   OK); a cone tip's levelling jumps (check-S4 finding 2); the Rotation number is left as it is (D9: it is measured in
+   the surface frame, so it changes during a screen-locked drag); features on tubes, islands over a fifth of the
+   footprint and parts taller than about 2.4 x the picture's half size keep the legacy layout; a stamp unticked and
+   ticked again lays without a view (S4's layout) until its next drag. S1 leftovers:
    the probe's dead band holds bit for bit only for views within about 20 degrees of the surface normal (at 45 degrees
    the probe's normal is up to 1.1 degrees off the hit's on a smooth ball; the frozen test is head-on); `Bvh::raycast`
    misses a ray running exactly along a shared edge (E0's smooth-ball point 12, the dome's z = 0 meridian), which the

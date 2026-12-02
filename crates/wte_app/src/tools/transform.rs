@@ -598,6 +598,10 @@ impl Tool for TransformTool {
         if d.view != xf.view {
             return;
         }
+        // Steady wrap S6 (scenario `wrap_steady`): the ray this body-drag frame is made along, for the self-test.
+        if d.handle == GizmoHandle::Body && xf.is_3d {
+            state.tool_probe.body_drag_ray = Some(xf.camera.ray(p.pos + d.grab, xf.rect, xf.scene_radius));
+        }
         // A placement the drag did not change (a click without motion) is not re-fitted either: no edit.
         let start = d.start;
         if let Some(next) =

@@ -677,6 +677,49 @@ Also try once: Help > About > Licences... shows the licence text and a
 trademark line; Help > Working with PhotoCraft and Photoshop shows the
 help; Help > About says Version 0.4.0.
 
+Steady wrap: wrapped stickers keep their angle (new in this build)
+------------------------------------------------------------------
+Stamps in Wrap mode ("On the model: Wrap" in the Tool tab) now keep their
+angle on the screen while you drag them, and a picture centred on a small
+raised part (an antenna on a dome, a rivet, a knob) is laid round it
+instead of over it: the part gets the picture's middle pressed onto it and
+the rest stays round. A new checkbox "Steady wrap" sits under "On the
+model"; it is ticked for every new wrapped stamp. Stamps of projects saved
+before keep their look with the box unticked.
+What to expect on a low-poly model: the sticker no longer turns round as
+you drag it. Where it crosses the edge between two flat facets a small
+wobble is normal: a flat picture must look a little different on each
+facet, because each facet faces you at another angle (the picture's
+middle and its overall direction stay put; single spots of it can shift a
+few degrees). Over a sharp corner the picture is cut, as before.
+Please report each test as "works", "does not work: <what happened>" or
+"not tried" (numbers continue the list above):
+ 26. Drag a sticker over a low-poly model. Import a low-poly or jagged
+     model (flat facets), Stamp tool, On the model: Wrap, place a picture
+     with a clear top (an arrow) and drag it slowly across many facets and
+     over a sharp edge. Expected: it keeps pointing the same way on the
+     screen and does not twitch or spin; only the small wobble described
+     above where it crosses a facet edge. Turn the camera, then drag it
+     again: it does not jump round at the start of the drag. Ctrl+Z takes
+     the whole drag back in one step.
+ 27. A ring on a domed part with a spike. Place a round design with the
+     cursor on the spike's tip (an antenna standing on a dome), then drag
+     it with the cursor on the spike's side and next to it. Expected: the
+     ring stays round and centred on the spike's foot; the spike shows the
+     middle of the picture; the panel says "Pressed over 1 small raised
+     part". The frame (the gizmo) sits at the spike's foot, not under the
+     cursor: that is on purpose. Untick "Steady wrap": the old look (the
+     ring laid over the spike, torn and not round); tick it again: round
+     again (the exact layout may differ a hair until the next drag).
+ 28. An older project. Open a project saved with an earlier build that has
+     a wrapped sticker. Expected: it looks exactly as before and "Steady
+     wrap" is unticked; dragging it keeps its angle on the screen (and lays
+     it the old way); ticking the box changes its layout once (one Undo
+     step).
+ 29. Tell me what your models are like: flat- or smooth-shaded, and is the
+     antenna (or other raised part) joined to the dome or a separate part?
+     If anything above looks wrong, please send one example model.
+
 Pen tablets (new in this build)
 -------------------------------
 With a drawing tablet or pen display (Windows Ink on in its driver):

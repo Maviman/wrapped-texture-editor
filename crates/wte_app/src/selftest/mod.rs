@@ -43,6 +43,25 @@ pub struct Scratch {
     pub values: BTreeMap<&'static str, u64>,
     /// OUT without ".png"; scenario files go to `<out_stem>_assets`, `<out_stem>_export`, `<out_stem>.wtep`.
     pub out_stem: PathBuf,
+    /// Steady wrap S6: what a scenario measured, written into `OUT.json` as `"data"` (only when not empty).
+    pub data: serde_json::Map<String, serde_json::Value>,
+    /// Steady wrap S6: the per-frame records of a `Step::Watch` function (the scenario clears them).
+    pub frames: Vec<DragFrame>,
+}
+
+impl Scratch {
+    /// Empty values and records for the run whose output stem is `out_stem`.
+    pub fn new(out_stem: PathBuf) -> Scratch {
+        Scratch { values: BTreeMap::new(), out_stem, data: serde_json::Map::new(), frames: Vec::new() }
+    }
+}
+
+/// Steady wrap S6: one frame of a Transform drag as a `Step::Watch` function saw it: the ray of the body drag's last
+/// move (`ToolProbe::body_drag_ray`; `None` before the first move) and the selected stamp's placement.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct DragFrame {
+    pub ray: Option<wte_core::Ray>,
+    pub placement: wte_core::Placement,
 }
 
 /// Stickers P6a (STICKER_PLAN 3.1, 8.2): where a pointer, click, wheel, hover or pen step goes: a rendered view, or the
@@ -144,6 +163,10 @@ pub enum Step {
     DragHover { payload: Vec<crate::ole::DropItem>, target: Target, at: [f32; 2] },
     /// `DragLeave` of the drag of `DragHover`.
     DragLeave,
+    /// Steady wrap S6: from the next frame on the runner calls this function once per frame, before the frame's step
+    /// work (it sees the state the previous frame's input made), until `Watch(None)`. For per-frame records of a drag
+    /// (`Scratch::frames`), which a step cannot see: a pointer step runs all its frames at once.
+    Watch(Option<fn(&AppState, &mut Scratch)>),
     /// Stickers P10b (STICKER_PLAN 6.3 item 5, 8.2): a clipboard chord exactly as real use produces it - Copy and Cut as
     /// the `Event::Copy` / `Event::Cut` egui-winit makes for Ctrl+C / Ctrl+X (never a key event), Paste as the
     /// `OleEvent::Chord(Paste)` of WTE's key subclass, in a frame with Ctrl held. `Step::Key` is never used for these.
@@ -188,6 +211,7 @@ impl Step {
             Step::DragHover { payload, target, at } => format!("DragHover({} item(s), {target:?}, {at:?})", payload.len()),
             Step::DragLeave => "DragLeave".to_owned(),
             Step::Chord(c) => format!("Chord({c:?})"),
+            Step::Watch(f) => format!("Watch({})", if f.is_some() { "on" } else { "off" }),
             Step::Exit => "Exit".to_owned(),
         }
     }
@@ -266,6 +290,8 @@ pub struct Runner {
     /// `chords` for `WteApp::raw_input_hook`, which queues it after dropping the real OLE events.
     paste_with_next: bool,
     chords: Vec<crate::ole::Chord>,
+    /// Steady wrap S6: the function of `Step::Watch`, called once per frame.
+    watch: Option<fn(&AppState, &mut Scratch)>,
 }
 
 impl Runner {
@@ -305,7 +331,7 @@ impl Runner {
             steps,
             active: None,
             frame: 0,
-            scratch: Scratch { values: BTreeMap::new(), out_stem },
+            scratch: Scratch::new(out_stem),
             inject: VecDeque::new(),
             last_inject_frame: None,
             modifiers: egui::Modifiers::NONE,
@@ -331,6 +357,7 @@ impl Runner {
             drag: None,
             paste_with_next: false,
             chords: Vec::new(),
+            watch: None,
         })
     }
 
@@ -436,6 +463,9 @@ impl Runner {
                 return;
             }
             self.step_start = Instant::now();
+        }
+        if let Some(watch) = self.watch {
+            watch(state, &mut self.scratch);
         }
 
         // Error toasts fail the scenario (exit code 2); the remaining steps are skipped, a capture is still attempted.
@@ -687,6 +717,7 @@ impl Runner {
                 self.paste_with_next = chord == crate::ole::Chord::Paste;
                 self.active = Some((Active::Input, name));
             }
+            Step::Watch(f) => self.watch = f,
             Step::Exit => self.finish(ctx, state, frame),
         }
     }
@@ -807,6 +838,7 @@ impl Runner {
             self.size_clamped,
             &self.errors,
             &self.shots,
+            &self.scratch.data,
         );
         if let Err(e) = write_file(&self.out_json, report.as_bytes()) {
             log::error!("cannot write {}: {e}", self.out_json.display());
@@ -1023,10 +1055,11 @@ fn report_json(
     size_clamped: bool,
     errors: &[String],
     shots: &[(&str, &str)],
+    data: &serde_json::Map<String, serde_json::Value>,
 ) -> String {
     let shots: Vec<serde_json::Value> =
         shots.iter().map(|(name, expect)| serde_json::json!({ "name": name, "expect": expect })).collect();
-    let value = serde_json::json!({
+    let mut value = serde_json::json!({
         "scenario": scenario,
         "ok": ok,
         "frames": frames,
@@ -1036,6 +1069,12 @@ fn report_json(
         "errors": errors,
         "shots": shots,
     });
+    // Steady wrap S6: a scenario's measurements (`Scratch::data`); the key only when there are some.
+    if !data.is_empty()
+        && let Some(map) = value.as_object_mut()
+    {
+        map.insert("data".to_owned(), serde_json::Value::Object(data.clone()));
+    }
     serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_owned())
 }
 
@@ -1255,7 +1294,8 @@ mod tests {
 
     #[test]
     fn report_has_the_contract_fields() {
-        let json = report_json("smoke", true, 42, [1280, 800], [1280, 800], false, &[], &[("a", "the model")]);
+        let none = serde_json::Map::new();
+        let json = report_json("smoke", true, 42, [1280, 800], [1280, 800], false, &[], &[("a", "the model")], &none);
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(v["scenario"], "smoke");
         assert_eq!(v["ok"], true);
@@ -1265,6 +1305,13 @@ mod tests {
         assert_eq!(v["size_clamped"], false);
         assert_eq!(v["errors"], serde_json::json!([]));
         assert_eq!(v["shots"], serde_json::json!([{ "name": "a", "expect": "the model" }]));
+        // Steady wrap S6: "data" only when a scenario measured something.
+        assert!(v.get("data").is_none());
+        let mut data = serde_json::Map::new();
+        data.insert("ball".to_owned(), serde_json::json!({ "frame_deg": [0.0, 0.01] }));
+        let json = report_json("wrap_steady", true, 7, [1280, 800], [1280, 800], false, &[], &[], &data);
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["data"]["ball"]["frame_deg"], serde_json::json!([0.0, 0.01]));
     }
 
     /// Stickers P6a: a step aimed at the sticker canvas finds its rect in `AppState::sticker_canvas_rect` and fails

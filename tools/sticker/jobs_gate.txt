@@ -81,3 +81,4 @@ sticker_flow_path|@SAMPLES@/DamagedHelmet.glb|helmet
 sticker_grabcut|-|
 sticker_live_copy|-|
 sticker_watch_folder|-|
+wrap_steady|-|

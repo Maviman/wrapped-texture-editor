@@ -46,6 +46,7 @@ mod sticker_layout;
 mod sticker_link;
 mod sticker_paint;
 mod sticker_tab;
+mod wrap_steady;
 
 /// Every scenario `scenario` accepts, in the order of the 8.11 table.
 const NAMES: &[&str] = &[
@@ -124,6 +125,7 @@ const NAMES: &[&str] = &[
     "sticker_grabcut",
     "sticker_live_copy",
     "sticker_watch_folder",
+    "wrap_steady",
 ];
 
 /// Colour of the 3D stroke of the default content.
@@ -224,6 +226,7 @@ pub fn scenario(name: &str, args: &CliArgs) -> Option<Vec<Step>> {
         "sticker_grabcut" => sticker_grabcut::sticker_grabcut(),
         "sticker_live_copy" => sticker_doors::sticker_live_copy(),
         "sticker_watch_folder" => sticker_doors::sticker_watch_folder(),
+        "wrap_steady" => wrap_steady::wrap_steady(),
         _ => return None,
     };
     steps.push(Step::Screenshot);
@@ -4326,7 +4329,7 @@ pub fn timeouts(name: &str) -> Option<(Duration, Duration)> {
     match name {
         "workflow_path" | "fuzz_path" | "brush_types_path" | "text_preview_path" | "final_bake_async" | "wrap_surface"
         | "export_flow" | "export_unsettled" | "save_unsettled" | "objects_path" | "objects_flow_path" | "sticker_link"
-        | "layer_link" | "sticker_flow_path" => {
+        | "layer_link" | "sticker_flow_path" | "wrap_steady" => {
             Some((Duration::from_secs(300), Duration::from_secs(3600)))
         }
         // Branch `companion`: the Android end-to-end run waits up to 300 s for the tablet.
@@ -9371,9 +9374,9 @@ mod tests {
             assert!(matches!(steps.last(), Some(Step::Exit)), "{name} does not end with Exit");
         }
         assert!(scenario("no such scenario", &args).is_none());
-        assert_eq!(scenario_names().len(), 75);
+        assert_eq!(scenario_names().len(), 76);
         // Stickers P6a (review B15): every shot of a sticker scenario says what it must show.
-        for name in scenario_names().iter().filter(|n| n.starts_with("sticker") || n.starts_with("layer_link")) {
+        for name in scenario_names().iter().filter(|n| n.starts_with("sticker") || n.starts_with("layer_link") || n.starts_with("wrap_steady")) {
             // Stickers P9a: a `*_path` scenario has its steps only with a PATH (`sticker_link_path`: a PSD file).
             let with_path = CliArgs { path: Some(PathBuf::from("x.psd")), screenshot: None, scenario: String::new(), size: [1280, 800], log: None };
             let steps = scenario(name, if name.ends_with("_path") { &with_path } else { &args }).unwrap();
@@ -9420,7 +9423,7 @@ mod tests {
         let args = CliArgs { path: None, screenshot: None, scenario: "open_path".into(), size: [1280, 800], log: None };
         let steps = scenario("open_path", &args).unwrap();
         let state = AppState::new(crate::state::Prefs::default(), true);
-        let scratch = Scratch { values: Default::default(), out_stem: PathBuf::from("x") };
+        let scratch = Scratch::new(PathBuf::from("x"));
         let Step::Assert(_, f) = &steps[0] else { panic!("the first step is not an assert") };
         assert!(f(&state, &scratch).unwrap_err().contains("PATH"));
         let with_path = CliArgs { path: Some(PathBuf::from("m.obj")), ..args };
@@ -9439,7 +9442,7 @@ mod tests {
     fn default_content_asserts_hold_on_a_headless_document() {
         // The layer rule of the default content, checked on a document built like the scenario does it.
         let mut state = crate::tools::test_support::state_with(SampleKind::Sphere);
-        let mut scratch = Scratch { values: Default::default(), out_stem: PathBuf::from("x") };
+        let mut scratch = Scratch::new(PathBuf::from("x"));
         remember_initial(&mut state, &mut scratch).unwrap();
         assert!(assert_default_layers(state.doc().unwrap()).is_err());
         assert!(assert_default_content(&state, &scratch).is_err());

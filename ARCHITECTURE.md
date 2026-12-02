@@ -241,6 +241,21 @@ layout); each package adds its part here and in the sections it names.
   levelling jumps (check-S4 finding 2) stay open: the suggested fade by the mean's resultant length cannot tell a cone
   tip (0.90-0.98) from a cube corner (0.89), and the jumps lie between exact seeds (never turned) and relaxed layouts
   clamped at 15 degrees.
+- **S6 (2026-12-02, `docs/notes/wraplock/build-S6.md`): the scenario, the sweeps, the documents.** The scenario
+  `wrap_steady` (8.11) drives the whole path through the app's pointer path: a layered arrow sticker dragged in a zigzag
+  over six facets of a flat-shaded 8 x 6 ball (every frame's up on the screen exactly the start's; the laid picture's
+  mean up steps 6.2 / drifts 4.0 degrees against the old path's 14.9 / 14.6, its centre 4.8 / 4.8 against 19.1 / 18.7),
+  the same drag of a Project stamp equal to `moved_to` bit for bit, the Cube sample across an edge (exact) and round a
+  corner (cut), the ring on the dome with the welded rod (tip, side, beside: one island pressed, round within 0.026,
+  centred on the rod's foot; unticked: the old torn ring, 1.82), the ring as a layered sticker with a 12-px stroke, the
+  text "STEADY" over the rod (rows within 1.15 degrees), save and reopen. The identity sweep (legacy run against the E0
+  baseline: only the known wrapped-drag and toast files differ) and the 17-model wrap sweep (Jump off and on; the
+  legacy run equals E0 everywhere, the steady run is worse in some metrics on seven models, mostly through the probe's
+  other placement, partly through the converged, levelled layout: open for the main session) are in the build note;
+  the hand tests for the user
+  are 26-29 of `dist/HOW_TO_TEST.txt`. What the user is told (main session): on a low-poly model a flat picture must
+  look a little different on each facet; the frame and the picture's mean angle near its centre stay put, single points
+  of the picture can still wobble where it crosses a facet edge.
 - **Not yet**: islands larger than a fifth of the picture's footprint, parts running out of the base
   fit's capsule (a rod taller than about 2.4 x the picture's half size, a ledge) and a thin text line over a tall rod
   (the base fit refused) keep the legacy layout (D6, D8). The Rotation number, the text curve-point drag, the sticker
@@ -739,6 +754,7 @@ Integration tests (`crates/wte_core/tests/`, outside `src`):
 | `doors/watch.rs` | stickers S2 | `FolderWatcher` (one polling thread per watched folder), `FolderEvent`, `FolderTimes`, `Known`, `MAX_FOLDER_PICTURES` (8.18) |
 | `doors/tests.rs` | stickers S2 | the unit tests of S2 (9.2) |
 | `selftest/scenarios/sticker_doors.rs` | stickers S2 | the scenarios `sticker_live_copy`, `sticker_watch_folder` (8.11) |
+| `selftest/scenarios/wrap_steady.rs` | steady wrap S6 | the scenario `wrap_steady` (8.11, STEADY_WRAP_PLAN 5 S6 (a)) |
 | `sticker/tools/cut_box.rs`, `sticker/tools/tests_s1.rs` | stickers S1 | the Cut Out Box tool: the box, the cut's job and its landing (8.15); its tests |
 | `sticker/tools/{transform,crop,text,shape}.rs` | stickers P8 | the Move tool's transform handles (`Handle`, `dragged`, `BoxCache`), the Crop tool (`CropOptions`, `CropGrip`, `apply`), the Text tool (`click`, `add`, `spec_of`), the Shape tool (`ShapeOptions`, `drag_box`, `add`) |
 | `sticker/{layout,adjust_ui,library}.rs` | stickers P8 | the Sticker and Layer commands (`Layout`, `merge_down`, `toggle_clip`, `layer_transform`, `export_psd` / `write_psd`), the Adjustments block, the sticker library (`LibraryState`, the listing job, `save`, `add`) |
@@ -6917,7 +6933,10 @@ Round 4 (scaffold S2):
   exactly in the frames in which that tab's content was drawn), `font_samples: FontSampleState` (the picker's samples
   and atlas textures), `tool_probe: ToolProbe { cursor_footprint, cursor_wires, text_hover, wrap_controls }` (what the
   active tool showed in the last frame, for the scenarios, which see `AppState` only; round 6: `wrap_controls:
-  Option<bool>` = the two Wrap option controls as the tool options drew them, `Some(enabled)`, `None` when not shown).
+  Option<bool>` = the two Wrap option controls as the tool options drew them, `Some(enabled)`, `None` when not shown;
+  steady wrap S6: `body_drag_ray: Option<Ray>` = the cursor's ray of the Transform tool's last body-drag move in a 3D
+  view (written by `TransformTool::drag`, left after the drag), `pressed_line: Option<String>` = the selected stamp's
+  "Pressed over ..." line as last drawn; the selected stamp's "Steady wrap" checkbox is `PanelHit::StampSteadyWrap`).
 - `Dialog::CloseOpenings(Box<OpeningsDialogState { path, count, largest, closed_parts, choice, by_user, for_eraser }>)`:
   "how should the openings of this brush shape be closed?" (ROUND4_PLAN section 7 item 5).
 - `Prefs` gains `brush`, `eraser` (`BrushSettings`), `brush_shape_path: Option<PathBuf>`, `brush_shape_close:
@@ -7889,7 +7908,10 @@ Final per click; Project -> Wrap sets `steady` to the tools' setting in the same
 that turns the flag off drops `lock_view` (the file writes it only with the flag, S4b); greyed
 out in Project with "Used in Wrap mode"; disabled with the other fields on a locked stamp). A selected steady stamp whose
 `stamp_wrap_steady` reports `islands > 0` gets the weak line "Pressed over 1 small raised part" / "Pressed over N small
-raised parts" (`tool_options::pressed_text`) after the wrap stats lines (none in S1: the layout does not press yet).
+raised parts" (`tool_options::pressed_text`) after the wrap stats lines (S3 presses islands). Steady wrap S6, for
+the self-test only (no behaviour): every body-drag move in a 3D view writes its cursor ray to
+`ToolProbe::body_drag_ray`; `placement_fields` records the checkbox's rect (`PanelHit::StampSteadyWrap`) and the
+pressed line (`ToolProbe::pressed_line`).
 
 **Brush / Eraser in 3D (round 4, B7)**, from step (6) of the table on:
 (6) `BrushParams.radius = size_px / 2 * doc.texel_world_size(set)`, colour = primary; the tip of the settings
@@ -9473,7 +9495,7 @@ the import scenarios write their files with `samples::to_obj` and `encode_png` i
 Round 4: 37 scenarios (25 of round 3, the ten above and the gate's two measuring scenarios `text_preview_path` and
 `brush_hover`); round 5 adds `final_bake_async` (38); round 6 adds `wrap_surface` (39); export-select adds
 `export_selected`, `export_zip` and `export_flow` (42, rows below the table); fix_export adds `export_unsettled`,
-`export_nouv` and `export_errors` (45); polish adds `save_unsettled` (46); accept_fixes adds `export_checks` (47); objects-tabs adds `side_tabs`, `objects` and `objects_path` (50) and its critic `objects_flow_path` (51); `scenarios::tests` checks the count. fix_export also extends `export_flow` (the
+`export_nouv` and `export_errors` (45); polish adds `save_unsettled` (46); accept_fixes adds `export_checks` (47); objects-tabs adds `side_tabs`, `objects` and `objects_path` (50) and its critic `objects_flow_path` (51); the stickers branches bring `NAMES` to 75 and steady wrap S6 adds `wrap_steady` (76; the gate's job list `tools/sticker/jobs_gate.txt` has 83 jobs); `scenarios::tests` checks the count. fix_export also extends `export_flow` (the
 dialog's Layers choice switched to Visible and back after "Export this layer"; the toast says "1 file"; everything as
 loose files into `<out>_<model>_loose`, equal to the zip's entries byte for byte; the selection as a zip into `_all`:
 `<base>_selection.zip` next to the unchanged `<base>.zip`, every entry equal to the full package's; Duplicate and Delete
@@ -9518,9 +9540,18 @@ counted down) instead of failing (`export_errors`).
 | `sticker_watch_folder` | Stickers S2 (`sticker_doors.rs`). Sphere, 3D; `<out_stem>_assets\doc-assets\` with badge.png (96 x 96 orange), star.png (64 x 64 green) and a text file; the poll 200 ms; `Doors(WatchFolder(Some(folder)))` (shot `watch_two`); the badge as the Stamp tool's source and a click on the model; badge.png saved blue through a temp file and a rename (shot `watch_updated`); a 160 x 96 badge written in place; undo, 1.5 s; Read again (`PanelHit::TrayWatchRescan`); undo everything, redo everything; Save As, `OpenProject`, 1.5 s (shot `watch_reopened`); Stop watching | two kept tray stickers badge / star, one entry "Stickers from Folder"; the update: the same sticker, one entry "Update Sticker from Folder", the stamp's placement unchanged, the composite changed; the wide file: artboard 160 x 96, the stamp still its user; after the undo nothing comes back by itself; Read again: one entry, the wide badge again, the unchanged star counted as `same`; undoing everything gives the start (document hash, empty tray) and the folder applies nothing again, redoing everything the end; reopened: the folder watched with its two files known, nothing applied, not modified, no entry; Stop watching: no folder, both stickers stay, modified, no entry, "Watch a folder..." back |
 | `sticker_pen` | Stickers P7a (`sticker_paint.rs`). The same start; the sticker Brush 24 px with pressure driving the size from 0; a pen stroke at pressure 0.2 along y = 70 and one at 1.0 along y = 170 (`Step::Pen` on the canvas); the inverted pen (eraser end) across both at x = 128 (shot `pen_canvas`); a barrel drag; Fit; undo every step; Esc | two "Sticker Brush" entries, the full stroke at least three times as wide as the light one in column 128 (and at least 20 px); the eraser end: one "Sticker Eraser" entry, both lines cut, the sticker Eraser in every contact frame (`pen_eraser_frames` counts the sticker tool in the view), the Brush back after the pen left; the barrel drag pans the canvas camera and changes nothing; undoing everything gives the start |
 | `companion_host` | Branch companion: the desktop side of the Android end-to-end run (`tablet-companion/tools/e2e.sh`) and of `tools/companion/host_probe.py`. Sphere, 2D, brush as `pen`; listens on 127.0.0.1:`WTE_COMPANION_PORT` (47811) with `WTE_COMPANION_TEST_CODE` (fixed code, pairing window always open) and `WTE_COMPANION_AUTO_ALLOW=1` (confirm mode); `WTE_COMPANION_ADB_SERIAL` starts the adb watcher for that serial only. Writes `<out_stem>_coords.json` (port, surface, ppp, 2D view centre, stroke row in surface pixels), waits up to 300 s (step timeout; run 330 s) until `WTE_COMPANION_EXPECT_SESSIONS` (default 1) sessions each drew a stroke with varying pressure (>= 20 % of the range, >= 3 samples), asserts paint and undo steps, keeps serving for `WTE_COMPANION_LINGER_MS` (default 0, at most 60 s; the tablet test takes its screenshot meanwhile), then the screenshot. The variables are read only in `--screenshot` runs. |
+| `wrap_steady` | Steady wrap S6 (STEADY_WRAP_PLAN 5 S6 (a); `selftest/scenarios/wrap_steady.rs`). The models written into `<out_stem>_assets` with `samples::to_obj` (`faceted(uv_sphere(8, 6, 1))`, `dome_antenna(Welded)`) plus `arrow.png` and `ring.png` (`arrow_picture`, `ring_picture`, 256 px), opened with `ConfirmPending(NewFromModel)` and the import accepted; the Cube sample. Every drag goes through `Step::Pointer` (one point per frame) and is recorded frame by frame by a `Step::Watch` function (the selected stamp's placement and `ToolProbe::body_drag_ray`). (1) The ball, camera yaw 0.2 / pitch 0.15; New Sticker from `arrow.png` (a layered sticker, the Stamp tool's source), Wrap with Steady wrap on, half 0.25, placed at disc (-0.6, -0.2) (shot `steady_ball_start`); a zigzag `(1.35 t, 0.4 t + 0.4 sin 5 pi t)` x the ball's screen radius as two drags of 12 frames (shots `steady_ball_mid`, `steady_ball_end`); Save As `<out>_ball.wtep`. (7) The steady arrow's layer hidden; the sticker placed again in Project at the same point and dragged along the whole zigzag in one drag (shot `project_ball_end`). (2) The Cube sample, yaw pi/4 / pitch 0.55, the arrow image in Wrap at Rotation 50 (about 25 degrees on the screen), half 0.2, on the +Z face; a drag across the vertical edge to the +X face, 0.04 from the edge (shot `steady_cube_edge`), then up round the top corner onto the top face (shot `steady_cube_corner`); Save As `<out>_cube.wtep`. (3) The dome, yaw 0.3 / pitch 1.0; the ring image in Wrap, half 0.35, clicked on the rod's tip (shot `steady_ring_tip`), dragged to the rod's side (shot `steady_ring_side`), then beside it, 0.25 hw from the axis (shot `steady_ring_beside`). (4) Two undos; a click on the selected stamp's "Steady wrap" (`PanelHit::StampSteadyWrap`, revealed in the Tool tab) unticks it (shot `legacy_ring_tip`); Save As `<out>_legacy.wtep`; a second click ticks it; the two clicks undone. (5) The ring image's layer hidden; New Sticker from `ring.png` placed on the tip and given a 12-px black stroke (`SetStampStyles`, shot `steady_sticker_ring`); its layer hidden; the Text tool, "STEADY" at 20 %, clicked on the tip (shot `steady_text`). (6) The ring image shown, the text hidden, Save As `<out>_dome.wtep`, `OpenProject` (shot `steady_reopened`). Before every shot the timed toasts are dismissed (`Toasts::dismiss_timed`). Run time about 10 s | (1) the imported ball is flat-shaded (80 triangles, shading normals within 0.05 degree of the face normals); the arrow is a `StampSource::Sticker`, Wrap, steady, with the click's ray as its view; each drag one entry and 12 placements; over the 24 frames: the frame's up on the screen (along each frame's ray, the press ray for the start) within 0.1 degree of the start's, the cursor over >= 5 facets, the laid picture's mean up on the screen (a fresh `wrap_param` of every recorded placement, the S4b metric) step <= 6.4 / drift <= 8.8 degrees (S4b's faceted-ball limits) and its centre no more than 1.1 x the old path's (`moved_to` + the legacy layout on the same rays, logged), the last layout equal to the document's; no UI frame of the drags over 50 ms (`frame_work`); saved with `wrap_steady` and `wrap_view`, reader 4. (7) one entry, 25 placements (the press frame and 24 moves), each equal to `start.moved_to(hit)` on its ray bit for bit (depth re-fitted, back-face rule as before). (2) the stamp faces +Z, steady; per drag one entry, >= 6 placements, every frame's up within 0.1 degree of the start's; the edge layout not relaxed (exact); the laid picture's centre / mean screen angles before and after each drag logged; saved with `wrap_steady`. (3) after each placement or drag: one entry, `islands == 1`, the panel's "Pressed over 1 small raised part" (`ToolProbe::pressed_line`), the ring at 0.8 hw round within 0.03 (64 samples, the angular radius about the ring's own centre on the unit dome; also 0.5 hw logged), no sample off the surface or on the rod, the origin within 1.5 r of the rod's axis on the tip and the side. (4) after the undos the tip's composite; unticked: one entry, not steady, no view, the ring's roundness >= 0.5 x E0's legacy 1.673; saved without `wrap_steady` / `wrap_view`, reader 3; ticked again: one entry, steady without a view (S4b: a stamp ticked again lays without one until its next drag, so its composite differs from step 3's, logged), the ring limits of (3); the two clicks undone: step 3's composite. (5) the sticker is a `StampSource::Sticker`, the stroke one entry and its bake placement grown (1.109 x), the ring limits of (3); the text steady, `islands == 1`, its baseline chords at -+0.2 .. 0.8 hw within 2 degrees of the frame's right axis in the dome's tangent plane. (6) the reopened composite equals the saved one, reader 4, `wrap_steady` and `wrap_view` on all three stamps. `OUT.json` "data" holds the per-frame angles (`ball`: `frame_deg`, `centre_deg`, `mean_up_deg` and the old path's; `cube_edge` / `cube_corner`: `frame_deg`, `picture_before_deg` / `picture_after_deg`), the rings and the text |
 
 Branch `companion`: `Step::Until(label, fn(&AppState, &Scratch) -> Result<bool, String>)` waits, one check per frame
 and at most the step timeout, for a condition set from outside the frame loop (the test tablet's thread); `Err` fails.
+
+Steady wrap S6: `Step::Watch(Option<fn(&AppState, &mut Scratch)>)` installs a function the runner calls once per frame,
+before the frame's step work (it sees what the previous frame's input did), until `Watch(None)`: a pointer step runs
+all its frames at once, so a scenario that measures every frame of a drag records it there (`Scratch::frames:
+Vec<DragFrame { ray, placement }>`). `Scratch::data` (a JSON object) is written into `OUT.json` as `"data"` when it is
+not empty (`report_json`). `Toasts::dismiss_timed` drops the Info and Warning toasts at once (errors stay); toasts fade
+by the runner's frame clock, so a scenario calls it before a named shot to make the shot independent of how many
+frames the earlier steps waited.
 
 Gate 3 added named mid-run captures (`Step::Shot`) for the report:
 `brush_shape` `_dialog` (the closing dialog), `text_tab` `_page_character` / `_page_warp` / `_page_path`, `text_fonts`
@@ -11393,6 +11424,8 @@ E0's drags: under the laid view the re-based lock is the frame's up bit for bit)
 (the look's mean against the frame's up equals the levelling's own measure after its turn, 78 layouts); ignored
 `measure_fix_s4_detail` (per position: the same view, and under an orbit the frame's up / re-based / re-based at the
 start's own origin and normal).
+S6: ignored `measure_s6_sweep17_like_for_like` (env `WTE_S6_SWEEP`: the 17-model sweep's logged steady placements,
+each rebuilt with the flag off and on: case and the size-dependent statistics side by side, build-S6.md (c)).
 
 ### 9.2 `wte_app` tests
 
@@ -11418,6 +11451,11 @@ Project, one entry per click, Project -> Wrap sets it, Wrap -> Project keeps it,
 queues no action); `panels::tool_options::tests::the_pressed_line_names_the_raised_parts`;
 `state::tests::wrap_layout_env_switch_and_session_only_steady`. The two round-6 panel tests of the selector are
 unchanged and green.
+
+Steady wrap S6: the scenario `wrap_steady` (8.11; its shots must say what they show, like the sticker scenarios', and
+`scenarios::tests::every_listed_scenario_exists_and_ends_with_a_capture` counts 76 scenarios);
+`selftest::tests::report_has_the_contract_fields` also checks that `"data"` is written only when a scenario measured
+something.
 
 Stickers P6b (app, besides `sticker/tests_p6b.rs` of 8.15): `control_sweep/sticker_panel_tests.rs`
 (`every_control_of_the_sticker_tab_is_laid_out_and_queues_its_action`: every control's rect and the action it queues,

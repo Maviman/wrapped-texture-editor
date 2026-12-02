@@ -231,6 +231,8 @@ pub enum PanelHit {
     StickerHeaderEditIn,
     /// The sticker's name field in the canvas header.
     StickerNameField,
+    /// Steady wrap S6: the "Steady wrap" checkbox of the selected stamp's placement fields (Transform options).
+    StampSteadyWrap,
     /// A button of a link question (`Dialog::Link`), left to right.
     LinkDialogButton(u8),
     // ---- stickers P9b: the editor list ----
@@ -987,6 +989,12 @@ pub struct ToolProbe {
     /// were when the dialog closes.
     pub export_caption: Option<String>,
     pub export_files: Vec<String>,
+    /// Steady wrap S6 (scenario `wrap_steady`): the ray of the Transform tool's last body-drag move in a 3D view (the
+    /// cursor's ray the drag frame was made along). Left as it was after the drag.
+    pub body_drag_ray: Option<wte_core::Ray>,
+    /// Steady wrap S6: the "Pressed over ..." line of the selected stamp's placement fields as drawn in the last frame
+    /// that drew them (`None` when they drew none).
+    pub pressed_line: Option<String>,
 }
 
 /// Where the sample of one font family lies in the sample atlases.

@@ -53,12 +53,17 @@ pub(crate) fn mode_selector(ui: &mut egui::Ui, mode: SurfaceMode) -> Option<Surf
 /// Steady wrap (STEADY_WRAP_PLAN 2.2): the checkbox "Steady wrap", drawn directly under the mode selector; usable in
 /// Wrap, greyed out in Project ("Used in Wrap mode"). Returns the new value when it was clicked.
 pub(crate) fn steady_control(ui: &mut egui::Ui, mode: SurfaceMode, steady: bool) -> Option<bool> {
+    steady_checkbox(ui, mode, steady).0
+}
+
+/// `steady_control` and the checkbox's rect (steady wrap S6: the scenario `wrap_steady` clicks it).
+fn steady_checkbox(ui: &mut egui::Ui, mode: SurfaceMode, steady: bool) -> (Option<bool>, egui::Rect) {
     let mut on = steady;
     let resp = ui
         .add_enabled(mode == SurfaceMode::Wrap, egui::Checkbox::new(&mut on, "Steady wrap"))
         .on_hover_text(STEADY_HOVER)
         .on_disabled_hover_text(WRAP_ONLY_HOVER);
-    (resp.changed() && on != steady).then_some(on)
+    ((resp.changed() && on != steady).then_some(on), resp.rect)
 }
 
 /// Steady wrap (STEADY_WRAP_PLAN 2.2): the panel line of a selected steady stamp laid around small raised parts
@@ -785,14 +790,18 @@ fn stamp_properties(
 
     // The text fields of a text stamp are the Text block above (`text_block::show`, round 4).
     ui.separator();
-    let mut probe = None;
+    let mut probe = PlacementProbe::default();
     let steady_default = state.tools.stamp.steady;
     ui.add_enabled_ui(!locked, |ui| {
         placement_fields(ui, ps, state.doc(), &stamp, diag, tex_width, steady_default, actions, &mut probe)
     });
-    if probe.is_some() {
-        state.tool_probe.wrap_controls = probe;
+    if probe.wrap_controls.is_some() {
+        state.tool_probe.wrap_controls = probe.wrap_controls;
     }
+    if let Some(rect) = probe.steady_rect {
+        state.panel_rects.insert(PanelHit::StampSteadyWrap, rect);
+    }
+    state.tool_probe.pressed_line = probe.pressed_line;
 
     ui.add_space(4.0);
     ui.horizontal(|ui| {
@@ -803,6 +812,15 @@ fn stamp_properties(
             actions.push(AppAction::SelectStamp(None));
         }
     });
+}
+
+/// What `placement_fields` drew that the self-test reads (`ToolProbe::wrap_controls`, `PanelHit::StampSteadyWrap`,
+/// `ToolProbe::pressed_line`; steady wrap S6).
+#[derive(Default)]
+struct PlacementProbe {
+    wrap_controls: Option<bool>,
+    steady_rect: Option<egui::Rect>,
+    pressed_line: Option<String>,
 }
 
 /// `new` (an edit of the projected placement `old`) with its depth range re-fitted to the surface when the depth of
@@ -822,7 +840,7 @@ fn refit_auto_depth(doc: Option<&wte_core::Document>, old: &Placement, new: Plac
 /// the placement for switching back). `probe` records the Wrap option controls (`ToolProbe::wrap_controls`). Steady
 /// wrap (STEADY_WRAP_PLAN 2.2): "Steady wrap" under the selector (one Final edit per click; greyed out in Project);
 /// Project -> Wrap sets the flag to the tools' `steady_default` in the same edit, Wrap -> Project keeps it; a steady
-/// stamp laid around small raised parts says so under the stats lines.
+/// stamp laid around small raised parts says so under the stats lines. `probe` gets what the self-test reads.
 #[expect(clippy::too_many_arguments, reason = "the fields' whole context")]
 fn placement_fields(
     ui: &mut egui::Ui,
@@ -833,7 +851,7 @@ fn placement_fields(
     tex_width: f32,
     steady_default: bool,
     actions: &mut Vec<AppAction>,
-    probe: &mut Option<bool>,
+    probe: &mut PlacementProbe,
 ) {
     let id = stamp.id;
     let placement = stamp.placement;
@@ -847,16 +865,19 @@ fn placement_fields(
             let steady = if mode == SurfaceMode::Wrap { steady_default } else { pr.steady };
             actions.push(final_edit(Projector { mode, steady, lock_view: pr.lock_view.filter(|_| steady), ..pr }));
         }
-        if let Some(steady) = steady_control(ui, pr.mode, pr.steady) {
+        let (steady, rect) = steady_checkbox(ui, pr.mode, pr.steady);
+        probe.steady_rect = Some(rect);
+        if let Some(steady) = steady {
             actions.push(final_edit(Projector { steady, lock_view: pr.lock_view.filter(|_| steady), ..pr }));
         }
-        if let Some(wrap) = wrap_option_controls(ui, pr.mode, pr.wrap, probe) {
+        if let Some(wrap) = wrap_option_controls(ui, pr.mode, pr.wrap, &mut probe.wrap_controls) {
             actions.push(final_edit(Projector { wrap, ..pr }));
         }
         if wrapped {
             wrap_stats_lines(ui, doc.and_then(|d| d.stamp_wrap_stats(id)), pr.wrap);
             if let Some(text) = doc.and_then(|d| d.stamp_wrap_steady(id)).filter(|_| pr.steady).and_then(|s| pressed_text(s.islands)) {
                 help(ui, &text);
+                probe.pressed_line = Some(text);
             }
         }
         // Round 9 (package B, T9): the model itself reuses texture area under the picture.

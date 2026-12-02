@@ -4067,6 +4067,75 @@ fn measure_check_s2_sweep17() {
     }
 }
 
+/// S6 (plan 5 S6 (c)): the 17-model sweep's steady run places its stamps through the footprint probe, so its metrics
+/// differ from the legacy run's by the placement as well as by the layout. This rebuilds each steady step (10)
+/// placement (the list of `measure_check_s2_sweep17`, env `WTE_S6_SWEEP`) with the flag on and off on the same
+/// placement and prints the size-dependent statistics of both (`stats_for`: covered, seams, flipped, lost_cut, shown,
+/// relaxed, cut triangles) and the steady case, so a difference can be put down to the layout or to the placement.
+/// The stored lock's view is not in the log: the steady builds here have none (S4's levelling about `out`; the
+/// view's carry and levelling are rigid turns of the same relaxed shape).
+/// `cargo test -p wte_core --lib measure_s6_sweep17_like_for_like -- --ignored --nocapture --test-threads=1`.
+#[test]
+#[ignore = "S6 measurement (needs the sweep's models)"]
+fn measure_s6_sweep17_like_for_like() {
+    use crate::doc_build::TextureChoice;
+    let Ok(list) = std::env::var("WTE_S6_SWEEP") else {
+        eprintln!("WTE_S6_SWEEP not set, skipped");
+        return;
+    };
+    let src = cells();
+    let mut loaded: Option<(String, crate::document::Document, WrapMesh)> = None;
+    println!("| model | Jump | case | covered off / on | seams off / on | flipped off / on | lost_cut off / on | shown off / on | relaxed off / on |");
+    println!("|---|---|---|---|---|---|---|---|---|");
+    for line in std::fs::read_to_string(list).expect("the list").lines().filter(|l| !l.trim().is_empty()) {
+        let f: Vec<&str> = line.split('|').collect();
+        let path = f[0];
+        if loaded.as_ref().is_none_or(|l| l.0 != path) {
+            let model = crate::import::import_from_path(std::path::Path::new(path), &Default::default(), &crate::progress::NoProgress).expect("the model");
+            let n = model.mesh.sets.len();
+            let doc = crate::document::Document::from_import(model, vec![TextureChoice::Detected; n], &crate::progress::NoProgress).expect("a document");
+            let graph = WrapMesh::build(&doc.mesh);
+            loaded = Some((path.to_owned(), doc, graph));
+        }
+        let (_, doc, graph) = loaded.as_ref().unwrap();
+        let g: Vec<Vec<f32>> = f[1].split(';').map(|g| g.split(',').map(|v| f32::from_bits(v.trim().parse::<u32>().unwrap())).collect()).collect();
+        let mut p = wrapped(Vec3::ZERO, Vec3::Y, Vec3::X, Vec2::ONE);
+        p.origin = Vec3::new(g[0][0], g[0][1], g[0][2]);
+        p.rotation = glam::Quat::from_xyzw(g[1][0], g[1][1], g[1][2], g[1][3]);
+        p.half_size = Vec2::new(g[2][0], g[2][1]);
+        p.wrap = WrapOptions { jump_gaps: f[2] == "true", overlap: false };
+        p.flip_x = f[3] == "true";
+        p.flip_y = f[4] == "true";
+        let maps = doc.texel_maps();
+        let on = crate::wrap_param::wrap_param_in(&doc.mesh, &doc.bvh, graph, &maps, src.size(), &steady(p));
+        let off = crate::wrap_param::wrap_param_in(&doc.mesh, &doc.bvh, graph, &maps, src.size(), &Projector { steady: false, ..p });
+        let (Some(on), Some(off)) = (on, off) else {
+            println!("| {path} | {} | no parameterization | | | | | | |", f[2]);
+            continue;
+        };
+        let (a, b) = (off.stats_for(&p), on.stats_for(&steady(p)));
+        println!(
+            "| {} | {} | {:?}, islands {} | {:.4} / {:.4} | {} / {} | {} / {} | {:.4} / {:.4} | {:.4} / {:.4} | {} / {} |",
+            std::path::Path::new(path).file_name().unwrap().to_string_lossy(),
+            f[2],
+            on.steady_case(),
+            on.steady_info().islands,
+            a.covered,
+            b.covered,
+            a.seams,
+            b.seams,
+            a.flipped,
+            b.flipped,
+            a.lost_cut,
+            b.lost_cut,
+            a.shown,
+            b.shown,
+            a.relaxed,
+            b.relaxed
+        );
+    }
+}
+
 /// Checker of S2 (check-S2.md finding 2, the sweep's `tiles300`: 90,000 separate quads with gaps): a picture over a
 /// floor of separate tiles (24 x 24 tiles of 0.09 with gaps of 0.01, each its own part), centred on a tile and in a
 /// gap, Jump small gaps off and on, stays case B with the legacy layout. With the builder's seed rule the triangle

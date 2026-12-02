@@ -15,6 +15,10 @@
 - **Live PNG copies and a watched folder:** keep a PNG of a sticker or a paint layer up to date for PhotoCraft's Place
   Linked; File > Watch Folder for Stickers... turns every PNG of a folder (PhotoCraft's Image Assets) into a tray
   sticker that updates itself.
+- **Steady wrap:** wrapped stickers keep their angle while you drag them over low-poly or jagged models, and a new
+  per-stamp option, Steady wrap (on for new wrapped stamps), lays a picture around a small raised part under its
+  middle, such as an antenna on a dome, instead of over it. On a flat-faceted model a flat picture still looks a
+  little different on each facet.
 - Projects with stickers need this version or newer to open; projects from 0.3.0 open and export exactly as before.
 - Help > About > Licences... lists the licence of the PhotoCraft code the sticker editor adapts (also installed in
   the `licenses` folder).

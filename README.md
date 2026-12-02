@@ -44,6 +44,11 @@ pushed; the installer script is [`installer/WrappedTextureEditor.iss`](installer
   shared between projects.
 - Projects with stickers are saved as project format 4 (older versions say the project was made by a newer version);
   projects made with 0.3.0 open and export exactly as before.
+- **Steady wrap** (a checkbox under "On the model: Project | Wrap", on for every new wrapped stamp): a wrapped sticker,
+  picture or text keeps its angle on the screen while you drag it, also over low-poly or jagged models, and a small
+  raised part under its middle (an antenna on a dome) gets the picture pressed onto it, so a round design stays round
+  and centred on it. On a flat-faceted model a flat picture still looks a little different on each facet. Wrapped
+  stamps of older projects keep their look (the box unticked) and get the steady drag; ticking the box lays them anew.
 
 ## Working with PhotoCraft and Photoshop
 

@@ -126,6 +126,12 @@ impl Toasts {
         &self.error_texts
     }
 
+    /// Steady wrap S6: drops the timed (Info and Warning) toasts at once, as their fade would; errors stay. The
+    /// self-test calls it before a named shot, so the shot does not depend on how many frames the steps before it took.
+    pub(crate) fn dismiss_timed(&mut self) {
+        self.visible.retain(|t| t.level == ToastLevel::Error);
+    }
+
     /// The texts of the toasts in the queue, oldest first (tests).
     #[cfg(test)]
     pub(crate) fn visible_texts(&self) -> Vec<&str> {

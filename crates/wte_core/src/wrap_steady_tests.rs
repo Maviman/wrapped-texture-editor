@@ -4072,8 +4072,9 @@ fn measure_check_s2_sweep17() {
 /// placement (the list of `measure_check_s2_sweep17`, env `WTE_S6_SWEEP`) with the flag on and off on the same
 /// placement and prints the size-dependent statistics of both (`stats_for`: covered, seams, flipped, lost_cut, shown,
 /// relaxed, cut triangles) and the steady case, so a difference can be put down to the layout or to the placement.
-/// The stored lock's view is not in the log: the steady builds here have none (S4's levelling about `out`; the
-/// view's carry and levelling are rigid turns of the same relaxed shape).
+/// The stored lock's view is not in the log: the steady builds here have none (S4's levelling about `out`).
+/// check-S6: the view is not a rigid turn of the same relaxed shape (it sets the anchor axes, so the spine and the
+/// whole relaxation change); `measure_check_s6_sweep17_with_view` rebuilds with the click's view and matches the app.
 /// `cargo test -p wte_core --lib measure_s6_sweep17_like_for_like -- --ignored --nocapture --test-threads=1`.
 #[test]
 #[ignore = "S6 measurement (needs the sweep's models)"]
@@ -4133,6 +4134,182 @@ fn measure_s6_sweep17_like_for_like() {
             a.relaxed,
             b.relaxed
         );
+    }
+}
+
+/// Checker of S6 (check-S6.md, 17-model sweep): `measure_s6_sweep17_like_for_like` rebuilds the steady placements
+/// without the lock's view, but the view is not only a rigid turn: it sets the anchor axes (`anchor_axes` ->
+/// `base::oblique_axes`), hence the spine and the whole relaxed layout. This one also rebuilds each placement with the
+/// view the app stored: the click's ray of the sweep's step (10), from the default camera framed on the model
+/// (`OrbitCamera::default()`: yaw 0.6, pitch 0.35, fov 45 degrees, distance = half diagonal / sin(fov / 2) x 1.15,
+/// target = the bounds' centre) to the legacy run's origin (the raw hit; the 7th field of each line of `WTE_S6_SWEEP`).
+/// Prints, per model and Jump: off (legacy) / on without a view / on with the view: case, seams, flipped, lost_cut,
+/// shown, covered, cg iterations and the levelling turn; the "with the view" column is what the app laid (its seams
+/// equal the steady run's log where the reconstruction is exact).
+/// `cargo test -p wte_core --lib measure_check_s6_sweep17_with_view -- --ignored --nocapture --test-threads=1`.
+#[test]
+#[ignore = "check-S6 measurement (needs the sweep's models)"]
+fn measure_check_s6_sweep17_with_view() {
+    use crate::doc_build::TextureChoice;
+    let Ok(list) = std::env::var("WTE_S6_SWEEP") else {
+        eprintln!("WTE_S6_SWEEP not set, skipped");
+        return;
+    };
+    let src = cells();
+    let mut loaded: Option<(String, crate::document::Document, WrapMesh)> = None;
+    println!("| model | Jump | case off / on / view | seams | flipped | lost_cut | shown | covered | cg | level (on / view) |");
+    println!("|---|---|---|---|---|---|---|---|---|---|");
+    let bits3 = |s: &str| -> Vec<f32> { s.split(',').map(|v| f32::from_bits(v.trim().parse::<u32>().unwrap())).collect() };
+    for line in std::fs::read_to_string(list).expect("the list").lines().filter(|l| !l.trim().is_empty()) {
+        let f: Vec<&str> = line.split('|').collect();
+        let path = f[0];
+        if loaded.as_ref().is_none_or(|l| l.0 != path) {
+            let model = crate::import::import_from_path(std::path::Path::new(path), &Default::default(), &crate::progress::NoProgress).expect("the model");
+            let n = model.mesh.sets.len();
+            let doc = crate::document::Document::from_import(model, vec![TextureChoice::Detected; n], &crate::progress::NoProgress).expect("a document");
+            let graph = WrapMesh::build(&doc.mesh);
+            loaded = Some((path.to_owned(), doc, graph));
+        }
+        let (_, doc, graph) = loaded.as_ref().unwrap();
+        let g: Vec<Vec<f32>> = f[1].split(';').map(bits3).collect();
+        let mut p = wrapped(Vec3::ZERO, Vec3::Y, Vec3::X, Vec2::ONE);
+        p.origin = Vec3::new(g[0][0], g[0][1], g[0][2]);
+        p.rotation = glam::Quat::from_xyzw(g[1][0], g[1][1], g[1][2], g[1][3]);
+        p.half_size = Vec2::new(g[2][0], g[2][1]);
+        p.wrap = WrapOptions { jump_gaps: f[2] == "true", overlap: false };
+        p.flip_x = f[3] == "true";
+        p.flip_y = f[4] == "true";
+        // The default camera framed on the model (`OrbitCamera::default`, `OrbitCamera::frame`); the click's ray from
+        // the eye to the legacy run's origin (the raw hit of the same click).
+        let b = doc.mesh.bounds;
+        let r = b.diagonal() * 0.5;
+        let distance = r / (std::f32::consts::FRAC_PI_4 * 0.5).sin() * 1.15;
+        let (sy, cy) = 0.6f32.sin_cos();
+        let (sp, cp) = 0.35f32.sin_cos();
+        let eye = b.center() + distance * Vec3::new(cp * sy, sp, cp * cy);
+        let view = f.get(6).copied().map(bits3).map(|o| (Vec3::new(o[0], o[1], o[2]) - eye).normalize());
+        let maps = doc.texel_maps();
+        let build = |q: &Projector| crate::wrap_param::wrap_param_in(&doc.mesh, &doc.bvh, graph, &maps, src.size(), q);
+        let off_p = Projector { steady: false, lock_view: None, ..p };
+        let on_p = Projector { steady: true, lock_view: None, ..p };
+        let view_p = Projector { steady: true, lock_view: view, ..p };
+        let name = std::path::Path::new(path).file_name().unwrap().to_string_lossy().into_owned();
+        let (Some(off), Some(on), Some(with)) = (build(&off_p), build(&on_p), build(&view_p)) else {
+            println!("| {name} | {} | no parameterization | | | | | | | |", f[2]);
+            continue;
+        };
+        let (a, b2, c) = (off.stats_for(&off_p), on.stats_for(&on_p), with.stats_for(&view_p));
+        println!(
+            "| {name} | {} | {:?} / {:?} / {:?} | {} / {} / {} | {} / {} / {} | {:.4} / {:.4} / {:.4} | {:.4} / {:.4} / {:.4} | {:.4} / {:.4} / {:.4} | {} / {} / {} | {:.2} / {:.2} |",
+            f[2],
+            off.steady_case(),
+            on.steady_case(),
+            with.steady_case(),
+            a.seams,
+            b2.seams,
+            c.seams,
+            a.flipped,
+            b2.flipped,
+            c.flipped,
+            a.lost_cut,
+            b2.lost_cut,
+            c.lost_cut,
+            a.shown,
+            b2.shown,
+            c.shown,
+            a.covered,
+            b2.covered,
+            c.covered,
+            a.cg_iters,
+            b2.cg_iters,
+            c.cg_iters,
+            on.steady_info().level_deg,
+            with.steady_info().level_deg
+        );
+    }
+}
+
+/// Checker of S6 (check-S6.md, 17-model sweep): how far the sweep's metrics move when only the frame's angle changes.
+/// Each steady placement of `WTE_S6_SWEEP` (with the 7th field, as `measure_check_s6_sweep17_with_view`) is turned
+/// about its normal by -6 .. 6 degrees in steps of 2 and laid by the legacy layout, the steady one without a view and
+/// the steady one with the click's view; prints the seams / flipped of every turn and min .. max of seams, flipped,
+/// lost_cut, shown and covered over the seven turns, the noise band
+/// a frame turned by the screen lock and the levelling moves a metric within.
+/// `cargo test -p wte_core --lib measure_check_s6_sweep17_turn_band -- --ignored --nocapture --test-threads=1`.
+#[test]
+#[ignore = "check-S6 measurement (needs the sweep's models)"]
+fn measure_check_s6_sweep17_turn_band() {
+    use crate::doc_build::TextureChoice;
+    let Ok(list) = std::env::var("WTE_S6_SWEEP") else {
+        eprintln!("WTE_S6_SWEEP not set, skipped");
+        return;
+    };
+    let src = cells();
+    let mut loaded: Option<(String, crate::document::Document, WrapMesh)> = None;
+    println!("| model | Jump | layout | seams | flipped | lost_cut | shown | covered |");
+    println!("|---|---|---|---|---|---|---|---|");
+    let bits3 = |s: &str| -> Vec<f32> { s.split(',').map(|v| f32::from_bits(v.trim().parse::<u32>().unwrap())).collect() };
+    for line in std::fs::read_to_string(list).expect("the list").lines().filter(|l| !l.trim().is_empty()) {
+        let f: Vec<&str> = line.split('|').collect();
+        let path = f[0];
+        if loaded.as_ref().is_none_or(|l| l.0 != path) {
+            let model = crate::import::import_from_path(std::path::Path::new(path), &Default::default(), &crate::progress::NoProgress).expect("the model");
+            let n = model.mesh.sets.len();
+            let doc = crate::document::Document::from_import(model, vec![TextureChoice::Detected; n], &crate::progress::NoProgress).expect("a document");
+            let graph = WrapMesh::build(&doc.mesh);
+            loaded = Some((path.to_owned(), doc, graph));
+        }
+        let (_, doc, graph) = loaded.as_ref().unwrap();
+        let g: Vec<Vec<f32>> = f[1].split(';').map(bits3).collect();
+        let mut p = wrapped(Vec3::ZERO, Vec3::Y, Vec3::X, Vec2::ONE);
+        p.origin = Vec3::new(g[0][0], g[0][1], g[0][2]);
+        p.rotation = glam::Quat::from_xyzw(g[1][0], g[1][1], g[1][2], g[1][3]);
+        p.half_size = Vec2::new(g[2][0], g[2][1]);
+        p.wrap = WrapOptions { jump_gaps: f[2] == "true", overlap: false };
+        p.flip_x = f[3] == "true";
+        p.flip_y = f[4] == "true";
+        let b = doc.mesh.bounds;
+        let distance = b.diagonal() * 0.5 / (std::f32::consts::FRAC_PI_4 * 0.5).sin() * 1.15;
+        let (sy, cy) = 0.6f32.sin_cos();
+        let (sp, cp) = 0.35f32.sin_cos();
+        let eye = b.center() + distance * Vec3::new(cp * sy, sp, cp * cy);
+        let view = f.get(6).copied().map(bits3).map(|o| (Vec3::new(o[0], o[1], o[2]) - eye).normalize());
+        let maps = doc.texel_maps();
+        let name = std::path::Path::new(path).file_name().unwrap().to_string_lossy().into_owned();
+        for (what, steady, with_view) in [("legacy", false, false), ("steady, no view", true, false), ("steady + view", true, true)] {
+            let mut rows: Vec<(u32, u32, f32, f32, f32)> = Vec::new();
+            for k in -3i32..=3 {
+                let q = Projector { steady, lock_view: if with_view { view } else { None }, ..p.rotated((2.0 * k as f32).to_radians()) };
+                if let Some(w) = crate::wrap_param::wrap_param_in(&doc.mesh, &doc.bvh, graph, &maps, src.size(), &q) {
+                    let s = w.stats_for(&q);
+                    rows.push((s.seams, s.flipped, s.lost_cut, s.shown, s.covered));
+                }
+            }
+            if rows.is_empty() {
+                println!("| {name} | {} | {what} | no parameterization | | | | |", f[2]);
+                continue;
+            }
+            let span_u = |sel: fn(&(u32, u32, f32, f32, f32)) -> u32| {
+                let v: Vec<u32> = rows.iter().map(sel).collect();
+                format!("{} .. {}", v.iter().min().unwrap(), v.iter().max().unwrap())
+            };
+            let span_f = |sel: fn(&(u32, u32, f32, f32, f32)) -> f32| {
+                let v: Vec<f32> = rows.iter().map(sel).collect();
+                format!("{:.4} .. {:.4}", v.iter().copied().fold(f32::INFINITY, f32::min), v.iter().copied().fold(f32::NEG_INFINITY, f32::max))
+            };
+            let per_turn: Vec<String> = rows.iter().map(|r| format!("{}/{}", r.0, r.1)).collect();
+            println!(
+                "| {name} | {} | {what} ({} turns; seams / flipped per turn {}) | {} | {} | {} | {} | {} |",
+                f[2],
+                rows.len(),
+                per_turn.join(" "),
+                span_u(|r| r.0),
+                span_u(|r| r.1),
+                span_f(|r| r.2),
+                span_f(|r| r.3),
+                span_f(|r| r.4)
+            );
+        }
     }
 }
 

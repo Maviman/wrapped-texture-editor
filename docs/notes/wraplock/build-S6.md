@@ -233,6 +233,13 @@ does not have). Looked at (`target\wraplock\sheets\sweep17\`): high_poly_sphere 
 Lantern's picture sits on the lantern's base box with another frame (the probe's normal), the same warnings as before
 (lost where cut open, laid picture overlaps, narrower part).
 
+**Correction by the checker (check-S6.md, finding 1):** the like-for-like rebuild above has no lock view, and the view
+is not a rigid turn of the same relaxed shape (it sets the anchor axes, `anchor_axes` -> `base::oblique_axes`, so the
+spine and the relaxation). Rebuilt with the click's view (`measure_check_s6_sweep17_with_view`, equal to the app's log
+on 10 of 17 models), the largest regressions come from the view (S4b), not from the placement: high_poly_sphere seams
+6 -> 54, noisy400 covered 1.00 -> 0.78 and shown 0.76 -> 0.55, klein_bottle flipped 0 -> 3. check-S6.md has the
+table and the noise band (`measure_check_s6_sweep17_turn_band`).
+
 ## Results
 
 - **Workspace tests** (`cargo-gnu.cmd test --workspace --no-fail-fast`, `test_workspace2.txt`): **2,066 passed / 1 failed

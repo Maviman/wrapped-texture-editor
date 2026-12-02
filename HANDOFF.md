@@ -458,9 +458,20 @@ with an antenna). Decisions D1-D12 in section 6; design `docs/notes/wraplock/`; 
   the 14 known wrapped-drag / toast files, both runs equal the fixer of S4's (305 / 305). **Status partial: the
   17-model sweep with Steady wrap on is worse than E0 beyond noise on seven models** (high_poly_sphere seams 0 -> 54,
   torus_knot seams 48 -> 70, noisy400 lost_cut 2.5 -> 20.9 %, Lantern shown 0.73 -> 0.69, ...; better elsewhere, e.g.
-  ABeautifulGame Jump off ink 0.06 -> 1.00); mostly the probe's other placement, partly the layout itself (rebuilt on
-  the same placements: Lantern covered 0.97 -> 0.87, torus_knot seams +7 %, DamagedHelmet, high_poly_sphere); the legacy
-  run equals E0 in all 34 settings. For the main session (build-S6.md section (c)).
+  ABeautifulGame Jump off ink 0.06 -> 1.00); the legacy run equals E0 in all 34 settings. For the main session
+  (build-S6.md section (c)).
+- **Check of S6** (`docs/notes/wraplock/check-S6.md`; verdict fail on that one open point, everything else of S6
+  confirmed): the builder's split ("mostly the probe's placement") left out the lock's view, which the log does not
+  hold and which is not a rigid turn (it sets the anchor axes, so the spine and the relaxation). Rebuilt with the
+  click's view (matches the app's log), the largest regressions come from S4b's view: high_poly_sphere seams 6 -> 54
+  (legacy on the same placement 4), noisy400 covered 1.00 -> 0.78 (its new red assert), klein_bottle flipped 0 -> 3;
+  the placement gives noisy400's lost_cut and ABeautifulGame Jump on's; torus_knot grows at every stage. Turning the
+  placements by -6 .. 6 degrees moves the legacy layout's own metrics as far on DamagedHelmet, torus_knot, Lantern,
+  klein_bottle and ABeautifulGame (within the noise of a frame turned a few degrees), not on high_poly_sphere (over the
+  seven turns at most 29 seams / 1 flip legacy, 78 / 3 steady without a view, 250 / 36 with it) or noisy400's coverage
+  with the view (0.76 against at least 0.85). Options for the main session are in check-S6.md. The checker also made
+  the scenario assert what ARCHITECTURE says it does (the ring's centre at the origin, the text's island, one entry for
+  the ring's placement) and broke the lock and the hole offset on purpose to see `wrap_steady` go red.
 
 ### 5.1 Round 8 (branch `round8-wip`) — failed its gate, kept for a round 9
 

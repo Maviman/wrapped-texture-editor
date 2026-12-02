@@ -60,6 +60,10 @@ const NO_REGRESSION: f32 = 1.10;
 const DRAG_FRAME_MS: f64 = 50.0;
 /// Ring roundness at 0.8 of the half width (plan S6 (a) step 3).
 const RING_ROUND: f64 = 0.03;
+/// check-S6: the ring's centre (at 0.5 and 0.8 hw) within this many half widths of the stamp's origin, so "centred on
+/// the rod's foot" is asserted and not only the origin's place (the S3 decision's centre limit of the hole case; a
+/// hole offset turned the wrong way puts the ring about 0.2 hw off).
+const RING_CENTRE_HW: f64 = 0.04;
 /// E0's legacy figure (row 5, welded tip, 0.8): the unticked ring must show at least half of it (plan step 4).
 const E0_LEGACY_TIP: f64 = 1.673;
 /// The text's rows (baseline chords) within this spread (degrees, plan step 5).
@@ -830,7 +834,9 @@ fn ring_check(state: &mut AppState, sc: &mut Scratch, key: &'static str, what: &
     let hw = p.half_size.x.abs();
     let (r5, r8) = (ring_m(doc, id, hw, 0.5), ring_m(doc, id, hw, 0.8));
     let axis_off = r8.centre.angle_between(DVec3::Y) / f64::from(hw);
-    let origin_off = r8.centre.angle_between(p.origin.as_dvec3().normalize()) / f64::from(hw);
+    let origin_dir = p.origin.as_dvec3().normalize();
+    let origin_off = r8.centre.angle_between(origin_dir) / f64::from(hw);
+    let origin_off5 = r5.centre.angle_between(origin_dir) / f64::from(hw);
     let origin_axis = Vec2::new(p.origin.x, p.origin.z).length();
     log::info!(
         "wrap_steady {what}: origin {:?} ({:.2} r off the axis), {info:?}, {st:?}; ring 0.5: {r5:?}; ring 0.8: {r8:?}; ring centre {axis_off:.4} hw off the axis, {origin_off:.4} hw off the origin",
@@ -847,6 +853,7 @@ fn ring_check(state: &mut AppState, sc: &mut Scratch, key: &'static str, what: &
             "on_rod": [r5.on_rod, r8.on_rod],
             "centre_off_axis_hw": axis_off,
             "centre_off_origin_hw": origin_off,
+            "centre_off_origin_hw_05": origin_off5,
             "origin_off_axis_r": origin_axis / ROD_R,
             "islands": info.islands,
             "steady_anchor": info.steady_anchor,
@@ -862,6 +869,9 @@ fn ring_check(state: &mut AppState, sc: &mut Scratch, key: &'static str, what: &
     }
     if at_axis && origin_axis > 1.5 * ROD_R {
         return Err(format!("{what}: the centre lies {} r from the rod's axis", origin_axis / ROD_R));
+    }
+    if origin_off > RING_CENTRE_HW || origin_off5 > RING_CENTRE_HW {
+        return Err(format!("{what}: the ring's centre lies {origin_off} hw (0.8) / {origin_off5} hw (0.5) from the stamp's origin (limit {RING_CENTRE_HW})"));
     }
     Ok(())
 }
@@ -935,9 +945,11 @@ fn dome_steps() -> Vec<Step> {
         }),
         Step::Do(AppAction::SetTool(ToolKind::Stamp)),
         Step::WaitIdle,
+        Step::Setup("(3) remember the history", remember_undo),
         Step::Dyn("(3) place the ring with the cursor on the rod's tip", |s, _| world_click(s, Vec3::new(0.0, foot() + ROD_H, 0.0))),
         Step::WaitIdle,
-        Step::Setup("(3) remember the ring", |s, sc| {
+        Step::Setup("(3) remember the ring (the placement one entry)", |s, sc| {
+            undo_since(s, sc, 1)?;
             let (id, p) = selected_projector(s)?;
             log::info!("wrap_steady (3): ring stamp {} {p:?}", id.0);
             sc.values.insert("ws_ring", id.0);
@@ -1200,8 +1212,9 @@ fn text_check(state: &mut AppState, sc: &mut Scratch) -> Result<(), String> {
     let spread = angles.iter().copied().fold(f64::NEG_INFINITY, f64::max) - angles.iter().copied().fold(f64::INFINITY, f64::min);
     log::info!("wrap_steady (5): text {p:?}, {info:?}, {st:?}; baseline angles {angles:.3?}, spread {spread:.3} degrees");
     sc.data.insert("text".to_owned(), serde_json::json!({ "half_size": [p.half_size.x, p.half_size.y], "islands": info.islands, "rows_deg": angles, "spread_deg": spread }));
-    if !p.steady || p.mode != SurfaceMode::Wrap || angles.len() < 6 || spread > TEXT_ROWS_DEG {
-        return Err(format!("steady {}, mode {:?}, {} row angles, spread {spread}", p.steady, p.mode, angles.len()));
+    // check-S6: the rod is pressed into the text (one island), as ARCHITECTURE 8.11 says this step asserts.
+    if !p.steady || p.mode != SurfaceMode::Wrap || info.islands != 1 || angles.len() < 6 || spread > TEXT_ROWS_DEG {
+        return Err(format!("steady {}, mode {:?}, {info:?}, {} row angles, spread {spread}", p.steady, p.mode, angles.len()));
     }
     Ok(())
 }

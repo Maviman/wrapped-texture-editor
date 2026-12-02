@@ -11511,6 +11511,13 @@ coarse vertex rows on the old path, S4b's rule, option (b) and S4c with each row
 (the class of every placement and the three rules' levelling), `measure_s4c_first_frames` (the fixer of S4's rows under
 S4b's rule, (b) and S4c; `WTE_S4C_DETAIL`: per press); `measure_fixer_s6_view_mechanism` and
 `measure_check_s4_cone_tip_drag` print S4b's rule next to the production path.
+check:S4c (check-S4c.md): `check_s4c_reuse_and_threads_laid_again` (the placements S4c lays again: 1 and 8 threads, twice
+in a row and a size reused within its bucket give the fresh build, `arc_seed` and `level_clamped` included) and
+`check_s4c_a_layout_laid_again_keeps_the_hole_offset` (a steady anchor's hole offset in the shortest arc's frame: the build
+laid again equals the one laid by the shortest arc from the start); in test builds every levelling along a view asserts
+that the residual S4c compares by is the mean angle measured again after the turn (within 1e-3 radian: a sample on a
+triangle's edge); the open first-frame rows of `S4C_OPEN` are bounded by `S4C_OPEN_CEILINGS` (their measured turn rounded
+up to 0.1 degree) while they wait; ignored `measure_check_s4c_cost` (the time of a layout laid again).
 
 ### 9.2 `wte_app` tests
 

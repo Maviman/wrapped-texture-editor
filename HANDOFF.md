@@ -491,6 +491,9 @@ with an antenna). Decisions D1-D12 in section 6; design `docs/notes/wraplock/`; 
   45-degree orbit the first frame turns the picture 2.63 / 1.96 (rough field, limits 2.3 / 1.7) and 3.88 / 5.17
   (icosphere strip, 3.7 / 3.0) where its carried layout clamps and the arc build is kept; c. / d. in the note. The
   fixer of S4's lock deviation is confirmed (plan 3.1 amended); the cone tip's jumps are a known limit (unchanged).
+  check-S4c (`docs/notes/wraplock/check-S4c.md`): every number re-measured equal; tests added for reuse / threads of
+  a layout laid again and for the hole offset in the arc frame, the residual checked in test builds, the open rows bounded
+  by ceilings; the open items stay with the main session.
 
 ### 5.1 Round 8 (branch `round8-wip`) — failed its gate, kept for a round 9
 

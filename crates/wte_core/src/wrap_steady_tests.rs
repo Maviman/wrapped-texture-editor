@@ -7073,6 +7073,11 @@ fn steady_drag_across_a_cube_edge_and_corner() {
 /// 5.17 for the 8 : 1 strip on the faceted icosphere (3.7 / 3.0).
 const S4C_OPEN: &[&str] = &["seam_cube(1.5) round a corner -0.8 hw: 1 positions without a value", "rough_field(24, 0.35, 7), orbit 45:", "faceted icosphere, 8 : 1 strip, orbit 45:"];
 
+/// check:S4c: the open first-frame rows of `S4C_OPEN` may not grow while they wait for the main session: the picture's
+/// turn (centre / mean up, degrees) as measured by S4c's build (2.63 / 1.96 and 3.88 / 5.17) rounded up to 0.1. Beyond
+/// them the row is a failure again (the limits of `FIX_S4_LIMITS` are unchanged; this only bounds the open item).
+const S4C_OPEN_CEILINGS: &[(&str, f32, f32)] = &[("rough_field(24, 0.35, 7), orbit 45:", 2.7, 2.0), ("faceted icosphere, 8 : 1 strip, orbit 45:", 3.9, 5.2)];
+
 /// The misses of `fails` that `open` names, taken out (printed as open).
 fn take_open(fails: &mut Vec<String>, open: &[&str]) {
     let (left, open_now): (Vec<String>, Vec<String>) = fails.drain(..).partition(|f| !open.iter().any(|o| f.starts_with(o)));
@@ -8839,7 +8844,14 @@ fn first_frames_under_a_turned_camera(open: &[&str]) {
             println!("| {what} | {turn} | {:.2} / {:.2} | {:.3} / {:.3} | {n} ({rebased}) |", w[0][0], w[0][1], w[1][0], w[1][1]);
             assert!(n >= 6, "{what}, {turn}: only {n} presses");
             if w[1][0] > lc || w[1][1] > lm {
-                fails.push(format!("{what}, orbit {turn}: the picture turned {} / {} (limits {lc} / {lm})", w[1][0], w[1][1]));
+                let miss = format!("{what}, orbit {turn}: the picture turned {} / {} (limits {lc} / {lm})", w[1][0], w[1][1]);
+                // check:S4c: an open item left out by `open` stays bounded by its ceiling.
+                if let Some(&(_, cc, cm)) = S4C_OPEN_CEILINGS.iter().find(|c| open.contains(&c.0) && miss.starts_with(c.0))
+                    && (w[1][0] > cc || w[1][1] > cm)
+                {
+                    fails.push(format!("beyond its S4C_OPEN ceiling {cc} / {cm}: {miss}"));
+                }
+                fails.push(miss);
             }
             old_max = [old_max[0].max(w[0][0]), old_max[1].max(w[0][1])];
         }
@@ -9230,6 +9242,168 @@ fn steady_s4c_an_exact_shortest_arc_seed_is_levelled_rigidly() {
         println!("smooth uv_sphere(8, 6) position {k}: level_deg {:.3}, worst corner off the rigid turn {worst:.2e}, mean up left {left:.4} deg", info.level_deg);
         assert!(worst <= 1e-4 * f64::from(case.half.x), "position {k}: not a rigid turn ({worst:.2e})");
         assert!(left.abs() <= 0.01, "position {k}: the mean up left {left} degrees off");
+    }
+}
+
+/// check:S4c (decision 2: "deterministic, serial == parallel, reuse == fresh within a bucket"; the check-S4 test
+/// `check_s4_reuse_and_threads_with_the_view` meets no placement S4c lays again): the placements laid again by the
+/// shortest arc (`arc_seed`) - the noisy field's (0, -4) and (4, -4) and the cube corner's clamped drag positions - give
+/// the same parameterization (fingerprint: layout print and `SteadyInfo`, `arc_seed` and `level_clamped` included) and
+/// bakes (Preview, Full) on 1 and 8 threads, and twice in a row; in a document a size reused within its bucket
+/// bakes and reports as a fresh build, and both are laid again.
+#[test]
+fn check_s4c_reuse_and_threads_laid_again() {
+    use crate::document::Commit;
+    use crate::history::testkit::doc_state;
+    use crate::stamp::Placement;
+    let src = cells();
+    let no_time = |s: WrapStats| WrapStats { micros: 0, ..s };
+    let pools: Vec<rayon::ThreadPool> = [1, 8].iter().map(|&n| rayon::ThreadPoolBuilder::new().num_threads(n).build().unwrap()).collect();
+    // (what, the raw mesh, its map side, the steady projector with its view)
+    let mut cases: Vec<(String, RawMesh, u32, Projector)> = Vec::new();
+    let (_, v, noisy) = noisy_field_cases();
+    for ((x, y), p) in noisy {
+        if y == -4.0 && x >= 0.0 {
+            cases.push((format!("noisy field ({x}, {y})"), rough_field(60, 0.5, 11), 128, Projector { steady: true, lock_view: Some(v), ..p }));
+        }
+    }
+    let corner = drag_cases().into_iter().find(|c| c.name == "seam_cube(1.5) round a corner").expect("the corner drag");
+    let model = Model::new(corner.raw.clone(), 256);
+    let hits = drag_line(&|r| cast(&model, r), &corner.cam, corner.from, corner.to, 48);
+    let (start, lock) = steady_start(&model, &corner.cam, &hits[0].0, corner.half, WrapOptions::default());
+    let m = corner.half.x.min(corner.half.y);
+    for (k, (ray, _)) in hits.iter().enumerate() {
+        let Some(p) = steady_frame_at(&model, &corner.cam, &start, lock, ray, m) else { continue };
+        let p = viewed(p, ray.dir);
+        if model.param(&src, &p).is_some_and(|w| w.steady_info().arc_seed) {
+            cases.push((format!("{} position {k}", corner.name), corner.raw.clone(), 256, p));
+        }
+    }
+    let (mut laid_again, mut reused_total) = (0, 0);
+    for (what, raw, side, p) in &cases {
+        let model = Model::new(raw.clone(), *side);
+        let snap = |quality: BakeQuality| -> (u64, bool, Vec<Vec<u8>>) {
+            let w = model.param(&src, p).expect("a parameterization");
+            (steady_fingerprint(&w), w.steady_info().arc_seed, model.bake(&w, &src, p, quality).into_iter().map(|b| b.data).collect())
+        };
+        for quality in [BakeQuality::Preview, BakeQuality::Full] {
+            let a = snap(quality);
+            laid_again += usize::from(a.1 && quality == BakeQuality::Full);
+            assert!(snap(quality) == a, "{what}, {quality:?}: two builds differ");
+            for pool in &pools {
+                assert!(pool.install(|| snap(quality)) == a, "{what}, {quality:?}: depends on the thread count");
+            }
+        }
+        let raw_doc = |q: Projector| crate::wrap_tests::doc_with_stamp(raw.clone(), *side, q);
+        let mut reused = 0;
+        for f in [0.97f32, 0.99, 1.02, 1.05, 1.1] {
+            let (mut doc, id) = raw_doc(*p);
+            let first = doc.wrap_cache_probe(id).0.expect("a cached parameterization");
+            let scaled = Projector { half_size: p.half_size * f, ..*p };
+            doc.set_stamp_placement(id, Placement::Projected(scaled), Commit::Final).unwrap();
+            if !doc.wrap_cache_probe(id).0.is_some_and(|w| std::sync::Arc::ptr_eq(&w, &first)) {
+                continue;
+            }
+            reused += 1;
+            let (stats, info) = (doc.stamp_wrap_stats(id).expect("stats"), doc.stamp_wrap_steady(id).expect("info"));
+            let bake = doc_state(&mut doc);
+            let (mut fresh, fid) = raw_doc(scaled);
+            let fresh_info = fresh.stamp_wrap_steady(fid).expect("info");
+            assert_eq!(doc_state(&mut fresh).sets, bake.sets, "{what} x {f}: the reused and the fresh parameterization bake differently");
+            assert_eq!(no_time(stats), no_time(fresh.stamp_wrap_stats(fid).expect("stats")), "{what} x {f}: other stats");
+            assert_eq!(info, fresh_info, "{what} x {f}: other SteadyInfo");
+            assert!(info.arc_seed, "{what} x {f}: the document's build is not laid again: {info:?}");
+        }
+        reused_total += reused;
+        println!("{what}: laid again, {reused} sizes reused and equal to fresh builds, threads equal");
+    }
+    assert!(laid_again >= 4 && reused_total >= 8, "{} placements, {laid_again} laid again, {reused_total} reused sizes", cases.len());
+}
+
+/// check:S4c (the steady anchor's offset in the shortest arc's frame, `hole_arc`; no placement of the other S4c tests
+/// has a hole offset, and laying the arc build with the carried frame's offset left every one of them green): on the
+/// hole dome (`SeparateInHole`, case D with the hole offset) seen obliquely, the carried anchor frame turned by hand by
+/// 30 degrees (`seed_turn_knob::set`) so that its levelling clamps and S4c (the production rule) lays turn 0 again by
+/// the shortest arc: that build is relaxed, kept (`arc_seed`), its offset as long as the carried one's, and its layout
+/// equals the build laid by the shortest arc from the start (`seed_turn_knob::set_arc`, the offset computed in that
+/// frame) within 1e-5 hw at every stored corner (f32 corners).
+#[test]
+fn check_s4c_a_layout_laid_again_keeps_the_hole_offset() {
+    use crate::wrap_param::seed_turn_knob;
+    let src = ring_src();
+    let (r, h) = (0.04f32, 0.3f32);
+    let model = Model::new(samples::dome_antenna_with(Antenna::SeparateInHole, r, h), 256);
+    let v = Vec3::new(0.0, -1.0, -0.35).normalize();
+    let mut checked = 0;
+    for (what, p) in s2_placements(&model, Antenna::SeparateInHole, r, h, false) {
+        if what == "side, old" {
+            continue;
+        }
+        let p = viewed(steady(p), v);
+        seed_turn_knob::set(30.0);
+        let again = model.param(&src, &p).expect("a parameterization");
+        seed_turn_knob::set(0.0);
+        seed_turn_knob::set_arc(true);
+        let arc = model.param(&src, &p).expect("a parameterization");
+        seed_turn_knob::set_arc(false);
+        let (ia, ib) = (again.steady_info(), arc.steady_info());
+        println!("{what}: case {:?}, laid again {:?}; by the shortest arc {:?}", again.steady_case(), ia, ib);
+        assert_eq!(again.steady_case(), Some(SteadyCase::D), "{what}");
+        assert!(ia.arc_seed && again.stats().relaxed && ia.anchor_shift > 0.0, "{what}: not laid again with a hole offset: {ia:?}");
+        assert!((ia.anchor_shift - ib.anchor_shift).abs() <= 1e-6 * ib.anchor_shift, "{what}: offsets {} / {}", ia.anchor_shift, ib.anchor_shift);
+        let (la, lb) = (testkit::layers(&again), testkit::layers(&arc));
+        assert!(la.len() == lb.len() && la.iter().zip(&lb).all(|(x, y)| x.0 == y.0), "{what}: other stored triangles");
+        let mut worst = 0.0f32;
+        for ((_, ca), (_, cb)) in la.iter().zip(&lb) {
+            for (qa, qb) in ca.iter().zip(cb) {
+                for k in 0..3 {
+                    worst = worst.max(Vec2::from(qa[k]).distance(Vec2::from(qb[k])));
+                }
+            }
+        }
+        println!("  worst corner {worst:.2e} (hw {})", p.half_size.x);
+        // The stored corners are f32: a few units in the last place.
+        assert!(worst <= 1e-5 * p.half_size.x.abs(), "{what}: a corner {worst:.2e} off the shortest arc's build");
+        checked += 1;
+    }
+    assert!(checked >= 2, "only {checked} placements");
+}
+
+/// check:S4c measurement (decision 2: "cost: a second seed only when ..."; option (e) lays turn 0 a second time, front
+/// and relaxation, wherever the carried layout's levelling clamps): per placement of `s4c_placements(1)` the
+/// parameterization time with S4c (the production rule) and with S4b's rule (the best of 3, test profile), summed over
+/// the placements S4c lays again, the clamped ones it keeps, and all others. Serial on an idle machine:
+/// `cargo test -p wte_core --lib measure_check_s4c_cost -- --ignored --nocapture --test-threads=1`.
+#[test]
+#[ignore = "check:S4c measurement (timing)"]
+fn measure_check_s4c_cost() {
+    let src = cells();
+    let best = |model: &Model, p: &Projector, rule: SeedRule| -> (f64, Option<WrapParam>) {
+        let mut ms = f64::INFINITY;
+        let mut last = None;
+        for _ in 0..3 {
+            let t = Instant::now();
+            let w = with_rule(rule, || model.param(&src, p));
+            ms = ms.min(t.elapsed().as_secs_f64() * 1e3);
+            last = w;
+        }
+        (ms, last)
+    };
+    // [laid again, clamped and kept, the rest]: (S4c ms, S4b rule ms, placements)
+    let mut sums = [(0.0f64, 0.0f64, 0usize); 3];
+    for (what, model, p) in s4c_placements(1) {
+        let (e_ms, w) = best(model.as_ref(), &p, SeedRule::E);
+        let (b_ms, _) = best(model.as_ref(), &p, SeedRule::S4b);
+        let Some(w) = w else { continue };
+        let info = w.steady_info();
+        let k = if info.arc_seed { 0 } else if info.level_clamped { 1 } else { 2 };
+        if k < 2 {
+            println!("{what}: {} S4c {e_ms:.1} ms, S4b's rule {b_ms:.1} ms ({:.2} x)", if k == 0 { "laid again," } else { "clamped, kept," }, e_ms / b_ms);
+        }
+        sums[k] = (sums[k].0 + e_ms, sums[k].1 + b_ms, sums[k].2 + 1);
+    }
+    for (name, (e, b, n)) in ["laid again", "clamped and kept", "the rest"].iter().zip(sums) {
+        println!("{name}: {n} placements, S4c {e:.1} ms, S4b's rule {b:.1} ms ({:.3} x)", e / b);
     }
 }
 

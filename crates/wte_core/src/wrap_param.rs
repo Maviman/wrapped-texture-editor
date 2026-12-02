@@ -2090,13 +2090,22 @@ impl<'a> BuildCtx<'a> {
                 let turned = theta;
                 base::Look::levelled(patch, &tris, &laid, pressed, axes, self.nu, turned, self.level_view, self.reach, self.diag, frame[2], arc)
             });
+            #[cfg(test)]
+            let after = (!skip).then(|| measure(&tris));
+            // check:S4c, test builds: the mean angle S4c compares two builds by (`level_view`'s, from the samples before
+            // the turn) is the one measured again on the turned layout, wherever the levelling measured one, up to a
+            // sample on a triangle's edge that the turn moves into the neighbour (perf_steady_*: 1.6e-4 radian).
+            #[cfg(test)]
+            if let (Some(a), Some(_), true) = (after, self.level_view, residual.is_finite()) {
+                assert!((residual - a.phi.abs()).abs() <= 1e-3, "S4c: the levelling's residual {residual} against {} measured after its turn", a.phi);
+            }
             level = Some(TurnLevel {
                 theta,
                 clamped,
                 residual,
                 look,
                 #[cfg(test)]
-                record: (!skip).then(|| (before, theta, measure(&tris))),
+                record: after.map(|a| (before, theta, a)),
                 #[cfg(test)]
                 captured: captured.map(|b| (b, (tris.clone(), seam_edges.iter().map(|e| e.ends).collect()))),
             });

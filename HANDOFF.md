@@ -479,6 +479,18 @@ with an antenna). Decisions D1-D12 in section 6; design `docs/notes/wraplock/`; 
   on spikes; the angle is right there). Measured for the choice: the check's (b) (shortest arc, view levelling: noisy400
   within 4 degrees at 8 of 9 turns) and (d) (lay again when clamped: erratic on noisy400). Red reproduction
   `steady_view_keeps_a_picture_upright_on_a_noisy_field` (ignored until the choice). No production behaviour changed.
+- **S4c** (the main session's decision on check-S6 finding 1, `docs/notes/wraplock/build-S4c.md`; status **partial**):
+  option (b) (the carry only on exact seeds, a relaxed carried seed laid again by the shortest arc) was built and
+  measured first and broke two bold limits of S4b's drag table (faceted ball mean up step 7.39 > 6.4, rough field 2.52 >
+  2.3), so the pre-decided fallback **(e) is built**: laid with the carry as in S4b; only where its view levelling
+  clamps, turn 0 is laid again by the shortest arc, relaxed and levelled the same way, and the build leaving the
+  smaller mean up along the view is kept (`SteadyInfo::arc_seed`, `level_clamped`). It holds a. (noisy field: at most
+  0.14 degree left at nine points, covered 1.00; the test un-ignored) and b. (every bold and no-regression row; E0's
+  drags equal S4b but four clamped cube-corner positions). Open for the main session (`S4C_OPEN`, red in the ignored
+  `s4c_open_items_for_the_main_session`): one cube-corner layout loses its -0.8 hw point (a recorded row); after a
+  45-degree orbit the first frame turns the picture 2.63 / 1.96 (rough field, limits 2.3 / 1.7) and 3.88 / 5.17
+  (icosphere strip, 3.7 / 3.0) where its carried layout clamps and the arc build is kept; c. / d. in the note. The
+  fixer of S4's lock deviation is confirmed (plan 3.1 amended); the cone tip's jumps are a known limit (unchanged).
 
 ### 5.1 Round 8 (branch `round8-wip`) — failed its gate, kept for a round 9
 
@@ -593,12 +605,15 @@ shares texels with its mirror half); ABeautifulGame's blobs on other pieces come
    decision and what to do about the centre's step are the user's); S4b (the lock's view) built after the main
    session's decision (build-S4b.md: limits from what is reachable; on facets the centre and the windowed mean cannot
    both be steady, the levelling serves the mean; S5 not built); the fixer of S4 (the press keeps the laid picture: a
-   deviation from plan 3.1 for the main session to confirm); S6 built (build-S6.md); the gate to come. Owed and open:
+   deviation from plan 3.1, confirmed by the main session 2026-12-02); S6 built (build-S6.md); S4c built as option (e)
+   (build-S4c.md, partial: three items open in `S4C_OPEN`); the gate to come. Owed and open:
    hand tests 26-29 (`dist/HOW_TO_TEST.txt`, chapter "Steady wrap"); the user to be told that on low-poly models a flat
    picture must look a little different on each facet (the frame and the picture's mean angle near its centre stay,
    single points can wobble a few degrees where the picture crosses a facet edge: the S4b table's far points, cube
-   corner and coarse vertices are geometric); S5 (free solve) not built (main-session decision; not without the user's
-   OK); a cone tip's levelling jumps (check-S4 finding 2); the Rotation number is left as it is (D9: it is measured in
+   corner and coarse vertices are geometric); spiky very dense surfaces may show small cuts with Steady wrap (full
+   smoothing) and a +-0.5 noise field shreds any picture (decision item 5); S5 (free solve) not built (main-session
+   decision; not without the user's OK); a cone tip's levelling jumps (check-S4 finding 2, accepted as a known limit);
+   the Rotation number is left as it is (D9: it is measured in
    the surface frame, so it changes during a screen-locked drag); features on tubes, islands over a fifth of the
    footprint and parts taller than about 2.4 x the picture's half size keep the legacy layout; a stamp unticked and
    ticked again lays without a view (S4's layout) until its next drag. S1 leftovers:

@@ -1299,21 +1299,41 @@ impl ViewLevel {
     }
 }
 
+/// S4b: what `level_view` did: the turn (radians, 0 when skipped) and (S4c) whether the clamp stopped the zeroing turn
+/// short and the mean angle left after the turn (radians, the same measure; NaN when nothing could be measured).
+#[derive(Copy, Clone, Debug)]
+pub(super) struct ViewLevelled {
+    pub(super) theta: f64,
+    pub(super) clamped: bool,
+    pub(super) after: f64,
+}
+
+impl ViewLevelled {
+    /// S4c: the size of the mean angle left after the levelling (radians; infinite when nothing could be measured).
+    pub(super) fn residual(&self) -> f64 {
+        if self.after.is_finite() { self.after.abs() } else { f64::INFINITY }
+    }
+}
+
 /// S4b: levelling measured along the lock's view (`ViewLevel`): the windowed mean screen angle of the picture's up at
 /// the fixed sample grid; the skip and the ramp of `level_turn` on it; the turn that zeroes it (`zeroing_turn`, so the
 /// angle measured again after the turn is zero though the screen is not conformal to the layout), clamped as
-/// `level_turn` clamps; applied by `turn_layout`. Returns the turn (radians, 0 when skipped) and the mean angle before.
+/// `level_turn` clamps; applied by `turn_layout`. S4c: also whether it was clamped and the mean angle after the turn.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn level_view(patch: &Patch, tris: &mut [(u32, [DVec2; 3], [f64; 3])], seams: &mut [SeamEdge], laid: &[bool], pressed: &[bool], frame: [DVec3; 3], v: DVec3, reach: [f64; 2], diag: f64) -> (f64, LevelAngle) {
+pub(super) fn level_view(patch: &Patch, tris: &mut [(u32, [DVec2; 3], [f64; 3])], seams: &mut [SeamEdge], laid: &[bool], pressed: &[bool], frame: [DVec3; 3], v: DVec3, reach: [f64; 2], diag: f64) -> ViewLevelled {
     let rho = level_rho(reach);
-    let Some(view) = ViewLevel::new(patch, tris, laid, pressed, frame, v, rho) else { return (0.0, LevelAngle::default()) };
+    let Some(view) = ViewLevel::new(patch, tris, laid, pressed, frame, v, rho) else {
+        return ViewLevelled { theta: 0.0, clamped: false, after: f64::NAN };
+    };
     let m = view.angle(0.0);
-    let Some((ramp, lim)) = level_scale(&m, reach, diag) else { return (0.0, m) };
-    let theta = (view.zeroing_turn(m.phi, std::f64::consts::FRAC_PI_2) * ramp).clamp(-lim, lim);
+    let Some((ramp, lim)) = level_scale(&m, reach, diag) else { return ViewLevelled { theta: 0.0, clamped: false, after: m.phi } };
+    let zeroing = view.zeroing_turn(m.phi, std::f64::consts::FRAC_PI_2) * ramp;
+    let theta = zeroing.clamp(-lim, lim);
+    let after = if theta != 0.0 { view.angle(theta).phi } else { m.phi };
     if theta != 0.0 {
         turn_layout(tris, seams, theta);
     }
-    (theta, m)
+    ViewLevelled { theta, clamped: zeroing.abs() > lim, after }
 }
 
 /// S4b: the view levelling's window radius, `LEVEL_WINDOW` x the smaller bucketed reach (test builds: `s4b_knob`'s
@@ -1449,6 +1469,10 @@ pub(crate) struct Look {
     /// in full or skips; the ramp, a zeroing that stopped short and the screen's non-conformity leave it a few hundredths
     /// of a degree off, which would otherwise turn the frame at a press under the very view the layout was laid along.
     calib: f64,
+    /// S4c, test builds (option (b)'s measurements, `SeedRule::B`): the frame's normal (`out`, unit) of a layout laid by
+    /// the shortest arc, from which a drag's first frame lays its anchor frame the same way (`arc_turn`).
+    #[cfg(test)]
+    arc_out: Option<DVec3>,
 }
 
 impl Look {
@@ -1461,12 +1485,33 @@ impl Look {
     /// The look of a layout the levelling acts on, `tris` as laid (after the turn), with the levelling's samples:
     /// `frame_up` is the anchor frame's up the layout was made with and `turned` the layout's turn (so `anchor_up` is
     /// `frame_up` turned by it), `view` the lock's view it was levelled along (unit; `None`: S4's levelling about `out`),
-    /// where the prediction is calibrated (`calib`).
+    /// where the prediction is calibrated (`calib`). S4c: `arc` = the frame's up carried onto the anchor plane along
+    /// `view` for a layout laid by the shortest arc (the anchor up its levelling aimed at, which a press along `view` must
+    /// give back); `out` = the frame's normal (test builds: option (b)'s prediction).
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn levelled(patch: &Patch, tris: &[(u32, [DVec2; 3], [f64; 3])], laid: &[bool], pressed: &[bool], frame: [DVec3; 2], nu: DVec3, turned: f64, view: Option<DVec3>, reach: [f64; 2], diag: f64) -> Look {
+    pub(super) fn levelled(
+        patch: &Patch,
+        tris: &[(u32, [DVec2; 3], [f64; 3])],
+        laid: &[bool],
+        pressed: &[bool],
+        frame: [DVec3; 2],
+        nu: DVec3,
+        turned: f64,
+        view: Option<DVec3>,
+        reach: [f64; 2],
+        diag: f64,
+        out: DVec3,
+        arc: Option<DVec3>,
+    ) -> Look {
         let [right_n, up_n] = frame;
         let (sn, cs) = turned.sin_cos();
         let mut look = Look { anchor_up: on_plane(up_n * cs + right_n * sn, nu), nu, levelled: true, reach, diag, ..Look::default() };
+        #[cfg(test)]
+        {
+            look.arc_out = out.try_normalize().filter(|_| arc.is_some());
+        }
+        #[cfg(not(test))]
+        let _ = out;
         let rho = level_rho(reach);
         if !(rho > 0.0 && rho.is_finite()) {
             return look;
@@ -1497,9 +1542,17 @@ impl Look {
             look.samples.push((w0, start, look.cands.len() as u32 - start));
         }
         // At the layout's own view the answer is known: the anchor up the layout was made with, `-turned` from
-        // `anchor_up`.
+        // `anchor_up`. S4c, laid by the shortest arc: the frame's up carried along the view onto the anchor plane (the
+        // up the levelling aimed at; the anchor up made by the shortest arc shows another direction on the screen).
         if let Some(t) = view.and_then(|v| look.turn_for(v)) {
-            let c = -turned - t;
+            let target = match arc {
+                None => -turned,
+                Some(carried) => {
+                    let (a0, c) = (look.anchor_up, on_plane(carried, nu));
+                    c.dot(a0.cross(nu)).atan2(c.dot(a0))
+                }
+            };
+            let c = target - t;
             if c.is_finite() {
                 look.calib = c;
             }
@@ -1563,12 +1616,69 @@ impl Look {
         }
         let (e_right, e_up) = view_screen(r0, a0, v)?;
         let m = self.mean(v, e_right, e_up);
+        // S4c, test builds (option (b), `SeedRule::B`): a layout laid by the shortest arc is laid by it again at the first
+        // frame (`arc_turn`). The production rule (option (e)) lays the first frame carried along the view and lays it
+        // again by the shortest arc only where that clamps: the prediction below (build-S4c.md: predicting the switch
+        // made the fixer of S4's rows worse, so it is not predicted).
+        #[cfg(test)]
+        if let (super::SeedRule::B, Some(n)) = (super::seed_turn_knob::rule(), self.arc_out) {
+            let d = e_up * m.phi.cos() - e_right * m.phi.sin();
+            let c = d - v * (d.dot(nu) / vn);
+            return Some(self.arc_turn(&m, c.dot(r0).atan2(c.dot(a0)), v, n));
+        }
         let Some((ramp, lim)) = level_scale(&m, self.reach, self.diag) else { return Some(0.0) };
         // The screen direction of the laid picture's mean up, carried onto the anchor plane along `v`.
         let d = e_up * m.phi.cos() - e_right * m.phi.sin();
         let c = d - v * (d.dot(nu) / vn);
         let t_r = c.dot(r0).atan2(c.dot(a0));
         Some(if t_r.is_finite() { (t_r * ramp).clamp(-lim, lim) } else { 0.0 })
+    }
+
+    /// S4c, test builds (option (b), `SeedRule::B`): `turn_for` of a layout laid by the shortest arc from `n`. A drag's
+    /// first frame along `v` whose up
+    /// shows `a(t)` on the screen lays its seed by the shortest arc, at the anchor up `a(t + delta)` (`arc_delta`), and
+    /// levels it towards `a(t)`'s screen direction: the unlevelled layout is the laid one turned by `t + delta`, its mean
+    /// lies `phi = t_R + delta` from the aim (`t_R` as `turn_for`), and the levelling turns it back by `clamp(phi
+    /// ramp(phi))`. So `t = clamp(phi ramp(phi), +-lim) - delta` (`-delta` where the levelling would skip; the skip and
+    /// the ramp read on `phi`, an angle on the anchor plane, in place of the screen's mean angle): `t_R` where the
+    /// levelling zeroes in full, as for a carried layout. `delta` is taken at `t_R`, then once more at the turn found.
+    #[cfg(test)]
+    fn arc_turn(&self, m: &LevelAngle, t_r: f64, v: DVec3, n: DVec3) -> f64 {
+        if !t_r.is_finite() {
+            return 0.0;
+        }
+        let mut t = t_r;
+        for _ in 0..2 {
+            let delta = self.arc_delta(t, v, n).unwrap_or(0.0);
+            let phi = t_r + delta;
+            t = match level_scale(&LevelAngle { phi, ..*m }, self.reach, self.diag) {
+                Some((ramp, lim)) => (phi * ramp).clamp(-lim, lim) - delta,
+                None => -delta,
+            };
+            if !t.is_finite() {
+                return 0.0;
+            }
+        }
+        t
+    }
+
+    /// S4c: the angle (layout radians, counter-clockwise as `turn_for`'s turns) from the anchor up `a(t)` to the anchor up
+    /// that a frame along `v` with the normal `n` whose up shows `a(t)` on the screen gets by the shortest arc from `n`
+    /// onto the anchor plane (the frame's up: `a(t)` carried onto the plane of `n` along `v`). `None` where the plane of
+    /// `n` is seen edge-on or no direction is left.
+    #[cfg(test)]
+    fn arc_delta(&self, t: f64, v: DVec3, n: DVec3) -> Option<f64> {
+        let (a0, nu) = (self.anchor_up, self.nu);
+        let a = a0 * t.cos() + a0.cross(nu) * t.sin();
+        let vn = v.dot(n);
+        if vn.is_nan() || vn.abs() < f64::from(crate::stamp_bake::LOCK_MIN_FACING) {
+            return None;
+        }
+        let u = a - v * (a.dot(n) / vn);
+        let u = (u - n * u.dot(n)).try_normalize()?;
+        let x = glam::DQuat::from_rotation_arc(n, nu) * u;
+        let d = x.dot(a.cross(nu)).atan2(x.dot(a));
+        d.is_finite().then_some(d)
     }
 
     /// Test builds: the windowed mean angle of the laid picture's up on the screen of `v` against `up` seen along `v` (as

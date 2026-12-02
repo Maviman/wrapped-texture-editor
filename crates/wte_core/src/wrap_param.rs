@@ -201,6 +201,12 @@ pub struct SteadyInfo {
     pub anchor_shift: f32,
     /// The levelling turn applied, degrees (0 when skipped).
     pub level_deg: f32,
+    /// S4c: the layout was laid again with the anchor frame turned by the shortest arc because the levelling of the
+    /// layout carried along the lock's view was clamped, and kept because its mean up was left nearer the lock's
+    /// (levelled along the view; false for every other build).
+    pub arc_seed: bool,
+    /// S4c: the levelling's clamp stopped its turn short (the picture's mean up left turned on the screen).
+    pub level_clamped: bool,
 }
 
 /// Steady wrap (STEADY_WRAP_PLAN 3.4): which layout a steady build took (`WrapParam::steady_case`; `None` for a legacy
@@ -1722,18 +1728,30 @@ struct Trace {
 
 /// The stamp frame's `(right, up)` turned onto the anchor triangle's plane (normal `nu`, facing `out`): by the shortest
 /// arc from `out` (6.5a step 2, plan C8), or, for a steady stamp with the lock's view `view` (S4b), carried onto the
-/// plane along that view (`base::oblique_axes`: the picture's up then shows on the screen of the view exactly as the
-/// frame's up, on whichever facet the anchor lies; the shortest arc where the plane is seen edge-on).
+/// plane along that view (`carried_axes`; the shortest arc where the plane is seen edge-on). The first build's frame;
+/// S4c lays turn 0 again by the shortest arc where the carried layout's levelling clamps (`arc_axes`,
+/// `wrap_param_from`).
 fn anchor_axes(right: DVec3, up: DVec3, out: DVec3, nu: DVec3, view: Option<DVec3>) -> (DVec3, DVec3) {
+    carried_axes(right, up, nu, view).unwrap_or_else(|| arc_axes(right, out, nu))
+}
+
+/// S4b: the stamp frame's `(right, up)` carried onto the anchor triangle's plane (normal `nu`) along the lock's view
+/// `view` (`base::oblique_axes`: the picture's up then shows on the screen of the view exactly as the frame's up, on
+/// whichever facet the anchor lies). `None` without a view or where the plane is seen edge-on (the shortest arc).
+fn carried_axes(right: DVec3, up: DVec3, nu: DVec3, view: Option<DVec3>) -> Option<(DVec3, DVec3)> {
     // Fixer of S6, test builds: the shortest arc although there is a view (`seed_turn_knob::set_arc`; off: unchanged).
     #[cfg(test)]
     let view = view.filter(|_| !seed_turn_knob::arc());
-    if let Some(axes) = view.and_then(|v| base::oblique_axes(right, up, nu, v)) {
-        // Fixer of S6, test builds: the carried frame turned about `nu` by hand (`seed_turn_knob`; 0: unchanged).
-        #[cfg(test)]
-        let axes = seed_turn_knob::turn(axes, nu);
-        return axes;
-    }
+    let axes = view.and_then(|v| base::oblique_axes(right, up, nu, v))?;
+    // Fixer of S6, test builds: the carried frame turned about `nu` by hand (`seed_turn_knob`; 0: unchanged).
+    #[cfg(test)]
+    let axes = seed_turn_knob::turn(axes, nu);
+    Some(axes)
+}
+
+/// The stamp frame's `(right, up)` turned onto the anchor triangle's plane (normal `nu`) by the shortest arc from `out`
+/// (6.5a step 2, plan C8).
+fn arc_axes(right: DVec3, out: DVec3, nu: DVec3) -> (DVec3, DVec3) {
     let right_n = DQuat::from_rotation_arc(out, nu) * right;
     (right_n, nu.cross(right_n))
 }
@@ -1753,6 +1771,338 @@ struct Anchor {
     nu: DVec3,
     /// 2D spine direction (`(1, 0)` or `(0, 1)`).
     e: DVec2,
+}
+
+/// Steady wrap S4c: what the builds of one parameterization share (the patch, the anchor triangle, its point and
+/// oriented normal, the layout's settings); a steady build with the lock's view may lay its spine and turn 0 twice
+/// (the anchor frame carried along the view, then by the shortest arc where that levelling clamps), `wrap_param_from`.
+struct BuildCtx<'a> {
+    mesh: &'a MeshData,
+    bvh: &'a Bvh,
+    patch: &'a Patch,
+    opts: WrapOptions,
+    /// Steady wrap (S3): the projected islands' parts (never a jump target).
+    blocked: &'a [u32],
+    converge: bool,
+    fill_axis: Option<(DVec3, DVec3)>,
+    along_r: f64,
+    across_r: f64,
+    spine_y: bool,
+    stop: f64,
+    footprint: [f64; 2],
+    hw: f64,
+    hh: f64,
+    anchor_l: u32,
+    point: DVec3,
+    nu: DVec3,
+    /// E0's test-only patch hook: the anchor point it sets.
+    #[cfg(test)]
+    hook_point: Option<DVec3>,
+    /// The relaxation's picture rectangle (grown by a hole offset).
+    picture: [f64; 2],
+    /// Steady wrap: the base surface's analysis (projected islands) and what the pressing did.
+    analysis: Option<&'a base::Analysis>,
+    pressing: &'a base::Pressing,
+    /// S4b: the view the levelling measures along (`None`: S4's levelling about `out`).
+    level_view: Option<DVec3>,
+    /// The stamp's frame `[right, up, out]`.
+    frame: [DVec3; 3],
+    /// The bucketed reach `[along, across]` and the model's diagonal (the levelling's window, clamp and skip).
+    reach: [f64; 2],
+    diag: f64,
+    /// A steady build (its levelled layouts keep a look).
+    steady: bool,
+    /// Test builds: S4b's measuring variants (`base::s4b_knob`).
+    #[cfg(test)]
+    variant: base::s4b_knob::S4b,
+}
+
+/// S4c: which builds a steady stamp with the lock's view makes (the main session's decision of 2026-12-02 on check-S6
+/// finding 1). Production: `E`; test builds measure the others (`seed_turn_knob::set_rule`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SeedRule {
+    /// S4b as built in c761b18: the frame carried along the view on every facet.
+    S4b,
+    /// Option (b): laid again by the shortest arc whenever the carried seed is relaxed (the relaxation runs once).
+    B,
+    /// Option (e), built: laid again by the shortest arc only when the carried build's levelling clamps, the build with
+    /// the smaller mean up left along the view kept (a tie: the carried one).
+    E,
+}
+
+/// One turn laid (`BuildCtx::finish_turn`): the front's state, the stored triangles and the statistics' inputs, and the
+/// levelling when it ran.
+struct TurnLaid<'a> {
+    layout: Layout<'a>,
+    part_near: Vec<Vec<u32>>,
+    tris: Vec<(u32, [DVec2; 3], [f64; 3])>,
+    seam_edges: Vec<relax::SeamEdge>,
+    closure_tris: Vec<bool>,
+    flip: Vec<bool>,
+    cut_fixed: u32,
+    relaxed: bool,
+    cg_iters: u32,
+    level: Option<TurnLevel>,
+}
+
+/// The levelling of one laid turn: the turn (radians), whether its clamp stopped it short and the mean up left along the
+/// view (radians, infinite when nothing was measured; S4c), the look of the levelled layout, and (test builds) the
+/// record and the layouts `base::level_knob` keeps for the build that is kept.
+struct TurnLevel {
+    theta: f64,
+    clamped: bool,
+    residual: f64,
+    look: Option<base::Look>,
+    #[cfg(test)]
+    record: Option<base::level_knob::Record>,
+    #[cfg(test)]
+    captured: Option<(base::level_knob::Captured, base::level_knob::Captured)>,
+}
+
+/// S4c: one build's anchor frame (on the anchor plane) and spine, with turn 0's seed when it was made ahead of the turn
+/// loop (`BuildCtx::lay`).
+struct Laid<'a> {
+    right_n: DVec3,
+    up_n: DVec3,
+    spine: Spine,
+    first: Option<TurnSeed<'a>>,
+}
+
+/// One turn's front and seed (`Layout::finish`), before the seed is kept or relaxed; `exact` (`Layout::seed_is_exact`)
+/// is known for a seed made ahead of the turn loop.
+struct TurnSeed<'a> {
+    layout: Layout<'a>,
+    seed: SeedTris,
+    cut: u32,
+    /// Stable (fix-wrap, item 2): the parts' neighbour lists for the owner grid's bare cells (`OwnerCtx::part_near`).
+    part_near: Vec<Vec<u32>>,
+    exact: Option<bool>,
+}
+
+impl<'a> BuildCtx<'a> {
+    /// The anchor with the anchor frame `axes` (`(right, up)` on the anchor plane) and its spine (4.3 steps 2-3); with
+    /// `ahead` and a single open turn (the only layout S4c lays again: no Overlap turn, the spine not closed) also turn
+    /// 0's seed and whether it is exact (`finish_turn` lays it ahead of the turn loop).
+    fn lay(&self, axes: (DVec3, DVec3), ahead: bool) -> Laid<'a> {
+        let (right_n, up_n) = axes;
+        let (dir3, e) = if self.spine_y { (up_n, DVec2::Y) } else { (right_n, DVec2::X) };
+        let nu = self.nu;
+        let d = (dir3 - nu * dir3.dot(nu)).normalize_or_zero();
+        let anchor = Anchor { tri: self.anchor_l, point: self.point, d, nu, e };
+        #[cfg(test)]
+        let anchor = Anchor { point: self.hook_point.unwrap_or(anchor.point), ..anchor };
+        let mut jumper = if self.opts.jump_gaps { Jumper::new(self.mesh, self.bvh, self.patch).map(|j| j.blocking(self.blocked)) } else { None };
+        // Round 8: every layout decision that a footprint bounds uses the bucketed reach (the picture's half extents
+        // with its border and texel margin, rounded up), so a parameterization reused for another size in the same
+        // bucket stays bit-identical to a fresh one (4.4): the spine's jumps (its trace stops at the reach anyway), the
+        // front's jumps, the early-out region and the owner grid.
+        let front_started = Instant::now();
+        let spine = trace_spine(self.patch, &anchor, self.along_r, self.across_r, self.along_r, self.opts, &mut jumper);
+        drop(jumper);
+        phase_times::add(1, front_started.elapsed().as_micros() as u64);
+        let first = if ahead && !(spine.met_itself || spine.passed) {
+            // The turn loop's turn 0 of a single open turn: its along range, no clip, no period.
+            self.seed_turn(&spine, 0, -spine.end0_minus, spine.end0_plus, None, None).map(|mut f| {
+                f.exact = Some(f.layout.seed_is_exact(&f.seed, self.footprint, None));
+                f
+            })
+        } else {
+            None
+        };
+        Laid { right_n, up_n, spine, first }
+    }
+
+    /// The front of turn `turn_id` (along range `lo .. hi`) from its strips, and its seed (`Layout::finish` with `clip`
+    /// and `period`); `None` when the spine has no strip in that turn.
+    fn seed_turn(&self, spine: &Spine, turn_id: i32, lo: f64, hi: f64, clip: Option<(usize, f64, f64)>, period: Option<f64>) -> Option<TurnSeed<'a>> {
+        let patch = self.patch;
+        let mut strips: Vec<&StripTri> = spine.strips.iter().filter(|s| s.turn == turn_id).collect();
+        if strips.is_empty() {
+            return None;
+        }
+        // Seeds in trace order (arc length; + before - on ties; then the order traced).
+        strips.sort_by(|a, b| a.s.total_cmp(&b.s).then(b.sign.cmp(&a.sign)));
+        let e = if self.spine_y { DVec2::Y } else { DVec2::X };
+        let mut layout = Layout::new(patch, SpineKey { e, lo, hi });
+        layout.converge = self.converge;
+        layout.fill_axis = self.fill_axis;
+        // Steady wrap (S3, plan 3.5 item 8): a projected island is never a jump target: entered from the start.
+        for &part in self.blocked {
+            layout.enter(part);
+        }
+        for st in &strips {
+            if layout.orient[st.tri as usize] == 0 {
+                let q = st.corners;
+                let area = cross2(q[1] - q[0], q[2] - q[0]);
+                layout.orient[st.tri as usize] = if area < 0.0 { -1 } else { 1 };
+            }
+            for (i, &v) in patch.tv[st.tri as usize].iter().enumerate() {
+                layout.add_seed(Seed { v, p: st.corners[i], frame: st.frame, normal: st.normal, tri: st.tri });
+            }
+            // A part the spine reached (also across a gap) is laid from its strip, never again by a front jump.
+            layout.enter(patch.part[patch.tv[st.tri as usize][0] as usize]);
+        }
+        let front_started = Instant::now();
+        let mut turn_jumper = if self.opts.jump_gaps { Jumper::new(self.mesh, self.bvh, patch).map(|j| j.blocking(self.blocked)) } else { None };
+        layout.footprint = self.footprint;
+        layout.run(self.stop, &mut turn_jumper);
+        let part_near = turn_jumper.take().map(|j| j.neighbours).unwrap_or_default();
+        phase_times::add(1, front_started.elapsed().as_micros() as u64);
+        let (seed, cut, _) = layout.finish(self.hw, self.hh, clip, period);
+        Some(TurnSeed { layout, seed, cut, part_near, exact: None })
+    }
+
+    /// Turn `turn_id`'s layout from its seed (`ts`, spine `spine`): the seed kept where it is exact (developable
+    /// surfaces, closures; every turn of a several-turn stack), else cut by the seam rules and relaxed; the projected
+    /// islands' triangles; the hole offset `hole` (one open turn only); the levelling of a steady build (a relaxed single
+    /// open turn; S4c: also an exact seed laid by the shortest arc, `arc` = the frame's up carried along the view onto
+    /// the anchor plane for such a build), with the look of the levelled layout (`axes` = its anchor frame).
+    #[allow(clippy::too_many_arguments)]
+    fn finish_turn(&self, ts: TurnSeed<'a>, spine: &Spine, turn_id: i32, multi: bool, closed: Option<f64>, hole: Option<DVec2>, axes: [DVec3; 2], arc: Option<DVec3>) -> TurnLaid<'a> {
+        let patch = self.patch;
+        let TurnSeed { mut layout, seed, cut, part_near, exact: known } = ts;
+        // Round 8 (3.2 steps 4-6): the seed is kept where it is exact (developable surfaces, closures); else the layout
+        // is cut by the seam rules and relaxed. Overlap turns of a several-turn stack keep the seed (round 6): their
+        // ends are not closures the seam rules know (a turn's range is shorter than the band), and WA18 needs them exact.
+        // check:A (round 9): the triangles next to a closure (`lost_cut`): torn in an exact seed, cut by S1 / S2 when
+        // relaxed.
+        let mut closure_tris = vec![false; patch.tv.len()];
+        // Stable (w1, item 3): the size-dependent statistics' inputs (`LayerStats`).
+        let mut flip: Vec<bool> = Vec::new();
+        let mut seam_edges: Vec<relax::SeamEdge> = Vec::new();
+        let mut cut_fixed = 0u32;
+        let (mut relaxed, mut cg_iters) = (false, 0u32);
+        let exact = multi || known.unwrap_or_else(|| layout.seed_is_exact(&seed, self.footprint, closed));
+        let tris = if exact {
+            cut_fixed = cut;
+            for (t, _, torn) in &seed {
+                closure_tris[*t as usize] = *torn;
+            }
+            seed.iter().map(|(t, q, _)| (*t, *q, layout.corner_g(*t))).collect::<Vec<_>>()
+        } else {
+            let relax_started = Instant::now();
+            let r = layout.relax(&seed, self.picture, self.footprint, closed, self.anchor_l, relax::knob("WTE_TEST_CONE_RADIUS", relax::CONE_RADIUS) * self.across_r);
+            phase_times::add(2, relax_started.elapsed().as_micros() as u64);
+            if relax::knob("WTE_TEST_RELAX_DEBUG", false) {
+                let laid = layout.laid();
+                let (mut inside_laid, mut inside_halo) = (0, 0);
+                for (t, q, _) in &r.tris {
+                    if relax::meets(q, [self.hw, self.hh]) {
+                        if laid[*t as usize] { inside_laid += 1 } else { inside_halo += 1 }
+                    }
+                }
+                eprintln!("relax: turn {turn_id}: {} stored, inside the picture {inside_laid} laid, {inside_halo} halo; flipped {}", r.tris.len(), r.flipped);
+                for (t, q, _) in &r.tris {
+                    let p3 = patch.corners(*t);
+                    let a3 = 0.5 * (p3[1] - p3[0]).cross(p3[2] - p3[0]).length();
+                    let a2 = 0.5 * cross2(q[1] - q[0], q[2] - q[0]).abs();
+                    if relax::meets(q, self.picture) && !patch.degenerate(*t) && (a2 / a3 - 1.0).abs() > 0.5 {
+                        eprintln!("relax:   tri {} laid {} area 2D {a2:.3e} 3D {a3:.3e} corners {q:?}", patch.tris[*t as usize], laid[*t as usize]);
+                    }
+                }
+            }
+            relaxed = true;
+            cg_iters = r.cg_iters;
+            closure_tris = r.closure;
+            flip = r.flip;
+            seam_edges = r.seam_edges;
+            r.tris
+        };
+        // Steady wrap (S3, plan 3.5 item 8): the projected islands' triangles, from the laid base round them.
+        let mut tris = tris;
+        if let (Some(an), false) = (self.analysis, self.pressing.projected.is_empty()) {
+            let laid = layout.laid();
+            let mut extra = Vec::new();
+            for (_, part) in &self.pressing.projected {
+                extra.extend(base::project_part(patch, &an.fit, &tris, &laid, &self.pressing.pressed, part));
+            }
+            tris.extend(extra);
+        }
+        // Steady wrap (3.4 step 4): the hole offset moves every stored corner and every seam edge's ends by `a`, so the
+        // picture's centre lies on the axis (O*) and not on the hole's rim (A) or a pressed island's rim; before
+        // `make_layer`. Only for one open turn (several turns or a closed spine: the picture's centre stays A).
+        if let Some(a) = hole.filter(|_| !(spine.met_itself || spine.passed)) {
+            for (_, q, _) in &mut tris {
+                for c in q.iter_mut() {
+                    *c += a;
+                }
+            }
+            for edge in &mut seam_edges {
+                for c in &mut edge.ends {
+                    *c += a;
+                }
+            }
+        }
+        let laid = layout.laid();
+        let pressed = &self.pressing.pressed;
+        // Steady wrap (S4, plan 3.6): levelling, a rigid turn about the picture's centre that zeroes the relaxed layout's
+        // mean angle against the stamp's frame near the centre; only for a relaxed (not exact) single open turn (an
+        // exact seed, Overlap turns and a closed spine are never turned), after the hole offset, before `make_layer`.
+        // S4b: with the lock's view, the mean screen angle of the picture's up seen along it (`base::level_view`).
+        // S4c: a layout laid again by the shortest arc (`arc`) is levelled along the view also where its seed is exact
+        // (a rigid turn of an exact development stays exact): its centre has the arc's angle, not the lock's.
+        // Test builds (build-S4b.md): a measuring variant that levels exact seeds too.
+        #[cfg(test)]
+        let exact = exact && !(self.level_view.is_some() && self.variant.exact && !multi);
+        let mut level = None;
+        if self.converge && (!exact || arc.is_some()) && !(spine.met_itself || spine.passed) {
+            let frame = self.frame;
+            #[cfg(test)]
+            let rho = Some(self.variant.window).filter(|w| *w > 0.0 && self.level_view.is_some()).unwrap_or(base::LEVEL_WINDOW) * self.along_r.min(self.across_r);
+            // S4b: with the lock's view the angle is measured on the screen of that view at a fixed grid of picture
+            // points (`base::level_view`); without one (a steady stamp made before S4b) as S4 built it.
+            #[cfg(test)]
+            let measure = |tris: &[(u32, [DVec2; 3], [f64; 3])]| match self.level_view {
+                Some(v) => base::ViewLevel::new(patch, tris, &laid, pressed, frame, v, rho).map(|l| l.angle(0.0)).unwrap_or_default(),
+                None => base::level_angle(patch, tris, &laid, pressed, frame, rho),
+            };
+            // Test builds: the layout turned by hand first, levelling switched off, the layout and the angle recorded
+            // before and after the turn (`base::level_knob`; recorded by the caller for the build it keeps).
+            #[cfg(test)]
+            let (skip, before, captured) = {
+                let pre = base::level_knob::pre_turn();
+                if pre != 0.0 {
+                    base::turn_layout(&mut tris, &mut seam_edges, pre.to_radians());
+                }
+                let before = measure(&tris);
+                let captured = base::level_knob::capture().then(|| (tris.clone(), seam_edges.iter().map(|e| e.ends).collect::<Vec<_>>()));
+                (base::level_knob::off(), before, captured)
+            };
+            #[cfg(not(test))]
+            let skip = false;
+            let (theta, clamped, residual) = match (skip, self.level_view) {
+                (true, _) => (0.0, false, f64::INFINITY),
+                (false, Some(v)) => {
+                    let l = base::level_view(patch, &mut tris, &mut seam_edges, &laid, pressed, frame, v, self.reach, self.diag);
+                    (l.theta, l.clamped, l.residual())
+                }
+                (false, None) => (base::level(patch, &mut tris, &mut seam_edges, &laid, pressed, frame, self.reach, self.diag), false, f64::INFINITY),
+            };
+            // Fixer of S4 (check-S4 finding 1): how the laid layout shows along any view (`WrapParam::steady_look`):
+            // the anchor up turned by the layout's whole turn (the levelling's; test builds: and the turn by hand), so
+            // that the unlevelled layout under it is the laid one, and the levelling's samples of the laid layout.
+            // S4c: a layout laid by the shortest arc keeps the frame's `out` and the frame's up carried along the view
+            // (the up its levelling aimed at) in its look.
+            let look = self.steady.then(|| {
+                #[cfg(test)]
+                let turned = theta + base::level_knob::pre_turn().to_radians();
+                #[cfg(not(test))]
+                let turned = theta;
+                base::Look::levelled(patch, &tris, &laid, pressed, axes, self.nu, turned, self.level_view, self.reach, self.diag, frame[2], arc)
+            });
+            level = Some(TurnLevel {
+                theta,
+                clamped,
+                residual,
+                look,
+                #[cfg(test)]
+                record: (!skip).then(|| (before, theta, measure(&tris))),
+                #[cfg(test)]
+                captured: captured.map(|b| (b, (tris.clone(), seam_edges.iter().map(|e| e.ends).collect()))),
+            });
+        }
+        TurnLaid { layout, part_near, tris, seam_edges, closure_tris, flip, cut_fixed, relaxed, cg_iters, level }
+    }
 }
 
 impl Trace {
@@ -2537,6 +2887,8 @@ fn wrap_param_from(
     let mut steady_case = None;
     let mut steady_anchor: Option<(u32, DVec3)> = None;
     let mut hole: Option<DVec2> = None;
+    // S4c: the hole offset in the shortest arc's frame (used when the layout is laid again by the shortest arc).
+    let mut hole_arc: Option<DVec2> = None;
     let mut grow = 0.0f64;
     let mut pressing = base::Pressing::default();
     let (patch, anchor_l, limited) = match (&analysis, source) {
@@ -2553,7 +2905,7 @@ fn wrap_param_from(
                     let grow_seed = GrowSeed { centre: o_star.as_vec3(), tri: seed_t };
                     // One try within `radius`: the seeded collect, its islands pressed (case C), the anchor (the base
                     // triangle nearest O*, never a pressed one) and its offset from O* in the turned frame.
-                    let attempt = |radius: f64, press: bool| -> Option<(Collected, base::Pressing, u32, DVec3, DVec2)> {
+                    let attempt = |radius: f64, press: bool| -> Option<(Collected, base::Pressing, u32, DVec3, DVec2, DVec2)> {
                         let mut c = collect_grown(mesh, bvh, g, p, radius, opts.jump_gaps, Some(grow_seed))?;
                         let pressing = if press { base::press(&mut c.patch, &an.fit, feat, &an.projected) } else { base::Pressing::default() };
                         let l = c.patch.tris.binary_search(&seed_t).ok()?;
@@ -2562,7 +2914,10 @@ fn wrap_param_from(
                         let nu = base::anchor_normal(&c.patch, t, out);
                         let (right_n, up_n) = anchor_axes(right, up, out, nu, view);
                         let shift = DVec2::new((a - o_star).dot(right_n), (a - o_star).dot(up_n));
-                        Some((c, pressing, t, a, shift))
+                        // S4c: the same offset in the shortest arc's frame (a second build by the shortest arc).
+                        let (right_a, up_a) = arc_axes(right, out, nu);
+                        let shift_arc = DVec2::new((a - o_star).dot(right_a), (a - o_star).dot(up_a));
+                        Some((c, pressing, t, a, shift, shift_arc))
                     };
                     let mut tried = attempt(radius, case == SteadyCase::C);
                     // Case C that pressed nothing (its welded islands refused while pressing, plan 3.5 item 5, or its
@@ -2577,7 +2932,7 @@ fn wrap_param_from(
                         tried = if without == SteadyCase::D { attempt(radius, false) } else { None };
                     }
                     match tried {
-                        Some((c, first, t, a, shift)) => {
+                        Some((c, first, t, a, shift, shift_arc)) => {
                             steady_info.steady_anchor = true;
                             // 3.4 step 4: the axis runs through a hole of the base or through a pressed island: the
                             // picture is laid round A and moved by the offset.
@@ -2595,6 +2950,7 @@ fn wrap_param_from(
                             if shift.length() > ANCHOR_TIE * diag && shift.is_finite() && !knob_off {
                                 grow = shift.length();
                                 hole = Some(shift);
+                                hole_arc = Some(shift_arc);
                             }
                             steady_anchor = Some((t, a));
                             pressing = first;
@@ -2659,28 +3015,102 @@ fn wrap_param_from(
     };
     #[cfg(test)]
     opposite_arcs::count(out, nu);
-    let (right_n, up_n) = anchor_axes(right, up, out, nu, view);
-    let (dir3, e) = if reach.spine_y { (up_n, DVec2::Y) } else { (right_n, DVec2::X) };
-    let d = (dir3 - nu * dir3.dot(nu)).normalize_or_zero();
-    let anchor = Anchor { tri: anchor_l, point, d, nu, e };
-    #[cfg(test)]
-    let anchor = Anchor { point: hook_point.unwrap_or(anchor.point), ..anchor };
-
-    let mut jumper = if opts.jump_gaps { Jumper::new(mesh, bvh, &patch).map(|j| j.blocking(&blocked)) } else { None };
-    // Round 8: every layout decision that a footprint bounds uses the bucketed reach (the picture's half extents with
-    // its border and texel margin, rounded up), so a parameterization reused for another size in the same bucket stays
-    // bit-identical to a fresh one (4.4): the spine's jumps (its trace stops at the reach anyway), the front's jumps,
-    // the early-out region and the owner grid.
-    let front_started = Instant::now();
-    let spine = trace_spine(&patch, &anchor, along_r, across_r, along_r, opts, &mut jumper);
-    drop(jumper);
-    phase_times::add(1, front_started.elapsed().as_micros() as u64);
     let (hw, hh) = (reach.hw, reach.hh);
     let rect = [hw, hh];
     let footprint = if reach.spine_y { [across_r, along_r] } else { [along_r, across_r] };
+    let axis = usize::from(reach.spine_y);
     // Steady wrap (3.4 step 4): with a hole offset the picture lies `hole` away from the layout's origin A, so the
     // relaxation's picture rectangle grows by the offset as the reach did (0 otherwise).
     let picture = [hw + 2.0 * hw / src_size[0] as f64 + grow, hh + 2.0 * hh / src_size[1] as f64 + grow];
+    let ctx = BuildCtx {
+        mesh,
+        bvh,
+        patch: &patch,
+        opts,
+        blocked: &blocked,
+        converge,
+        fill_axis,
+        along_r,
+        across_r,
+        spine_y: reach.spine_y,
+        stop,
+        footprint,
+        hw,
+        hh,
+        anchor_l,
+        point,
+        nu,
+        #[cfg(test)]
+        hook_point,
+        picture,
+        analysis: analysis.as_ref(),
+        pressing: &pressing,
+        level_view,
+        frame: [right, up, out],
+        reach: reach.reach,
+        diag,
+        steady: p.steady,
+        #[cfg(test)]
+        variant,
+    };
+    // Steady wrap S4c (the main session's decision on check-S6 finding 1; option (e), its fallback, because option (b)
+    // broke two of S4b's frozen drag limits, build-S4c.md): with the lock's view the anchor frame is carried onto the
+    // anchor facet along it (S4b, `carried_axes`); an exact seed is kept as laid (the centre's angle exact on the screen,
+    // never turned), and so is a relaxed one whose levelling along the view does not clamp. When the levelling clamps
+    // (a steep anchor facet seen obliquely: the carry turned the seed against the surface round it by more than the
+    // clamp can take back; noisy400: 20-45 degrees), turn 0 is laid again with the anchor frame turned by C8's shortest
+    // arc (from `out`, the probe's averaged normal, onto the facet), relaxed and levelled along the view the same way
+    // (an exact shortest-arc seed levelled by the same rigid turn, which keeps it exact), and the build whose mean up
+    // along the view is left nearer the lock's is kept (a tie: the carried one; `arc_seed`). Only a single open turn
+    // (no Overlap turn, the spine not closed) is levelled, so only it is laid again. Test builds:
+    // `seed_turn_knob::set_rule` measures S4b's rule (the carry kept) and option (b) (laid again whenever the carried
+    // seed is relaxed).
+    let carried = carried_axes(right, up, nu, view);
+    let arc = arc_axes(right, out, nu);
+    #[cfg(test)]
+    let rule = if variant.carry_only { SeedRule::S4b } else { seed_turn_knob::rule() };
+    #[cfg(not(test))]
+    let rule = SeedRule::E;
+    let mut laid = ctx.lay(carried.unwrap_or(arc), carried.is_some() && rule != SeedRule::S4b);
+    let mut arc_seed = false;
+    // Turn 0 finished ahead of the turn loop (a single open turn with a carried frame).
+    let mut done: Option<TurnLaid<'_>> = None;
+    if let Some(ts) = laid.first.take() {
+        let carried_up = carried.map(|c| c.1);
+        if rule == SeedRule::B && ts.exact == Some(false) {
+            // Option (b) (test builds): laid again by the shortest arc whenever the carried seed is relaxed.
+            let mut again = ctx.lay(arc, true);
+            if let Some(ts2) = again.first.take() {
+                done = Some(ctx.finish_turn(ts2, &again.spine, 0, false, None, hole_arc, [again.right_n, again.up_n], carried_up));
+                laid = again;
+                arc_seed = true;
+                hole = hole_arc;
+            } else {
+                done = Some(ctx.finish_turn(ts, &laid.spine, 0, false, None, hole, [laid.right_n, laid.up_n], None));
+            }
+        } else {
+            let first = ctx.finish_turn(ts, &laid.spine, 0, false, None, hole, [laid.right_n, laid.up_n], None);
+            let clamped = first.level.as_ref().is_some_and(|l| l.clamped);
+            if rule == SeedRule::E && clamped {
+                let mut again = ctx.lay(arc, true);
+                let second = again.first.take().map(|ts2| ctx.finish_turn(ts2, &again.spine, 0, false, None, hole_arc, [again.right_n, again.up_n], carried_up));
+                let residual = |t: &TurnLaid<'_>| t.level.as_ref().map_or(f64::INFINITY, |l| l.residual);
+                match second {
+                    Some(second) if residual(&second) < residual(&first) => {
+                        done = Some(second);
+                        laid = again;
+                        arc_seed = true;
+                        hole = hole_arc;
+                    }
+                    _ => done = Some(first),
+                }
+            } else {
+                done = Some(first);
+            }
+        }
+    }
+    steady_info.arc_seed = arc_seed;
+    let Laid { right_n, up_n, spine, .. } = laid;
     // The offset is applied only to one open turn (several turns or a closed spine: the picture's centre stays A).
     let hole = hole.filter(|_| !(spine.met_itself || spine.passed));
     steady_info.anchor_shift = hole.map_or(0.0, |a| a.length() as f32);
@@ -2730,47 +3160,20 @@ fn wrap_param_from(
         }
     }
     let multi = turns.len() > 1;
-    let axis = usize::from(reach.spine_y);
     let mut layers: Vec<(i32, WrapLayer)> = Vec::new();
     // Fixer of S4: the look of a levelled layout (set in the turn loop).
     let mut look: Option<base::Look> = None;
     for &(turn_id, lo, hi, period) in &turns {
-        let mut strips: Vec<&StripTri> = spine.strips.iter().filter(|s| s.turn == turn_id).collect();
-        if strips.is_empty() {
-            continue;
-        }
-        // Seeds in trace order (arc length; + before - on ties; then the order traced).
-        strips.sort_by(|a, b| a.s.total_cmp(&b.s).then(b.sign.cmp(&a.sign)));
-        let mut layout = Layout::new(&patch, SpineKey { e, lo, hi });
-        layout.converge = converge;
-        layout.fill_axis = fill_axis;
-        // Steady wrap (S3, plan 3.5 item 8): a projected island is never a jump target: entered from the start.
-        for &part in &blocked {
-            layout.enter(part);
-        }
-        for st in &strips {
-            if layout.orient[st.tri as usize] == 0 {
-                let q = st.corners;
-                let area = cross2(q[1] - q[0], q[2] - q[0]);
-                layout.orient[st.tri as usize] = if area < 0.0 { -1 } else { 1 };
-            }
-            for (i, &v) in patch.tv[st.tri as usize].iter().enumerate() {
-                layout.add_seed(Seed { v, p: st.corners[i], frame: st.frame, normal: st.normal, tri: st.tri });
-            }
-            // A part the spine reached (also across a gap) is laid from its strip, never again by a front jump.
-            layout.enter(patch.part[patch.tv[st.tri as usize][0] as usize]);
-        }
-        let front_started = Instant::now();
-        let mut turn_jumper = if opts.jump_gaps { Jumper::new(mesh, bvh, &patch).map(|j| j.blocking(&blocked)) } else { None };
-        layout.footprint = footprint;
-        layout.run(stop, &mut turn_jumper);
-        // Stable (fix-wrap, item 2): the parts' neighbour lists for the owner grid's bare cells (`OwnerCtx::part_near`).
-        let part_near = turn_jumper.take().map(|j| j.neighbours).unwrap_or_default();
-        phase_times::add(1, front_started.elapsed().as_micros() as u64);
         let clip = multi.then_some((axis, lo, hi));
         let closed = period.filter(|t| *t > 0.0);
         let period = if multi { closed } else { None };
-        let (seed, cut, _) = layout.finish(hw, hh, clip, period);
+        let made = if turn_id == 0 { done.take() } else { None };
+        let Some(TurnLaid { mut layout, part_near, tris, seam_edges, closure_tris, flip, cut_fixed, relaxed, cg_iters, level }) = made.or_else(|| {
+            let ts = ctx.seed_turn(&spine, turn_id, lo, hi, clip, period)?;
+            Some(ctx.finish_turn(ts, &spine, turn_id, multi, closed, hole, [right_n, up_n], None))
+        }) else {
+            continue;
+        };
         // Stable (w2, item 2): a whole closed part laid on the first turn.
         if turn_id == 0 {
             let laid = layout.laid();
@@ -2791,134 +3194,21 @@ fn wrap_param_from(
         stats.verts += layout.finals as u32;
         stats.limited |= layout.limited;
         stats.jumps += layout.jumps;
-        // Round 8 (3.2 steps 4-6): the seed is kept where it is exact (developable surfaces, closures); else the layout
-        // is cut by the seam rules and relaxed. Overlap turns of a several-turn stack keep the seed (round 6): their
-        // ends are not closures the seam rules know (a turn's range is shorter than the band), and WA18 needs them exact.
-        // check:A (round 9): the triangles next to a closure (`lost_cut`): torn in an exact seed, cut by S1 / S2 when
-        // relaxed.
-        let mut closure_tris = vec![false; patch.tv.len()];
-        // Stable (w1, item 3): the size-dependent statistics' inputs (`LayerStats`).
-        let mut flip: Vec<bool> = Vec::new();
-        let mut seam_edges: Vec<relax::SeamEdge> = Vec::new();
-        let mut cut_fixed = 0u32;
-        let exact = multi || layout.seed_is_exact(&seed, footprint, closed);
-        let tris = if exact {
-            cut_fixed = cut;
-            for (t, _, torn) in &seed {
-                closure_tris[*t as usize] = *torn;
-            }
-            seed.iter().map(|(t, q, _)| (*t, *q, layout.corner_g(*t))).collect::<Vec<_>>()
-        } else {
-            let relax_started = Instant::now();
-            let r = layout.relax(&seed, picture, footprint, closed, anchor_l, relax::knob("WTE_TEST_CONE_RADIUS", relax::CONE_RADIUS) * across_r);
-            phase_times::add(2, relax_started.elapsed().as_micros() as u64);
-            if relax::knob("WTE_TEST_RELAX_DEBUG", false) {
-                let laid = layout.laid();
-                let (mut inside_laid, mut inside_halo) = (0, 0);
-                for (t, q, _) in &r.tris {
-                    if relax::meets(q, rect) {
-                        if laid[*t as usize] { inside_laid += 1 } else { inside_halo += 1 }
-                    }
-                }
-                eprintln!("relax: turn {turn_id}: {} stored, inside the picture {inside_laid} laid, {inside_halo} halo; flipped {}", r.tris.len(), r.flipped);
-                for (t, q, _) in &r.tris {
-                    let p3 = patch.corners(*t);
-                    let a3 = 0.5 * (p3[1] - p3[0]).cross(p3[2] - p3[0]).length();
-                    let a2 = 0.5 * cross2(q[1] - q[0], q[2] - q[0]).abs();
-                    if relax::meets(q, picture) && !patch.degenerate(*t) && (a2 / a3 - 1.0).abs() > 0.5 {
-                        eprintln!("relax:   tri {} laid {} area 2D {a2:.3e} 3D {a3:.3e} corners {q:?}", patch.tris[*t as usize], laid[*t as usize]);
-                    }
-                }
-            }
-            stats.relaxed = true;
-            stats.cg_iters += r.cg_iters;
-            closure_tris = r.closure;
-            flip = r.flip;
-            seam_edges = r.seam_edges;
-            r.tris
-        };
-        // Steady wrap (S3, plan 3.5 item 8): the projected islands' triangles, from the laid base round them.
-        let mut tris = tris;
-        if let (Some(an), false) = (&analysis, pressing.projected.is_empty()) {
-            let laid = layout.laid();
-            let mut extra = Vec::new();
-            for (_, part) in &pressing.projected {
-                extra.extend(base::project_part(&patch, &an.fit, &tris, &laid, &pressing.pressed, part));
-            }
-            tris.extend(extra);
-        }
-        // Steady wrap (3.4 step 4): the hole offset moves every stored corner and every seam edge's ends by `a`, so the
-        // picture's centre lies on the axis (O*) and not on the hole's rim (A) or a pressed island's rim; before
-        // `make_layer`.
-        if let Some(a) = hole {
-            for (_, q, _) in &mut tris {
-                for c in q.iter_mut() {
-                    *c += a;
-                }
-            }
-            for edge in &mut seam_edges {
-                for c in &mut edge.ends {
-                    *c += a;
-                }
-            }
-        }
+        stats.relaxed |= relaxed;
+        stats.cg_iters += cg_iters;
         let laid = layout.laid();
-        // Steady wrap (S4, plan 3.6): levelling, a rigid turn about the picture's centre that zeroes the relaxed layout's
-        // mean angle against the stamp's frame near the centre; only for a relaxed (not exact) single open turn (an
-        // exact seed, Overlap turns and a closed spine are never turned), after the hole offset, before `make_layer`.
-        // S4b: with the lock's view, the mean screen angle of the picture's up seen along it (`base::level_view`).
-        // Test builds (build-S4b.md): a measuring variant that levels exact seeds too.
-        #[cfg(test)]
-        let exact = exact && !(level_view.is_some() && variant.exact && !multi);
-        if converge && !exact && !(spine.met_itself || spine.passed) {
-            let frame = [right, up, out];
-            #[cfg(test)]
-            let rho = Some(variant.window).filter(|w| *w > 0.0 && level_view.is_some()).unwrap_or(base::LEVEL_WINDOW) * along_r.min(across_r);
-            // S4b: with the lock's view the angle is measured on the screen of that view at a fixed grid of picture
-            // points (`base::level_view`); without one (a steady stamp made before S4b) as S4 built it.
-            #[cfg(test)]
-            let measure = |tris: &[(u32, [DVec2; 3], [f64; 3])]| match level_view {
-                Some(v) => base::ViewLevel::new(&patch, tris, &laid, &pressing.pressed, frame, v, rho).map(|l| l.angle(0.0)).unwrap_or_default(),
-                None => base::level_angle(&patch, tris, &laid, &pressing.pressed, frame, rho),
-            };
-            // Test builds: the layout turned by hand first, levelling switched off, the layout and the angle recorded
-            // before and after the turn (`base::level_knob`).
-            #[cfg(test)]
-            let (skip, before, captured) = {
-                let pre = base::level_knob::pre_turn();
-                if pre != 0.0 {
-                    base::turn_layout(&mut tris, &mut seam_edges, pre.to_radians());
-                }
-                let before = measure(&tris);
-                let captured = base::level_knob::capture().then(|| (tris.clone(), seam_edges.iter().map(|e| e.ends).collect::<Vec<_>>()));
-                (base::level_knob::off(), before, captured)
-            };
-            #[cfg(not(test))]
-            let skip = false;
-            let theta = match (skip, level_view) {
-                (true, _) => 0.0,
-                (false, Some(v)) => base::level_view(&patch, &mut tris, &mut seam_edges, &laid, &pressing.pressed, frame, v, reach.reach, diag).0,
-                (false, None) => base::level(&patch, &mut tris, &mut seam_edges, &laid, &pressing.pressed, frame, reach.reach, diag),
-            };
+        if let Some(level) = level {
+            steady_info.level_deg = level.theta.to_degrees() as f32;
+            steady_info.level_clamped = level.clamped;
+            look = level.look;
             #[cfg(test)]
             {
-                if !skip {
-                    base::level_knob::record((before, theta, measure(&tris)));
+                if let Some(r) = level.record {
+                    base::level_knob::record(r);
                 }
-                if let Some(b) = captured {
-                    base::level_knob::store(b, (tris.clone(), seam_edges.iter().map(|e| e.ends).collect()));
+                if let Some((b, a)) = level.captured {
+                    base::level_knob::store(b, a);
                 }
-            }
-            steady_info.level_deg = theta.to_degrees() as f32;
-            // Fixer of S4 (check-S4 finding 1): how the laid layout shows along any view (`WrapParam::steady_look`):
-            // the anchor up turned by the layout's whole turn (the levelling's; test builds: and the turn by hand), so
-            // that the unlevelled layout under it is the laid one, and the levelling's samples of the laid layout.
-            if p.steady {
-                #[cfg(test)]
-                let turned = theta + base::level_knob::pre_turn().to_radians();
-                #[cfg(not(test))]
-                let turned = theta;
-                look = Some(base::Look::levelled(&patch, &tris, &laid, &pressing.pressed, [right_n, up_n], nu, turned, level_view, reach.reach, diag));
             }
         }
         // Per local triangle its area ratio's distance from 1 (`stretch`; NaN: left out).
@@ -3320,10 +3610,12 @@ fn steady_case_without_islands(an: &base::Analysis, patch: &Patch, anchor_l: u32
 }
 
 /// Fixer of S6 (check-S6.md "Fixer"), test builds: turns the anchor frame a steady build with a view carries onto the
-/// anchor facet (`anchor_axes`) by `deg` degrees about the facet's normal, counter-clockwise seen from the front, or
-/// (`set_arc`) lays it by the shortest arc although there is a view (the levelling still along the view), on the
-/// calling thread (0 / off, the defaults: unchanged, bit for bit). Measures a re-seed of a layout whose levelling clamps
-/// and the check's option (b) (`measure_fixer_s6_reseed_when_clamped`); no production path sets it.
+/// anchor facet (`carried_axes`) by `deg` degrees about the facet's normal, counter-clockwise seen from the front, or
+/// (`set_arc`) lays it by the shortest arc although there is a view on every seed, exact ones too (the levelling still
+/// along the view), or (`set_rule`, S4c's measurements) another `SeedRule` than the production one (`E`), on the calling
+/// thread (0 / off / `E`, the defaults: the production path, bit for bit). Measures a re-seed of a layout whose
+/// levelling clamps, the check's option (b) (`measure_fixer_s6_reseed_when_clamped`) and S4b, (b) and (e) against each
+/// other (build-S4c.md); no production path sets it.
 #[cfg(test)]
 pub(crate) mod seed_turn_knob {
     use std::cell::Cell;
@@ -3333,6 +3625,7 @@ pub(crate) mod seed_turn_knob {
     thread_local! {
         static DEG: Cell<f64> = const { Cell::new(0.0) };
         static ARC: Cell<bool> = const { Cell::new(false) };
+        static RULE: Cell<super::SeedRule> = const { Cell::new(super::SeedRule::E) };
     }
 
     pub(crate) fn set(deg: f64) {
@@ -3345,6 +3638,14 @@ pub(crate) mod seed_turn_knob {
 
     pub(crate) fn arc() -> bool {
         ARC.with(Cell::get)
+    }
+
+    pub(crate) fn set_rule(rule: super::SeedRule) {
+        RULE.with(|c| c.set(rule));
+    }
+
+    pub(crate) fn rule() -> super::SeedRule {
+        RULE.with(Cell::get)
     }
 
     pub(crate) fn turn(axes: (DVec3, DVec3), nu: DVec3) -> (DVec3, DVec3) {

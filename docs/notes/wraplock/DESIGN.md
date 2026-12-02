@@ -380,3 +380,68 @@ S3 decisions (main session, after E0's spike said "no-go as planned"; recorded b
   measured value + 15 % (rounded up to 0.1 degree) where the old path is at least 1.5 x it, else no regression; far
   points, the cube corner and coarse vertices recorded as geometric. S5 is not built; the user is told that on low-poly
   models a flat picture must look different on each facet.
+
+- **After the S6 check and fixer (main session, 2026-12-02; the decision text, copied as given):**
+
+```text
+Main-session decisions after the S6 check / fixer (2026-12-02). Binding. Copy this text into docs/notes/wraplock/DESIGN.md
+section 8 (main-session decisions) in the same commit as the code.
+
+1. S4 fixer's lock deviation (30b9acb): CONFIRMED. A press on a steady stamp whose layout the cache holds locks the laid
+   picture's look (Document::stamp_wrap_look) instead of the frame's up. It is what D1 and the user's request ("the angle
+   stays locked as it moves") mean. Plan 3.1 is amended accordingly (say so in ARCHITECTURE where 3.1's rule is described).
+
+2. Finding 1 of check-S6 (noisy400 turned 6-34 degrees on screen, coverage 0.78; high_poly_sphere seams): fix it with
+   package S4c = the check's option (b):
+   - The anchor frame is carried along the lock's view (S4b's anchor_axes / oblique_axes) ONLY when the resulting seed is
+     exact (layout.seed_is_exact: the seed is kept as laid). When the carried seed is not exact, the seed is built again
+     with the anchor frame by C8's shortest arc (from the probe's averaged normal onto the anchor facet, as for a steady
+     stamp without a view), relaxed (converged, unchanged), and levelled ALONG THE VIEW as S4b levels (mean up seen along
+     v, grid samples, 0.5 window, the same clamp). Exact carried seeds stay never turned (cube edge centre 0.00).
+   - If the arc seed itself comes out exact, it must not be left with the arc's angle un-levelled: either level it by
+     the same rigid turn (a rigid 2D turn of an exact development stays exact) or relax and level it; choose, test, note.
+   - Cost: a second seed only when the carried seed is not exact. The relaxation runs once. Perf caps unchanged
+     (perf_steady_overhead_within_the_cap, perf_steady_parameterizations_within_200_ms, ABeautifulGame Final <= 1.0 s line).
+   - Deterministic, serial == parallel, reuse == fresh within a bucket; the stored view, manifest keys and reuse key
+     unchanged; legacy / Project / old files bit-identical (identity sweep legacy run == E0 baseline as before).
+   - The S4 fixer's Look (press keeps the laid picture) must keep working with arc-seeded layouts: its tests
+     (fix_s4_*) and the app test a_steady_drag_after_an_orbit_keeps_the_picture stay green with their limits or better.
+   - Remove the test knob seed_turn_knob or keep it test-only and inert; no release-build trace.
+
+   Acceptance (measure everything; do not weaken a limit):
+   a. steady_view_keeps_a_picture_upright_on_a_noisy_field: limit = mean up after levelling within 2.0 degrees of the
+      screen's up at all nine points and covered >= 0.95 (today 7.16 / 4.36 red; the fixer's knob measured 1.32). Un-ignore it.
+   b. S4b's frozen drag table (build-S4b.md "Final limits", s4b_rows): every bold limit still holds; every row that is a
+      "no regression" check today still holds. Re-measure all rows and print old / S4b / S4c.
+   c. noisy400 and high_poly_sphere turn bands (-8..8, the fixer's measurement): noisy400 covered >= 0.849 (the legacy band's
+      low) at every turn and the screen turn after levelling reported per turn; high_poly_sphere seams / flipped within the
+      no-view range (<= 126 / 62) - recorded as a known limit of converged relaxation on spiky surfaces (the user chose full
+      smoothing).
+   d. The 17-model sweep with Steady wrap on, read with the turn band as the noise (check-S6's table): no model outside the
+      legacy layout's own turn band except high_poly_sphere's seams (known limit, recorded with numbers).
+   e. wrap_steady scenario ok, every shot looked at; S3 ring/antenna limits unchanged (centre <= 0.04 hw etc.).
+
+   Fallback, decided in advance: if (b) breaks a bold limit of b. that S4b holds today, build option (e) instead: lay with
+   the carry first; only when the view levelling would CLAMP, build again with the shortest-arc seed and keep the build
+   whose residual after levelling (mean up along v) is smaller (tie: the carry). Measure (e) on the same a.-e. If neither
+   holds everything, choose the one that holds b. and a., report status "partial" with both tables; do not loosen limits.
+
+3. check-S4 finding 2 (a cone tip's level_deg jumping 15-23 degrees between drag positions): ACCEPTED as a known limit
+   (a picture centred on a cone's tip alternates between exact seeds and relaxed layouts clamped at 15). Re-measure after
+   S4c and record the numbers; if S4c happens to reduce them, say so.
+
+4. Observations 5 (the ball's 6.19 / 6.4 margin) and 6 (Rotation near the pole, plan D9): recorded, no change.
+
+5. The user will be told: on low-poly models a flat picture must look different on each facet (far points wobble); spiky
+   very dense surfaces may show small cuts with Steady wrap (full smoothing); a ±0.5 noise field shreds any picture.
+```
+
+  Outcome (S4c builder, build-S4c.md): option (b) was built and measured first; it broke two bold limits of S4b's
+  frozen drag table that S4b holds (faceted 8 x 6 ball mean up step 7.39 against 6.4, rough field 2.52 against 2.3), so
+  the pre-decided fallback, option (e), is what is built: the carry kept, laid again by the shortest arc only where the
+  carried layout's view levelling clamps, the build with the smaller mean up left along the view kept (a tie: the
+  carry). (e) holds a. (the noisy field: at most 0.14 degree left, covered 1.00) and b. (every bold limit and every
+  no-regression row of the drag table and the coarse vertex rows); it does not hold everything: the cube corner's far
+  point at -0.8 hw is missing at one position (a recorded row), the fixer of S4's first frame after a 45-degree orbit
+  is over its limits on two rows, and c. / d. as in build-S4c.md. Status "partial"; the open items are listed in
+  `S4C_OPEN` and checked red by the ignored `s4c_open_items_for_the_main_session`.

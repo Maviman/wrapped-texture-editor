@@ -240,7 +240,10 @@ layout); each package adds its part here and in the sections it names.
   the frame against the surface; on a coarse ball a seed can switch between exact and relaxed). A cone tip's
   levelling jumps (check-S4 finding 2) stay open: the suggested fade by the mean's resultant length cannot tell a cone
   tip (0.90-0.98) from a cube corner (0.89), and the jumps lie between exact seeds (never turned) and relaxed layouts
-  clamped at 15 degrees.
+  clamped at 15 degrees. **Confirmed by the main session (2026-12-02): plan 3.1 is amended** - a press on a steady
+  stamp whose layout the cache holds locks the laid picture's look, not the frame's up (D1, "the angle stays locked as
+  it moves"); 8.6 describes the lock so. The cone tip's jumps are accepted as a known limit (re-measured by S4c:
+  unchanged).
 - **S6 (2026-12-02, `docs/notes/wraplock/build-S6.md`): the scenario, the sweeps, the documents.** The scenario
   `wrap_steady` (8.11) drives the whole path through the app's pointer path: a layered arrow sticker dragged in a zigzag
   over six facets of a flat-shaded 8 x 6 ball (every frame's up on the screen exactly the start's; the laid picture's
@@ -279,6 +282,25 @@ layout); each package adds its part here and in the sections it names.
   115 / 48), (d) lay again when the levelling clamps (fixes a moderate noise field, erratic on noisy400). A fast red
   reproduction, `steady_view_keeps_a_picture_upright_on_a_noisy_field`, is ignored until the choice. No production
   behaviour changed.
+- **S4c (2026-12-02, `docs/notes/wraplock/build-S4c.md`; the main session's decision on check-S6 finding 1): the
+  shortest arc where the carry's levelling clamps.** The decision was option (b) (the carry only where the seed stays
+  exact, a relaxed carried seed laid again by C8's shortest arc and levelled along the view) with option (e) decided in
+  advance as the fallback. (b) was built and measured: it broke two of S4b's frozen limits (faceted 8 x 6 ball mean up
+  step 7.39 against 6.4, rough field 2.52 against 2.3), so **(e) is built**: a steady stamp with the lock's view is laid
+  with the frame carried along the view as in S4b; only where the view levelling of that layout **clamps** (a steep
+  anchor facet seen obliquely: the carry turned the seed against the surface round it by more than the clamp takes
+  back) is turn 0 laid again with the anchor frame turned by the shortest arc, relaxed and levelled along the view the
+  same way (an exact shortest-arc seed by the same rigid turn), and the build whose mean up is left nearer the lock's
+  is kept (a tie: the carried one; `SteadyInfo::arc_seed`, `level_clamped`). Exact carried seeds are kept and never
+  turned (the cube edge's centre 0.00); legacy, Project and old files bit for bit; the stored view, the manifest keys
+  and the reuse key unchanged. On E0's drag rows (e) equals S4b except four clamped positions round the cube corner
+  (every bold limit and no-regression row holds; 6.5a); the noisy field reproduction passes (the picture's mean up at
+  most 0.14 degree from the lock's at nine points, S4b 7.16; un-ignored, limit 2.0). Open for the main session
+  (`S4C_OPEN`, checked red by the ignored `s4c_open_items_for_the_main_session`): round the cube corner one layout laid
+  again loses the picture's point at -0.8 hw (a recorded row); after a 45-degree orbit a first frame whose carried
+  layout clamps where the laid one did not is laid again and turns the picture by 2.63 / 1.96 degrees on the rough
+  field (limits 2.3 / 1.7) and 3.88 / 5.17 on the icosphere strip (3.7 / 3.0); noisy400 and high_poly_sphere and the
+  17-model sweep as in the build note.
 - **Not yet**: islands larger than a fifth of the picture's footprint, parts running out of the base
   fit's capsule (a rod taller than about 2.4 x the picture's half size, a ledge) and a thin text line over a tall rod
   (the base fit refused) keep the legacy layout (D6, D8). The Rotation number, the text curve-point drag, the sticker
@@ -614,7 +636,7 @@ A4 = `app-panels`, A5 = `app-dialogs`, A6 = `app-selftest`.
 | `wrap_stable_tests.rs` | stable (w1, w2) | the regression tests of the wrap correctness fixes after round 9 (`w1_*`, `w2_*`; a child module of `wrap_tests.rs`, test-only) |
 | `footprint.rs` | steady wrap S1 | the footprint probe (5.12, STEADY_WRAP_PLAN 3.2): `FootprintProbe`, `PROBE_*`, `Document::footprint_probe` |
 | `wrap_base.rs` | steady wrap S2, S3, S4 | child module `wrap_param::base`: the base fit (`BaseFit`, `base_fit`), the islands' detection (`Features`, `features`), whether the legacy anchor's part is small (`part_inside_capsule`, `part_vertices`), the steady anchor (`nearest_anchor`, off pressed triangles); S3: the separate small parts (`ProjPart`, `projected_parts`), the pressing (`Pressing`, `press`, `embed`) and the projection (`project_part`); S4: levelling (`LevelAngle`, `level_angle`, `level_turn`, `turn_layout`, `level`); S4b: the anchor frame carried along the lock's view (`oblique_axes`) and the levelling seen along it (`ViewLevel`, `level_view`; test builds: the measuring variants `s4b_knob`); fixer of S4: how the laid picture shows along any view, for a drag's lock (`Look`, `lock_up`); the `BASE_*` / `ISLAND_*` / `BLUR_*` / `TUKEY_C` / `EMBED_*` / `LEVEL_*` constants (6.5a "Steady wrap", STEADY_WRAP_PLAN 3.3-3.6) |
-| `wrap_steady_tests.rs` | steady wrap E0, S1, S2, S3, S4, S4b | the steady wrap tests and their harness (`steady_*`, ignored `measure_e0_*` / `measure_s1_*` / `measure_s2*` / `measure_s3_*` / `measure_s4_*` / `measure_s4b_*`, `perf_steady_*`; test-only, 9.1) |
+| `wrap_steady_tests.rs` | steady wrap E0, S1, S2, S3, S4, S4b, S4c | the steady wrap tests and their harness (`steady_*`, ignored `measure_e0_*` / `measure_s1_*` / `measure_s2*` / `measure_s3_*` / `measure_s4_*` / `measure_s4b_*` / `measure_s4c_*`, `perf_steady_*`; test-only, 9.1) |
 | `doc_stamps.rs` | C4; round 6 A; stickers P3a | stamp/text commands on `Document`, source mip cache, `stamp_at`; round 6: the wrap dispatch of `bake_and_apply`, `ensure_wrap_param`, `stamp_wrap_*`, `stamp_ink_area`; P3a: sticker sources, the styled picture path of every bake (`bake_picture`, `derived_job_picture`), the bake placement at every bake / wrap call site, `job_inputs_current` |
 | `text/mod.rs` | S | `TextSpec` (with `fx: TextFx`), `FontRef`, `TextAlign`, `Outline`, `TextLayout`, `PlacedGlyph`; round 4: `TextFx`, `Gap`, `Warp`, `WarpStyle`, `TextPath`, `PathShape`, `TextFrame`, `RasterQuality`, `TextRaster`, the limits (`GAP_MIN_EM` ... `MAX_STYLED_PIXELS`), `TextSpec::new`/`sanitize_fx`/`floats`/`floats_mut`/`differs_only_in_spacing` (complete + tests) |
 | `text/font_catalog.rs` | C4; round 4 T3 | `FontCatalog` (fontdb; the Windows font folders, file sizes read once, faces shared per file), `FontCache` (fontdue), bundled fonts, `FaceTraits`, `face_traits`, `FontCatalog::sample` (picker samples drawn with the styled painter's outline and coverage code) |
@@ -2000,7 +2022,8 @@ pub struct WrapStats { pub verts: u32, pub tris: u32, pub cut_tris: u32, pub cov
 /// `Document::stamp_wrap_steady` gives it for the panel line "Pressed over N small raised part(s)".
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub struct SteadyInfo { pub base_ok: bool, pub steady_anchor: bool, pub islands: u32, pub island_tris: u32,
-    pub refused: u32, pub anchor_shift: f32 /* world units */, pub level_deg: f32 }
+    pub refused: u32, pub anchor_shift: f32 /* world units */, pub level_deg: f32,
+    pub arc_seed: bool /* S4c: laid again by the shortest arc */, pub level_clamped: bool /* S4c: the levelling clamped */ }
 /// Steady wrap (S2, STEADY_WRAP_PLAN 3.4): the case a steady build took (6.5a "Steady wrap"); S3 presses C's islands.
 pub enum SteadyCase { A, B, C, D }
 /// Round 8 (`Document::stamp_wrap_quality`): ink area, the share of picture bins found in two places (`dup`, > 6 bins
@@ -5130,7 +5153,15 @@ layout). f64, serial, ascending triangle id.
   nu)` normalised, `right_a = up_a x nu` (`wrap_base::oblique_axes`; the right instead when the up points along the
   view; the shortest arc where `|v . nu| < LOCK_MIN_FACING`). `up` is itself the lock's direction carried along the
   drag's ray (`moved_locked`), so the picture's up at the centre shows on the screen of `v` exactly as the lock keeps
-  it, whichever facet the anchor lies on; an exact seed keeps it at the centre. (b) **The levelling** measures, instead
+  it, whichever facet the anchor lies on; an exact seed keeps it at the centre. **S4c** (build-S4c.md; the main
+  session's option (e)): where the levelling (b) of the carried layout **clamps** (`zeroing turn x ramp` beyond the
+  clamp), turn 0 of a single open turn is laid again with the anchor frame by the shortest arc (C8, from `out`; the
+  steady anchor's offset in that frame too), relaxed as any steady build, levelled by (b) (an exact shortest-arc seed
+  too: a rigid turn keeps it exact), and the build whose mean angle left after (b)'s turn is smaller is kept (a tie: the
+  carried one; `SteadyInfo::arc_seed`; `level_clamped` reports the kept build's clamp). An exact carried seed, a closed
+  spine and Overlap turns are never laid again (nothing turns them). Only the seed, the front and the relaxation of turn
+  0 run twice, and only where the clamp is hit; the result is a function of the projector, the view and the mesh as
+  before (reuse, threads). Test builds: `seed_turn_knob::set_rule` measures S4b's rule and option (b). (b) **The levelling** measures, instead
   of the map's rotation about `out`, the picture's up on the screen of `v` (the plane perpendicular to `v`, against the
   frame's up seen there) at a fixed grid of picture points (`LEVEL_GRID` per window radius, the window as S4's; each
   point through the layout's own picture -> surface map: the first stored laid, unpressed, view-facing triangle that
@@ -5153,7 +5184,11 @@ layout). f64, serial, ascending triangle id.
   ramp(mu), +-lim) + calib` (0 where the levelling would skip; `t_R` where it zeroes in full, exact; the clamp where it
   clamps; 0 for an exact seed, several turns or a closed spine) and the answer is `a(t)` seen along `v`. `calib` makes
   the answer at the layout's own lock view exactly the frame's own anchor up (the ramp, a Newton zeroing stopped short
-  and the screen's non-conformity leave the prediction a few hundredths of a degree off there); 0 without a view.
+  and the screen's non-conformity leave the prediction a few hundredths of a degree off there); 0 without a view. S4c:
+  for a layout laid again by the shortest arc the answer at its own view is the frame's up carried onto the anchor
+  plane along the view (the up its levelling aimed at), not its anchor up. The first frame of a drag lays its own build
+  by S4c's rule; where its carried layout clamps and the build laid again is kept, the picture can turn at that frame
+  (build-S4c.md: predicting that switch made other rows worse, so it is not predicted).
   `None` where `|v . nu| < LOCK_MIN_FACING`. A function of the layout: equal on reuse, serial, f64.
 
 
@@ -7916,7 +7951,8 @@ press `TransformTool::start` takes `Drag::lock = Lock { s, from_right, m }` (`lo
 gizmo's centre, `w0 = a - v0 (a . f) / (v0 . f)` of the start frame's up `a`, `s = (w0 . cr, w0 . cu)` normalised; the
 right instead when the up points along the view; `m` from `Document::bake_placement`; fixer of S4: for a steady stamp
 whose layout the cache holds `a` = `Document::stamp_wrap_look(id, v0)` instead, the direction under which the first
-frame lays the picture again as it lies, so a drag after an orbit does not turn the picture at its first frame (D1);
+frame lays the picture again as it lies, so a drag after an orbit does not turn the picture at its first frame (D1;
+plan 3.1 amended so by the main session, 2026-12-02);
 within `LOOK_SNAP` (sine 1e-5) of the frame's own up, and without a cached layout, the frame's up); each drag frame casts the ray at
 the cursor plus the grab offset, takes the probe's origin and normal (steady) or the hit's (not steady) and returns
 `start.moved_locked(position, normal, cr s.x + cu s.y, ray.dir)` (`moved_locked_right` with `from_right`; a steady
@@ -11453,14 +11489,28 @@ check-S6: ignored `measure_check_s6_sweep17_with_view` (the same placements also
 the default camera and the legacy run's origin: what the app laid) and `measure_check_s6_sweep17_turn_band` (each
 placement turned by -6 .. 6 degrees, legacy / steady without a view / steady with the view: the metrics' noise band),
 check-S6.md.
-Fixer of S6: ignored `steady_view_keeps_a_picture_upright_on_a_noisy_field` ("open for the main session", red today:
+Fixer of S6: `steady_view_keeps_a_picture_upright_on_a_noisy_field` (ignored "open for the main session" until S4c:
 `rough_field(60, 0.5, 11)` seen as the default camera sees an XY plane, a 28 x 14 picture at nine points, Steady wrap
-with the view; asserts the mean up after the levelling within 1 degree of the screen's up and covered >= 0.95; 2 of 9
-points are left turned 7.16 / 4.36 degrees by the clamp), ignored `measure_fixer_s6_view_mechanism` (per turn of the
+with the view; asserted the mean up after the levelling within 1 degree of the screen's up and covered >= 0.95; 2 of 9
+points were left turned 7.16 / 4.36 degrees by the clamp), ignored `measure_fixer_s6_view_mechanism` (per turn of the
 sweep's placements: the anchor facet's tilt, facing and carry - arc, the levelling's record, covered turned and
 unturned, seams by rule) and `measure_fixer_s6_reseed_when_clamped` (the check's option (b) and a re-seed when the
 levelling clamps, through the test knob `wrap_param::seed_turn_knob`: the view-carried anchor frame turned by hand or
 laid by the shortest arc; inert by default), check-S6.md "Fixer".
+S4c (build-S4c.md): `steady_view_keeps_a_picture_upright_on_a_noisy_field` un-ignored with the main session's limit
+(the mean up after the levelling within 2.0 degrees of the screen's up at all nine points, covered >= 0.95; prints S4c,
+S4b's rule and no view side by side); `steady_s4c_lays_a_clamped_carried_layout_again_by_the_shortest_arc` (the noisy
+field's nine points and every third position of E0's seven drags: S4b's build wherever the carried seed is exact, the
+spine closes or runs several turns, or its levelling does not clamp; where it clamps the shortest arc's build when
+its mean up is left nearer the lock's (relaxed: that build bit for bit; exact: that build turned rigidly by
+`level_deg`), else S4b's; each class occurs; `s4c_class`, `s4c_builds` through `seed_turn_knob::set_rule`);
+`steady_drag_across_a_cube_edge_and_corner` and `fix_s4_first_frame_under_a_turned_camera_keeps_the_picture` leave
+out the items of `S4C_OPEN` (printed), which the ignored `s4c_open_items_for_the_main_session` checks with the limits
+unchanged (red: open for the main session). Ignored measurements `measure_s4c_drag_table` (S4b's frozen table and the
+coarse vertex rows on the old path, S4b's rule, option (b) and S4c with each row's check), `measure_s4c_seed_classes`
+(the class of every placement and the three rules' levelling), `measure_s4c_first_frames` (the fixer of S4's rows under
+S4b's rule, (b) and S4c; `WTE_S4C_DETAIL`: per press); `measure_fixer_s6_view_mechanism` and
+`measure_check_s4_cone_tip_drag` print S4b's rule next to the production path.
 
 ### 9.2 `wte_app` tests
 

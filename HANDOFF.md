@@ -493,7 +493,10 @@ with an antenna). Decisions D1-D12 in section 6; design `docs/notes/wraplock/`; 
   fixer of S4's lock deviation is confirmed (plan 3.1 amended); the cone tip's jumps are a known limit (unchanged).
   check-S4c (`docs/notes/wraplock/check-S4c.md`): every number re-measured equal; tests added for reuse / threads of
   a layout laid again and for the hole offset in the arc frame, the residual checked in test builds, the open rows bounded
-  by ceilings; the open items stay with the main session.
+  by ceilings; the open items stay with the main session. Fixer of the check (same note, "Fixer"): `SeedRule` and
+  option (b)'s branch are test-only (release unchanged: sweeps / scenario equal); (b) run through the app fails d. too
+  (Lantern red, lost_cut 22.92 %), so (e) stands; one trial build at a press after an orbit would bring every first-frame
+  row within its limits (measured, not built: a design choice); the corner layout losing -0.8 hw is position 26.
 
 ### 5.1 Round 8 (branch `round8-wip`) — failed its gate, kept for a round 9
 

@@ -121,3 +121,142 @@ clamps, so the shots do not show a layout laid again (the core tests do).
 
 Finding 1 (i)-(iv). The quarantine of (i) and (ii) in `S4C_OPEN` is kept as the builder made it (now bounded by
 ceilings); the main session may prefer the two tests red instead.
+
+## Fixer (2026-12-02)
+
+Fixer of the S4c check, on 39dbb59. Binding inputs as above (`steady_s4c_decision.txt` the newest). Builds used
+`CARGO_TARGET_DIR` on C: (`<scratchpad>\cargo-target\s1`); the machine was idle (CPU about 6 % at the start). Raw
+outputs: `target\wraplock\fix4c\`.
+
+### Verdict: **fail** (unchanged; the open items need the main session's choice)
+
+Every item the check left open was looked at again. None of them can be fixed inside the decision. The rule is (e) as
+written ("keep the build whose residual ... is smaller, tie: the carry"), no limit may be loosened, and the stored
+view, the manifest and the reuse key stay as they are. So the fixer did three things. It fixed the one nit the decision
+does cover (the release-build trace). It measured the options the main session will choose between, completing the
+"both tables" the decision's fallback asks for. And it corrected one fact in the check's finding 1 (ii).
+
+### Fixed
+
+1. **Finding 7 (nit), fixed: no release-build trace of the measuring rules.** `SeedRule` is now `#[cfg(test)]`, and
+   so are option (b)'s branch and the S4b-rule switch in `wrap_param_from`. A release build lays turn 0 ahead for every
+   carried frame and lays it again only where the view levelling clamps (option (e)), without naming a rule. Test
+   builds run the same code as before, now under `cfg(test)`: the S4c tests, the drag table and the first-frame tests
+   are unchanged and green. Release behaviour was checked against the check's runs:
+   - `wrap_steady`: ok; all 14 shots are pixel-identical, and every `"data"` value is equal except
+     `longest_frame_ms` / `frames`.
+   - `smoke`: ok, pixel-identical.
+   - Identity sweeps: **305 / 305 files equal** in the steady run and in the legacy run (`compare_baseline.py` PASS,
+     25 / 25 ok each).
+   - 17-model sweep: **34 / 34 rows with equal metrics and composite hashes**, and the same exit codes.
+
+   The exe is 1,536 bytes smaller (the dead branches are gone). One release-only remnant stays: `Look::levelled`'s
+   `out` argument, which release does not use (`let _ = out`). It is kept because test builds set `arc_out` from it
+   before the calibration, and moving that would change option (b)'s measured look. It is a value, not a knob.
+   ARCHITECTURE 6.5a (S4c paragraph) records this.
+
+### Measurements for the main session (no production change)
+
+2. **Option (b) through the app, acceptance d. and e. (the "both tables" of the fallback).** Build-S4c measured (b) on
+   a., b., c. and the first frames, but not on the app sweep. A release exe with the rule switched to (b) was built
+   for this (`target\wraplock\bin\wte_s4c_optb.exe`, SHA-256 4995a71f...). The switch was never committed: the
+   source was restored by `git checkout` before any other edit. Results, with check-S6's turn band as the noise:
+
+   | model | metric | legacy band (-6 .. 6) | S4c = (e) (app) | (b) (app) | (b) inside? |
+   |---|---|---|---|---|---|
+   | Lantern | exit / lost_cut | (E0: 0 / 12.11 %) | 0 / 9.67 % | **2 (red): lost_cut 22.92 % > 15 %** | **no, a new red model** |
+   | | seams / flipped / shown / covered | 22-30 / 0-3 / 0.687-0.741 / 0.770-0.967 | 27 / 5 / 0.6868 / 0.8418 | 23 / 0 / 0.7132 / 0.8819 | yes |
+   | high_poly_sphere | seams / flipped | 0-29 / 0-1 | 54 / 3 | 4 / 2 | seams yes, flipped **no** (1 over) |
+   | | shown / covered / lost_cut | 0.990-1.000 / 0.993-1.000 / 0-0.62 % | 0.9891 / 0.9913 / 0.22 % | 0.9877 / 0.9894 / 0.11 % | shown **no**, covered **no**, lost_cut yes |
+   | klein_bottle | flipped | 0-2 | 3 | 0 | yes |
+   | DamagedHelmet (Jump on) | seams / lost_cut / shown | 34-69 / 0.8-2.6 % / 0.871-0.985 | 75 / 2.02 % / 0.9736 | 72 / 2.91 % / 0.9665 | seams **no**, lost_cut **no** |
+   | noisy400 | all | | (e)'s | equal to (e), same hash | as (e) |
+
+   Avocado, WaterBottle and mobius differ from (e) only slightly (ink about 1 %, or only the hash). Every other model
+   is equal to (e). Comparison files: `compare_sweep17_optb_vs_e.txt` and `compare_sweep17_optb_vs_e0.txt`.
+
+   `wrap_steady` under (b): ok. The ball's start and middle, the cube edge and the legacy ring are pixel-equal to (e).
+   At the ball's end the shortest-arc seed comes out exact ("Wrapped over 16 triangles", no stretch line), where (e)
+   relaxes it ("stretched up to 26 %"); the arrow is upright in both. The rings (tip, side, beside, sticker) and the
+   text differ by a few thousand pixels, and the rings are round in both (ring side compared side by side).
+
+   **So (b) also fails d., and by more than (e): Lantern turns red.** (b) also misses b. (two bold limits) and four
+   first-frame rows. (b) is not an alternative to (e), and the builder's choice of (e) stands.
+
+3. **Finding 1 (i): what an iterative first-frame correction would reach.** A new ignored measurement,
+   `measure_fix4c_first_frame_correction` (`first_frame_correction.txt`), takes every row of `FIX_S4_LIMITS` and every
+   orbit, at every fourth press. It starts from the re-based lock as built (S4c). It then corrects the lock by a trial
+   build: the first frame is laid, the picture's mean up turn on the new screen is measured as the test measures it,
+   the lock is turned back by that amount on the screen, and the first frame is laid again (once, then twice). The
+   table gives the largest turn over the four orbits, centre / mean up, in degrees:
+
+   | fixture | limits | S4c re-based | corrected once | corrected twice |
+   |---|---|---|---|---|
+   | faceted uv_sphere(8, 6) | 4.3 / 6.7 | 3.66 / 5.80 | 3.38 / 2.49 | 4.07 / 3.12 |
+   | faceted icosphere | 4.0 / 3.8 | 3.43 / 3.23 | 3.09 / 2.91 | 3.11 / 2.93 |
+   | control uv_sphere(64, 32) | 0.9 / 1.1 | 0.77 / 0.93 | 0.27 / 0.43 | 0.20 / 0.24 |
+   | rough_field(24, 0.35, 7) | 2.3 / 1.7 | **2.63 / 1.96** | 2.16 / 1.16 | 2.20 / 1.14 |
+   | seam_cube(1.5) across an edge | 0.1 / 0.1 | 0.00 / 0.00 | 0.00 / 0.00 | 0.00 / 0.00 |
+   | rough field, 8 : 1 strip | 5.7 / 3.8 | 4.87 / 3.30 | 3.95 / 3.01 | 4.53 / 2.99 |
+   | faceted icosphere, 8 : 1 strip | 3.7 / 3.0 | **3.88 / 5.17** | 2.78 / 2.05 | 2.47 / 1.74 |
+
+   - **One correction brings every row, at every orbit, within `FIX_S4_LIMITS`.**
+   - A second correction gains little. It is worse at a few presses, because it oscillates where a seed switches
+     between exact and relaxed, or between the carried and the arc build.
+   - The centre can grow a little, because the correction aims at the mean up. For example, the rough field at 20
+     degrees goes from 1.92 to 2.16, against a limit of 2.3.
+
+   The cost is one more parameterization at a press, and only after an orbit. Under the laid view the look is exact
+   (`fix_s4_the_look_is_the_frames_up_under_the_same_view`, tolerance 0), so nothing needs correcting there. **Not
+   built.** It changes the press, since the first frame waits for a trial build or is replaced after one. That is a
+   design choice for the main session, and the perf caps do not measure a press.
+
+4. **Finding 1 (ii) corrected: the cube-corner layout that loses its -0.8 hw point is position 26, not 21.** This was
+   measured with the same placements as the drag table (`first_frame_correction.txt`, the second table):
+
+   | corner position | S4c build | -0.8 / +0.8 hw | covered / lost_cut | the carry (S4b's rule) | -0.8 / +0.8 hw | covered / lost_cut |
+   |---|---|---|---|---|---|---|
+   | 19 | arc, level +5.61 | -28.06 / 31.94 | 0.9285 / 7.23 % | clamped -14.83 | -27.92 / 32.08 | 1.0000 / 0 |
+   | 20 | arc, level +2.09 | -30.09 / 29.90 | 0.9267 / 7.41 % | clamped -14.83 | -27.92 / 32.08 | 1.0000 / 0 |
+   | 21 | arc, clamped -14.83 | -32.26 / 27.74 | 1.0000 / 0 | clamped -14.83 | -27.92 / 32.08 | 1.0000 / 0 |
+   | 26 | arc, level +12.42 | **none** / 6.67 | 0.7652 / 1.15 % | clamped +14.83 | -3.03 / -63.03 | 0.8027 / 1.34 % |
+   | 27 | the carry, clamped +14.83 (kept) | -3.03 / -63.03 | 0.8284 / 1.20 % | the same | | |
+
+   Round the corner, three of the four layouts laid again cover less of the picture than the carry they replace:
+   positions 19 and 20 lose about 7 %, and position 26 loses its -0.8 hw point. The levelling's window (0.5 x the
+   smaller reach) does not see this, so the residual rule cannot either.
+
+   A guard such as "keep the arc build only where it covers at least as much as the carry" would keep the carry at
+   19, 20 and 26 and lay 21 again. At noisy400's app placement the arc build covers 1.000 against the carry's 0.778,
+   so noisy400 would still be laid again. The noisy field's nine points were not measured under such a guard. The
+   guard changes the decided rule, so it is not built.
+
+5. **(iii) and (iv), acceptance c. and d.: unchanged, S4b's values.** (b) holds c. for high_poly_sphere (build-S4c),
+   but it fails d. (item 2) and b. The decision's fallback ("choose the one that holds b. and a.") therefore picks
+   (e). The unresolved item about noisy400 at turns -6 and -4 (20.4 / 23.2 degrees left) is a value c. asks to report,
+   not a miss.
+
+### Open for the main session (the same items, now with numbers for the choices)
+
+- **(i)** The first frame after a 45-degree orbit turns the picture 2.63 / 1.96 on the rough field and 3.88 / 5.17 on
+  the icosphere strip (quarantined in `S4C_OPEN`, with ceilings). Two ways out:
+  - one trial build at the press (item 3), which is a design change;
+  - accepting the two rows as known limits.
+- **(ii)** Cube corner position 26 loses its -0.8 hw point (a recorded row, quarantined). A coverage guard on the arc
+  build would avoid it (item 4), but that changes the decided rule.
+- **(iii)** c.: high_poly_sphere seams / flips up to 250 / 72 over the turns -8 .. 8.
+- **(iv)** d.: high_poly_sphere flips 3 / shown 0.9891, klein_bottle flips 3, Lantern flips 5, DamagedHelmet Jump-on
+  seams 75. All of these are S4b's values. (b), the only measured alternative, makes d. worse (Lantern red).
+
+### Runs
+
+- **Workspace tests**, final source (`test_workspace_final.txt`): **2,071 passed / 1 failed (WA20,
+  `cells 0.689751281166193..1.9861376786437033`, the known value) / 119 ignored**. That is wte_app 791 / 0 / 28 and
+  wte_core lib 1,221 / 1 / 91; the one more ignored test is the new measurement. Brush tips 15, end_to_end 9,
+  objects 8 and project_roundtrip 27 all pass.
+- **Clippy** `--workspace --all-targets`: **0 warnings** (`clippy.txt`).
+- **Release build**: OK (`build_release.txt`), SHA-256 `146c69d882c9506e991fdf68d679680ae19426871899ff470efc3e2bad3f422a`,
+  copied to `target\release\wrapped_texture_editor.exe` and `target\wraplock\bin\wte_fix4c.exe`. The scenarios and
+  sweeps run with it are listed in item 1 (`verify.log`, `compare_*`).
+- **Audits**: no `Cargo.toml` / `Cargo.lock` change; the format, the manifest keys and the reuse key are unchanged;
+  `wrap_tests.rs` and `wrap_stable_tests.rs` are untouched; every edited file keeps LF.

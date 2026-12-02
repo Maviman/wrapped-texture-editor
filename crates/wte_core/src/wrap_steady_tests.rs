@@ -9561,3 +9561,90 @@ fn measure_s4c_first_frames() {
         }
     }
 }
+
+/// Fixer of S4c measurement (numbers for the main session's choice on check-S4c finding 1; no production path):
+/// (1) the fixer of S4's first frame after an orbit (the rows of `FIX_S4_LIMITS`, every fourth press) with the re-based
+/// lock as built (S4c) and with that lock corrected by a trial build: the first frame laid, the picture's mean up turn on
+/// the new screen measured as the test measures it, the lock turned back by it on the screen and the first frame laid
+/// again (once, twice): what an iterative first-frame correction would reach, at one or two more parameterizations per
+/// press. (2) The cube corner positions S4c lays again (and position 27, clamped and kept): per build (S4c, S4b's rule)
+/// whether the picture's points at -+0.8 hw are on the laid surface, `covered`, `lost_cut`, seams, flipped.
+/// `cargo test -p wte_core --lib measure_fix4c_first_frame_correction -- --ignored --nocapture`.
+#[test]
+#[ignore = "fixer of S4c measurement"]
+fn measure_fix4c_first_frame_correction() {
+    let src = cells();
+    let cases = drag_cases();
+    let rows: Vec<(usize, f32)> = (0..FIX_S4_LIMITS.len()).flat_map(|r| [10.0f32, 20.0, 30.0, 45.0].map(|t| (r, t))).collect();
+    let lines = par_rows(&rows, |&(row, turn)| {
+        let (name, strip, lc, lm, _, _) = FIX_S4_LIMITS[row];
+        let case = cases.iter().find(|c| c.name == name).expect("a drag case");
+        let half = if strip { Vec2::new(case.half.x, case.half.x / 8.0) } else { case.half };
+        let what = if strip { format!("{name}, 8 : 1 strip") } else { name.to_owned() };
+        let model = Model::new(case.raw.clone(), 256);
+        let hits = drag_line(&|r| cast(&model, r), &case.cam, case.from, case.to, 48);
+        let m = half.x.min(half.y);
+        let cam_b = orbited(&case.cam, turn);
+        // Per iteration (0 = S4c's re-based lock, 1 and 2 = corrected) the largest turn (centre, mean up), and how many
+        // presses the correction made worse (mean up).
+        let mut worst = [[0.0f32; 2]; 3];
+        let mut worse = [0usize; 2];
+        let mut n = 0;
+        for k in (0..hits.len()).step_by(4) {
+            let (start, _) = steady_start(&model, &case.cam, &hits[k].0, half, WrapOptions::default());
+            let placed = viewed(start, hits[k].0.dir);
+            let Some(w0) = model.param(&src, &placed) else { continue };
+            let ray_b = cam_b.ray_through(start.origin, 10.0);
+            if cast(&model, &ray_b).is_none_or(|h| h.position.distance(start.origin) > 0.05 * m) {
+                continue;
+            }
+            let Some(before) = look_on(&model, &w0, half, &cam_b) else { continue };
+            n += 1;
+            let mut lock = rebased_lock(&placed, Some(&w0), ray_b.dir, &cam_b);
+            let mut last = None;
+            for (it, w) in worst.iter_mut().enumerate() {
+                let Some(moved) = steady_frame_at(&model, &cam_b, &placed, lock, &ray_b, m) else { break };
+                let Some(w1) = model.param(&src, &viewed(moved, ray_b.dir)) else { break };
+                let Some(after) = look_on(&model, &w1, half, &cam_b) else { break };
+                let d = [wrap_deg(after.0 - before.0), wrap_deg(after.1 - before.1)];
+                w[0] = w[0].max(d[0].abs());
+                w[1] = w[1].max(d[1].abs());
+                if let (Some(prev), true) = (last, it > 0) {
+                    worse[it - 1] += usize::from(d[1].abs() > prev + 1e-3);
+                }
+                last = Some(d[1].abs());
+                // The lock turned back on the screen by the picture's mean up turn (degrees clockwise from screen up).
+                let a = lock.0.dot(cam_b.right).atan2(lock.0.dot(cam_b.up)) - d[1].to_radians();
+                lock = (cam_b.right * a.sin() + cam_b.up * a.cos(), lock.1);
+            }
+        }
+        let cell = |w: [f32; 2]| format!("{:.3} / {:.3}{}", w[0], w[1], if w[0] > lc || w[1] > lm { " (over)" } else { "" });
+        format!("| {what} | {turn} | {lc} / {lm} | {} | {} ({} worse) | {} ({} worse) | {n} |", cell(worst[0]), cell(worst[1]), worse[0], cell(worst[2]), worse[1])
+    });
+    println!("| fixture | orbit | limits | S4c re-based | corrected once | corrected twice | presses |");
+    println!("|---|---|---|---|---|---|---|");
+    for l in lines {
+        println!("{l}");
+    }
+    // (2) The cube corner's positions laid again by S4c (19, 20, 21, 26) and position 27 (clamped, kept).
+    let case = drag_cases().into_iter().find(|c| c.name == "seam_cube(1.5) round a corner").expect("the corner case");
+    let model = Model::new(case.raw.clone(), 256);
+    let hits = drag_line(&|r| cast(&model, r), &case.cam, case.from, case.to, 48);
+    let (start, lock) = steady_start(&model, &case.cam, &hits[0].0, case.half, WrapOptions::default());
+    let m = case.half.x.min(case.half.y);
+    let hh = case.half.y;
+    println!();
+    println!("| corner position | build | arc | level_deg | -0.8 hw | +0.8 hw | covered | lost_cut | seams | flipped |");
+    println!("|---|---|---|---|---|---|---|---|---|---|");
+    for k in [19usize, 20, 21, 26, 27] {
+        let (ray, _) = &hits[k];
+        let p = viewed(steady_frame_at(&model, &case.cam, &start, lock, ray, m).expect("a frame"), ray.dir);
+        for (label, rule) in [("S4c", SeedRule::E), ("S4b's rule", SeedRule::S4b)] {
+            let Some(w) = with_rule(rule, || model.param(&src, &p)) else { continue };
+            let at = |x: f32| surface_angle(&model.mesh, &w, hh, Vec2::new(x, 0.0), &case.cam).map_or("none".to_owned(), |a| format!("{a:.2}"));
+            let st = w.stats_for(&p);
+            let i = w.steady_info();
+            println!("| {k} | {label} | {} | {:+.2}{} | {} | {} | {:.4} | {:.4} | {} | {} |", i.arc_seed, i.level_deg, if i.level_clamped { " (clamped)" } else { "" }, at(-0.8 * case.half.x), at(0.8 * case.half.x), st.covered, st.lost_cut, st.seams, st.flipped);
+        }
+    }
+}

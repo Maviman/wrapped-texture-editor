@@ -5161,7 +5161,8 @@ layout). f64, serial, ascending triangle id.
   carried one; `SteadyInfo::arc_seed`; `level_clamped` reports the kept build's clamp). An exact carried seed, a closed
   spine and Overlap turns are never laid again (nothing turns them). Only the seed, the front and the relaxation of turn
   0 run twice, and only where the clamp is hit; the result is a function of the projector, the view and the mesh as
-  before (reuse, threads). Test builds: `seed_turn_knob::set_rule` measures S4b's rule and option (b). (b) **The levelling** measures, instead
+  before (reuse, threads). Test builds: `seed_turn_knob::set_rule` measures S4b's rule and option (b) (`SeedRule` and
+  those branches are compiled into test builds only, fixer of S4c). (b) **The levelling** measures, instead
   of the map's rotation about `out`, the picture's up on the screen of `v` (the plane perpendicular to `v`, against the
   frame's up seen there) at a fixed grid of picture points (`LEVEL_GRID` per window radius, the window as S4's; each
   point through the layout's own picture -> surface map: the first stored laid, unpressed, view-facing triangle that

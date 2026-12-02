@@ -1818,7 +1818,9 @@ struct BuildCtx<'a> {
 }
 
 /// S4c: which builds a steady stamp with the lock's view makes (the main session's decision of 2026-12-02 on check-S6
-/// finding 1). Production: `E`; test builds measure the others (`seed_turn_knob::set_rule`).
+/// finding 1). Production: `E`; test builds measure the others (`seed_turn_knob::set_rule`). Test builds only (fixer
+/// of S4c: the decision's "no release-build trace"; a release build runs option (e) without naming it).
+#[cfg(test)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SeedRule {
     /// S4b as built in c761b18: the frame carried along the view on every facet.
@@ -3073,34 +3075,49 @@ fn wrap_param_from(
     // along the view is left nearer the lock's is kept (a tie: the carried one; `arc_seed`). Only a single open turn
     // (no Overlap turn, the spine not closed) is levelled, so only it is laid again. Test builds:
     // `seed_turn_knob::set_rule` measures S4b's rule (the carry kept) and option (b) (laid again whenever the carried
-    // seed is relaxed).
+    // seed is relaxed); fixer of S4c: neither is compiled into a release build (`SeedRule` is test-only).
     let carried = carried_axes(right, up, nu, view);
     let arc = arc_axes(right, out, nu);
     #[cfg(test)]
     let rule = if variant.carry_only { SeedRule::S4b } else { seed_turn_knob::rule() };
+    // Turn 0 is laid ahead of the turn loop for a carried frame (test builds: not under S4b's rule, which keeps the carry).
+    #[cfg(test)]
+    let ahead = carried.is_some() && rule != SeedRule::S4b;
     #[cfg(not(test))]
-    let rule = SeedRule::E;
-    let mut laid = ctx.lay(carried.unwrap_or(arc), carried.is_some() && rule != SeedRule::S4b);
+    let ahead = carried.is_some();
+    let mut laid = ctx.lay(carried.unwrap_or(arc), ahead);
     let mut arc_seed = false;
     // Turn 0 finished ahead of the turn loop (a single open turn with a carried frame).
     let mut done: Option<TurnLaid<'_>> = None;
     if let Some(ts) = laid.first.take() {
         let carried_up = carried.map(|c| c.1);
-        if rule == SeedRule::B && ts.exact == Some(false) {
-            // Option (b) (test builds): laid again by the shortest arc whenever the carried seed is relaxed.
+        // Option (b) (test builds only): laid again by the shortest arc whenever the carried seed is relaxed; `None` when
+        // that build is done, else the carried seed goes on below (laid again by nothing but option (e)).
+        #[cfg(test)]
+        let ts = if rule == SeedRule::B && ts.exact == Some(false) {
             let mut again = ctx.lay(arc, true);
-            if let Some(ts2) = again.first.take() {
-                done = Some(ctx.finish_turn(ts2, &again.spine, 0, false, None, hole_arc, [again.right_n, again.up_n], carried_up));
-                laid = again;
-                arc_seed = true;
-                hole = hole_arc;
-            } else {
-                done = Some(ctx.finish_turn(ts, &laid.spine, 0, false, None, hole, [laid.right_n, laid.up_n], None));
+            match again.first.take() {
+                Some(ts2) => {
+                    done = Some(ctx.finish_turn(ts2, &again.spine, 0, false, None, hole_arc, [again.right_n, again.up_n], carried_up));
+                    laid = again;
+                    arc_seed = true;
+                    hole = hole_arc;
+                    None
+                }
+                None => Some(ts),
             }
         } else {
+            Some(ts)
+        };
+        #[cfg(not(test))]
+        let ts = Some(ts);
+        if let Some(ts) = ts {
             let first = ctx.finish_turn(ts, &laid.spine, 0, false, None, hole, [laid.right_n, laid.up_n], None);
             let clamped = first.level.as_ref().is_some_and(|l| l.clamped);
-            if rule == SeedRule::E && clamped {
+            // Test builds: only option (e), the production rule, lays a clamped build again.
+            #[cfg(test)]
+            let clamped = clamped && rule == SeedRule::E;
+            if clamped {
                 let mut again = ctx.lay(arc, true);
                 let second = again.first.take().map(|ts2| ctx.finish_turn(ts2, &again.spine, 0, false, None, hole_arc, [again.right_n, again.up_n], carried_up));
                 let residual = |t: &TurnLaid<'_>| t.level.as_ref().map_or(f64::INFINITY, |l| l.residual);

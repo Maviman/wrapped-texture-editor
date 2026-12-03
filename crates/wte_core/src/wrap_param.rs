@@ -86,11 +86,34 @@ type ExactKeys = (&'static std::thread::LocalKey<std::cell::Cell<bool>>, &'stati
 pub(crate) fn relax_exact_for_tests() -> ExactKeys {
     (&relax::EXACT_REGION, &relax::EXACT_OUTCOME)
 }
+
+/// Test builds: the smooth surface of the last parameterization on this thread (steep share, slope, vertices, bend).
+#[cfg(test)]
+pub(crate) mod proxy_record {
+    use std::cell::Cell;
+
+    thread_local! {
+        static LAST: Cell<Option<(f64, f64, usize, f64)>> = const { Cell::new(None) };
+    }
+
+    pub(crate) fn set(v: Option<(f64, f64, usize, f64)>) {
+        LAST.with(|c| c.set(v));
+    }
+
+    pub(crate) fn take() -> Option<(f64, f64, usize, f64)> {
+        LAST.with(|c| c.replace(None))
+    }
+}
+
 /// Stable (w2), test builds: the developed extension of the exact region (`relax::EXACT_DEVELOP`) on this thread.
 #[cfg(test)]
 pub(crate) fn relax_develop_for_tests() -> &'static std::thread::LocalKey<std::cell::Cell<bool>> {
     &relax::EXACT_DEVELOP
 }
+// Steady wrap, smooth over facets (2026-12-03): the smooth surface a steady stamp is laid on (`wrap_proxy.rs`, a child
+// module: it reads the patch).
+#[path = "wrap_proxy.rs"]
+mod proxy;
 // Steady wrap (STEADY_WRAP_PLAN S2): the base surface under a steady stamp and its islands (`wrap_base.rs`, a child
 // module: it reads the welded graph and the patch).
 #[path = "wrap_base.rs"]
@@ -208,6 +231,8 @@ pub struct SteadyInfo {
     pub arc_seed: bool,
     /// S4c: the levelling's clamp stopped its turn short (the picture's mean up left turned on the screen).
     pub level_clamped: bool,
+    /// Smooth over facets (2026-12-03): the picture was laid on the smooth surface fitted round it (`wrap_proxy.rs`).
+    pub smooth_surface: bool,
 }
 
 /// Steady wrap (STEADY_WRAP_PLAN 3.4): which layout a steady build took (`WrapParam::steady_case`; `None` for a legacy
@@ -1155,6 +1180,8 @@ struct Layout<'a> {
     /// Steady wrap (S3): with a steady anchor, the stamp's axis (O*, the base's normal): the hole it runs through is
     /// filled for the S5 seam rule (`relax`'s `seams`). `None` for every other build.
     fill_axis: Option<(DVec3, DVec3)>,
+    /// Smooth over facets: the triangles the smooth surface stored (`laid` returns them).
+    laid_over: Option<Vec<bool>>,
 }
 
 impl<'a> Layout<'a> {
@@ -1189,6 +1216,7 @@ impl<'a> Layout<'a> {
             limited: false,
             converge: false,
             fill_axis: None,
+            laid_over: None,
         }
     }
 
@@ -1813,6 +1841,8 @@ struct BuildCtx<'a> {
     diag: f64,
     /// A steady build (its levelled layouts keep a look).
     steady: bool,
+    /// Smooth over facets: the smooth surface that lays a single open turn (`None`: the front and the relaxation).
+    proxy: Option<&'a proxy::Proxy>,
     /// Test builds: S4b's measuring variants (`base::s4b_knob`).
     #[cfg(test)]
     variant: base::s4b_knob::S4b,
@@ -1850,6 +1880,8 @@ struct TurnLaid<'a> {
     relaxed: bool,
     cg_iters: u32,
     level: Option<TurnLevel>,
+    /// Smooth over facets: per local triangle pressed (steep facets and S3's islands; `None`: S3's pressing).
+    pressed: Option<Vec<bool>>,
 }
 
 /// The levelling of one laid turn: the turn (radians), whether its clamp stopped it short and the mean up left along the
@@ -1993,8 +2025,36 @@ impl<'a> BuildCtx<'a> {
         let mut seam_edges: Vec<relax::SeamEdge> = Vec::new();
         let mut cut_fixed = 0u32;
         let (mut relaxed, mut cg_iters) = (false, 0u32);
-        let exact = multi || known.unwrap_or_else(|| layout.seed_is_exact(&seed, self.footprint, closed));
-        let tris = if exact {
+        // Smooth over facets (2026-12-03, `wrap_proxy.rs`): a steady single open turn is laid on the smooth surface fitted
+        // round the picture when there is one (no sharp feature round the picture): every facet takes the picture from
+        // the surface's point along its axis, continuous in the stamp's position. The front's seed is not used, except on
+        // a developable surface (a plane, a cylinder, a cone's side) where it is exact: it is the true development there
+        // (the smooth surface's radial lengths are not: WA1's comparison 0.84-0.94 against 1.0), and S4c's drag keeps it
+        // steady (an exact development does not depend on the facet it starts from).
+        let mut seed_exact = known;
+        let mut is_exact = |layout: &Layout| *seed_exact.get_or_insert_with(|| layout.seed_is_exact(&seed, self.footprint, closed));
+        #[cfg(test)]
+        let keep_exact = !base::smooth_knob::keep_exact_off();
+        #[cfg(not(test))]
+        let keep_exact = true;
+        let proxy = self
+            .proxy
+            .filter(|_| turn_id == 0 && !multi && closed.is_none() && !(spine.met_itself || spine.passed))
+            .filter(|px| !(keep_exact && px.developable() && is_exact(&layout)));
+        let mut proxy_pressed: Option<Vec<bool>> = None;
+        let exact = proxy.is_none() && (multi || is_exact(&layout));
+        let tris = if let Some(px) = proxy {
+            let pl = px.lay(patch, self.anchor_l, self.footprint, self.opts.jump_gaps, &self.pressing.pressed);
+            for (t, &o) in pl.orient.iter().enumerate() {
+                if pl.stored[t] {
+                    layout.orient[t] = o;
+                }
+            }
+            flip = pl.flip;
+            layout.laid_over = Some(pl.stored);
+            proxy_pressed = Some(pl.steep);
+            pl.tris
+        } else if exact {
             cut_fixed = cut;
             for (t, _, torn) in &seed {
                 closure_tris[*t as usize] = *torn;
@@ -2031,7 +2091,7 @@ impl<'a> BuildCtx<'a> {
         };
         // Steady wrap (S3, plan 3.5 item 8): the projected islands' triangles, from the laid base round them.
         let mut tris = tris;
-        if let (Some(an), false) = (self.analysis, self.pressing.projected.is_empty()) {
+        if let (Some(an), false, None) = (self.analysis, self.pressing.projected.is_empty(), proxy) {
             let laid = layout.laid();
             let mut extra = Vec::new();
             for (_, part) in &self.pressing.projected {
@@ -2042,7 +2102,8 @@ impl<'a> BuildCtx<'a> {
         // Steady wrap (3.4 step 4): the hole offset moves every stored corner and every seam edge's ends by `a`, so the
         // picture's centre lies on the axis (O*) and not on the hole's rim (A) or a pressed island's rim; before
         // `make_layer`. Only for one open turn (several turns or a closed spine: the picture's centre stays A).
-        if let Some(a) = hole.filter(|_| !(spine.met_itself || spine.passed)) {
+        // Smooth over facets: the surface's frame is centred on the axis already.
+        if let Some(a) = hole.filter(|_| proxy.is_none() && !(spine.met_itself || spine.passed)) {
             for (_, q, _) in &mut tris {
                 for c in q.iter_mut() {
                     *c += a;
@@ -2055,7 +2116,12 @@ impl<'a> BuildCtx<'a> {
             }
         }
         let laid = layout.laid();
-        let pressed = &self.pressing.pressed;
+        let pressed = proxy_pressed.as_ref().unwrap_or(&self.pressing.pressed);
+        // The look's anchor frame: the smooth surface's frame where it laid the turn.
+        let (axes, look_nu) = match proxy {
+            Some(px) => ([px.x, px.y], px.z),
+            None => (axes, self.nu),
+        };
         // Steady wrap (S4, plan 3.6): levelling, a rigid turn about the picture's centre that zeroes the relaxed layout's
         // mean angle against the stamp's frame near the centre; only for a relaxed (not exact) single open turn (an
         // exact seed, Overlap turns and a closed spine are never turned), after the hole offset, before `make_layer`.
@@ -2066,15 +2132,18 @@ impl<'a> BuildCtx<'a> {
         #[cfg(test)]
         let exact = exact && !(self.level_view.is_some() && self.variant.exact && !multi);
         let mut level = None;
+        // Smooth over facets: the levelling's window covers the picture's length (`base::level_rho`'s `wide`).
+        let wide = proxy.is_some();
         if self.converge && (!exact || arc.is_some()) && !(spine.met_itself || spine.passed) {
             let frame = self.frame;
             #[cfg(test)]
-            let rho = Some(self.variant.window).filter(|w| *w > 0.0 && self.level_view.is_some()).unwrap_or(base::LEVEL_WINDOW) * self.along_r.min(self.across_r);
+            let rho = Some(self.variant.window).filter(|w| *w > 0.0 && self.level_view.is_some()).unwrap_or(base::LEVEL_WINDOW)
+                * if self.level_view.is_some() && wide && !base::smooth_knob::old_window() { self.along_r.max(self.across_r) } else { self.along_r.min(self.across_r) };
             // S4b: with the lock's view the angle is measured on the screen of that view at a fixed grid of picture
             // points (`base::level_view`); without one (a steady stamp made before S4b) as S4 built it.
             #[cfg(test)]
             let measure = |tris: &[(u32, [DVec2; 3], [f64; 3])]| match self.level_view {
-                Some(v) => base::ViewLevel::new(patch, tris, &laid, pressed, frame, v, rho).map(|l| l.angle(0.0)).unwrap_or_default(),
+                Some(v) => base::ViewLevel::new(patch, tris, &laid, pressed, frame, v, rho, wide).map(|l| l.angle(0.0)).unwrap_or_default(),
                 None => base::level_angle(patch, tris, &laid, pressed, frame, rho),
             };
             // Test builds: the layout turned by hand first, levelling switched off, the layout and the angle recorded
@@ -2094,7 +2163,7 @@ impl<'a> BuildCtx<'a> {
             let (theta, clamped, residual) = match (skip, self.level_view) {
                 (true, _) => (0.0, false, f64::INFINITY),
                 (false, Some(v)) => {
-                    let l = base::level_view(patch, &mut tris, &mut seam_edges, &laid, pressed, frame, v, self.reach, self.diag);
+                    let l = base::level_view(patch, &mut tris, &mut seam_edges, &laid, pressed, frame, v, self.reach, self.diag, wide);
                     (l.theta, l.clamped, l.residual())
                 }
                 (false, None) => (base::level(patch, &mut tris, &mut seam_edges, &laid, pressed, frame, self.reach, self.diag), false, f64::INFINITY),
@@ -2109,7 +2178,7 @@ impl<'a> BuildCtx<'a> {
                 let turned = theta + base::level_knob::pre_turn().to_radians();
                 #[cfg(not(test))]
                 let turned = theta;
-                base::Look::levelled(patch, &tris, &laid, pressed, axes, self.nu, turned, self.level_view, self.reach, self.diag, frame[2], arc)
+                base::Look::levelled(patch, &tris, &laid, pressed, axes, look_nu, turned, self.level_view, self.reach, self.diag, frame[2], arc, wide)
             });
             #[cfg(test)]
             let after = (!skip).then(|| measure(&tris));
@@ -2131,7 +2200,7 @@ impl<'a> BuildCtx<'a> {
                 captured: captured.map(|b| (b, (tris.clone(), seam_edges.iter().map(|e| e.ends).collect()))),
             });
         }
-        TurnLaid { layout, part_near, tris, seam_edges, closure_tris, flip, cut_fixed, relaxed, cg_iters, level }
+        TurnLaid { layout, part_near, tris, seam_edges, closure_tris, flip, cut_fixed, relaxed, cg_iters, level, pressed: proxy_pressed }
     }
 }
 
@@ -3052,6 +3121,28 @@ fn wrap_param_from(
     // Steady wrap (3.4 step 4): with a hole offset the picture lies `hole` away from the layout's origin A, so the
     // relaxation's picture rectangle grows by the offset as the reach did (0 otherwise).
     let picture = [hw + 2.0 * hw / src_size[0] as f64 + grow, hh + 2.0 * hh / src_size[1] as f64 + grow];
+    // Smooth over facets (2026-12-03, `wrap_proxy.rs`): the smooth surface fitted round the stamp's axis (the surface's
+    // normal averaged over a disc round the anchor point, `base::smooth_normal`), used when no sharp feature lies round
+    // the picture. Test builds: `base::smooth_knob::set_proxy_off` switches it off.
+    let smooth_rho = base::SMOOTH_ANCHOR * along_r.min(across_r);
+    let ns_smooth = p.steady.then(|| base::smooth_normal(&patch, anchor_l, point, smooth_rho, nu, &pressing.pressed).unwrap_or(nu));
+    #[cfg(test)]
+    let proxy_on = !base::smooth_knob::proxy_off();
+    #[cfg(not(test))]
+    let proxy_on = true;
+    // With a steady anchor (a feature under the picture: cases C, D) the surface is fitted about the stamp's axis, the
+    // base fit's normal through the stamp's origin (through O*): the picture's centre stays on the axis, not under the
+    // origin along the normal at the anchor (A, on the hole's rim, its normal tilted off the axis).
+    let axis_n = match (&analysis, steady_anchor) {
+        (Some(an), Some(_)) if an.fit.ok => Some(an.fit.nbar()),
+        _ => None,
+    };
+    let proxy_fit = ns_smooth
+        .map(|ns| axis_n.unwrap_or(ns))
+        .filter(|_| proxy_on)
+        .and_then(|ns| proxy::Proxy::fit(&patch, anchor_l, dvec(p.origin), ns, right, up, out, view, footprint, &pressing.pressed));
+    #[cfg(test)]
+    proxy_record::set(proxy_fit.as_ref().map(|px| (px.steep_share, px.slope, px.verts, px.bend())));
     let ctx = BuildCtx {
         mesh,
         bvh,
@@ -3080,6 +3171,7 @@ fn wrap_param_from(
         reach: reach.reach,
         diag,
         steady: p.steady,
+        proxy: proxy_fit.as_ref().filter(|px| px.usable()),
         #[cfg(test)]
         variant,
     };
@@ -3134,7 +3226,8 @@ fn wrap_param_from(
         let ts = Some(ts);
         if let Some(ts) = ts {
             let first = ctx.finish_turn(ts, &laid.spine, 0, false, None, hole, [laid.right_n, laid.up_n], None);
-            let clamped = first.level.as_ref().is_some_and(|l| l.clamped);
+            // Smooth over facets: a turn the smooth surface laid does not depend on the anchor frame (never laid again).
+            let clamped = first.level.as_ref().is_some_and(|l| l.clamped) && first.pressed.is_none();
             // Test builds: only option (e), the production rule (with or without S4c2's guard), lays a clamped build
             // again.
             #[cfg(test)]
@@ -3147,21 +3240,26 @@ fn wrap_param_from(
                 // one only when it also covers the picture's footprint at least as much (exact comparison; a tie keeps
                 // the arc). Round the cube corner a build laid again left less mean up but cut off a part of the
                 // picture (7 %, or its point at -0.8 hw) that the levelling's window does not see.
+                // check:S4c2: one expression for release and test builds (before, the release build's guard was a copy of
+                // its own that no test compiled); the coverages are measured only where the shortest arc's build is
+                // nearer.
                 let wins = second.as_ref().is_some_and(|s| {
                     let nearer = residual(s) < residual(&first);
-                    #[cfg(not(test))]
-                    let covers = nearer && ctx.covered(&s.tris) >= ctx.covered(&first.tris);
-                    // Test builds: both coverages measured and recorded (`seed_turn_knob::take_guard`); option (e) without
-                    // the guard (`SeedRule::EUnguarded`) for S4c2's measurements.
+                    // Test builds: option (e) without the guard (`SeedRule::EUnguarded`) for S4c2's measurements.
                     #[cfg(test)]
-                    let covers = {
-                        let covered = [ctx.covered(&first.tris), ctx.covered(&s.tris)];
-                        let guarded = rule == SeedRule::E;
-                        let covers = !guarded || covered[1] >= covered[0];
-                        seed_turn_knob::record_guard(seed_turn_knob::Guard { residual: [residual(&first), residual(s)], covered, guarded, arc_kept: nearer && covers });
-                        covers
-                    };
-                    nearer && covers
+                    let guarded = rule == SeedRule::E;
+                    #[cfg(not(test))]
+                    let guarded = true;
+                    let wins = nearer && (!guarded || ctx.covered(&s.tris) >= ctx.covered(&first.tris));
+                    // Test builds: both coverages measured and recorded (`seed_turn_knob::take_guard`).
+                    #[cfg(test)]
+                    seed_turn_knob::record_guard(seed_turn_knob::Guard {
+                        residual: [residual(&first), residual(s)],
+                        covered: [ctx.covered(&first.tris), ctx.covered(&s.tris)],
+                        guarded,
+                        arc_kept: wins,
+                    });
+                    wins
                 });
                 match second {
                     Some(second) if wins => {
@@ -3236,7 +3334,7 @@ fn wrap_param_from(
         let closed = period.filter(|t| *t > 0.0);
         let period = if multi { closed } else { None };
         let made = if turn_id == 0 { done.take() } else { None };
-        let Some(TurnLaid { mut layout, part_near, tris, seam_edges, closure_tris, flip, cut_fixed, relaxed, cg_iters, level }) = made.or_else(|| {
+        let Some(TurnLaid { mut layout, part_near, tris, seam_edges, closure_tris, flip, cut_fixed, relaxed, cg_iters, level, pressed: turn_pressed }) = made.or_else(|| {
             let ts = ctx.seed_turn(&spine, turn_id, lo, hi, clip, period)?;
             Some(ctx.finish_turn(ts, &spine, turn_id, multi, closed, hole, [right_n, up_n], None))
         }) else {
@@ -3264,6 +3362,8 @@ fn wrap_param_from(
         stats.jumps += layout.jumps;
         stats.relaxed |= relaxed;
         stats.cg_iters += cg_iters;
+        steady_info.smooth_surface |= turn_pressed.is_some();
+        let pressed_now = turn_pressed.as_ref().unwrap_or(&pressing.pressed);
         let laid = layout.laid();
         if let Some(level) = level {
             steady_info.level_deg = level.theta.to_degrees() as f32;
@@ -3291,7 +3391,7 @@ fn wrap_param_from(
             // check:A: slivers and near-zero-area triangles (left out of the energies, 3.1) are left out here too: their
             // area ratio says nothing (check_a8's slivered plate reported a stretch of 2.7e6 %).
             // Steady wrap (S3, plan 3.5 item 7): a pressed triangle's ratio says nothing either (NaN).
-            if a3 >= 1e-12 * patch.diag * patch.diag && !relax::sliver(p3) && (a2 / a3).is_finite() && !pressing.pressed.get(*t as usize).copied().unwrap_or(false) {
+            if a3 >= 1e-12 * patch.diag * patch.diag && !relax::sliver(p3) && (a2 / a3).is_finite() && !pressed_now.get(*t as usize).copied().unwrap_or(false) {
                 ratio[*t as usize] = (a2 / a3 - 1.0).abs() as f32;
             }
         }
@@ -3322,7 +3422,7 @@ fn wrap_param_from(
             }
         }
         // Steady wrap (S3, plan 3.5 item 7): the pressed triangles of the layer (none: empty); they never count as flipped.
-        let is_pressed = |t: TriId| pressing.pressed.get(local(t)).copied().unwrap_or(false);
+        let is_pressed = |t: TriId| pressed_now.get(local(t)).copied().unwrap_or(false);
         if layer.tris.iter().any(|&t| is_pressed(t)) {
             layer.pressed = layer.tris.iter().map(|&t| is_pressed(t)).collect();
         }
@@ -3337,6 +3437,10 @@ fn wrap_param_from(
     }
     if layers.is_empty() {
         return None;
+    }
+    // Smooth over facets: the surface's frame is centred on the axis (no hole offset).
+    if steady_info.smooth_surface {
+        steady_info.anchor_shift = 0.0;
     }
     // Fixer of S4: a steady layout the levelling does not act on (an exact seed, several turns, a closed spine) is fixed
     // by its anchor frame alone; a legacy build has no look.

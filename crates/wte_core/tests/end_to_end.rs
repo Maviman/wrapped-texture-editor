@@ -1460,3 +1460,55 @@ fn error_cases_change_nothing() {
     assert!(matches!(project::load(&dir.join("missing.wtep"), &NoProgress), Err(ProjectError::Io(_))));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+// ------------------------------------------------------------------------------------------------------------------
+// Steady wrap S4c2: the coverage guard as a release build compiles it
+// ------------------------------------------------------------------------------------------------------------------
+
+/// check-S4c2: the coverage guard through the public `wrap_param`, i.e. the code a release build runs (`wte_core`'s own
+/// tests compile its test builds, whose measuring rules and guard record are `#[cfg(test)]`; with the guard removed
+/// from the release build every other test of the workspace stayed green). E0's drag round the corner of
+/// `samples::seam_cube(1.5)` (maps 256, a 512 x 256 picture), positions 19, 20, 21 and 26 placed bit for bit as
+/// `wrap_steady_tests::s4c_corner_placements` places them (the lock's view stored): the carried layout's view levelling
+/// clamps at all four and the shortest arc's build leaves the mean up nearer the lock's; at 19, 20 and 26 that build
+/// covers less of the picture's footprint (0.92 / 0.92 / 0.76 against 1.00 / 1.00 / 0.80), so the carried build stays
+/// (`arc_seed` false; covered at the placement's size 1.00 / 1.00 / 0.80, against 0.93 / 0.93 / 0.77 laid again); at 21
+/// both cover it fully and the shortest arc's build is kept (`arc_seed`). `steady_s4c2_the_coverage_guard_keeps_the_build_that_covers_more`
+/// checks the same four positions with the guard's record in test builds.
+#[test]
+fn steady_coverage_guard_in_the_release_build() {
+    let mesh = wte_core::testutil::mesh_of(samples::seam_cube(1.5));
+    let bvh = Bvh::build(&mesh);
+    let gutter = TexelMap::default_gutter(256, 256);
+    let maps: Vec<Arc<TexelMap>> = (0..mesh.sets.len()).map(|s| Arc::new(TexelMap::build(&mesh, TextureSetId(s as u32), 256, 256, gutter))).collect();
+    let f = f32::from_bits;
+    let base = Projector::from_surface(Vec3::ZERO, Vec3::Z, Vec3::Y, Vec2::ONE, 1.0);
+    // (position, origin, rotation x y z w, the lock's view; f32 bits), whether the shortest arc's build is kept, covered.
+    type Case = (u32, [u32; 3], [u32; 4], bool, f32);
+    let cases: [Case; 4] = [
+        (19, [1059391904, 1060694816, 1061158880], [3197297692, 1046659418, 1052720850, 1062901941], false, 1.0),
+        (20, [1059784640, 1060891232, 1061158944], [3197297692, 1046659418, 1052720850, 1062901941], false, 1.0),
+        (21, [1060177248, 1061087488, 1061158880], [3192699485, 1052824827, 1049080754, 1063085471], true, 1.0),
+        (26, [1061158880, 1061087488, 1060177248], [3192535742, 1054746711, 1048186517, 1062743517], false, 0.8027),
+    ];
+    for (k, o, r, arc_kept, covered) in cases {
+        let v = f(3205745979);
+        let p = Projector {
+            origin: Vec3::new(f(o[0]), f(o[1]), f(o[2])),
+            rotation: wte_core::glam::Quat::from_xyzw(f(r[0]), f(r[1]), f(r[2]), f(r[3])),
+            half_size: Vec2::new(f(1053609165), f(1045220557)),
+            depth_front: f(1053609165),
+            depth_back: f(1053609165),
+            mode: SurfaceMode::Wrap,
+            steady: true,
+            lock_view: Some(Vec3::new(v, v, v)),
+            ..base
+        };
+        let w = wte_core::wrap_param::wrap_param(&mesh, &bvh, &maps, [512, 256], &p).expect("a parameterization");
+        let info = w.steady_info();
+        let c = w.stats_for(&p).covered;
+        assert!(info.level_clamped, "position {k}: the levelling did not clamp: {info:?}");
+        assert_eq!(info.arc_seed, arc_kept, "position {k}: the coverage guard chose the other build (covered {c}): {info:?}");
+        assert!((c - covered).abs() <= 1e-3, "position {k}: covered {c}, expected {covered}");
+    }
+}

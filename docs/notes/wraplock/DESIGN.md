@@ -491,3 +491,20 @@ Option (e) (224f055, check fixer 9594a3f) is confirmed as what ships, with ONE c
   6.0, the values 2.631 / 1.960 and 3.882 / 5.166 x 1.15); `S4C_OPEN` and the ignored open-items test are removed. The
   17-model sweep (34 / 34 rows) and `wrap_steady` equal S4c's; the identity sweeps equal S4c's (legacy == E0 as before);
   the known limits are those of decision item 3.
+
+## 9. Smooth over facets (2026-12-03)
+
+The user, after evaluating the workflow-driven approach (2026-12-03): "instead of doing the workflows, you should build
+the rest of the parts. you then test the entire addition for bugs, and fix it if nesesarry. the goal/objective is to
+create an easier process of aligning and placing stickers onto a topology that might not be welcoming. the jaggedness
+most likely comes from the way the point on the model (which aligns the sticker) interacts with verticies or even
+points on a model, which should be fixed for smoother transitions and alignments." Then: "the stopping point for you
+is the direct output of a better wrap function, as described before".
+
+Decision (main session): this is the follow-up S4b's decision named ("a 'smooth over facets' wrap: lay on the smooth
+base fit, project onto facets"). A steady single open turn is laid on a smooth surface fitted round the picture and
+every facet takes the picture from it, so the layout no longer depends on the facet or vertex under the centre; S4c's
+path stays where the smooth surface would be wrong (sharp features, a picture wrapped far round, several turns, closed
+spines, Overlap) and where the surface is developable and the front's seed exact (the true development). S5 (free
+solve) stays unbuilt. Built and tested by the main session without a workflow: `build-smooth.md` (numbers, fixes,
+known limits); ARCHITECTURE 6.5a "Smooth over facets".

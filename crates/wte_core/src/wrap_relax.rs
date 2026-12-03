@@ -280,6 +280,10 @@ fn corner_of(patch: &Patch, t: u32, v: u32) -> usize {
 impl<'a> Layout<'a> {
     /// Laid triangles: every corner final and the triangle not degenerate.
     pub(super) fn laid(&self) -> Vec<bool> {
+        // Smooth over facets: the triangles the smooth surface laid.
+        if let Some(over) = &self.laid_over {
+            return over.clone();
+        }
         let patch = self.patch;
         (0..patch.tv.len() as u32)
             .map(|t| !patch.degenerate(t) && patch.tv[t as usize].iter().all(|&x| self.state[x as usize] == State::Final))

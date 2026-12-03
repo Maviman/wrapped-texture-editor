@@ -61,6 +61,8 @@ pub const EMBED_TOL: f64 = 1e-10;
 /// ... or after this many sweeps.
 pub const EMBED_SWEEPS: u32 = 2000;
 /// S4 (plan 3.6, levelling): the window's radius over the smaller bucketed reach (a triangle's weight falls to 0 there).
+/// Smooth over facets (2026-12-03): the view levelling of a layout the smooth surface laid takes it over the larger
+/// reach (`level_rho`'s `wide`): the window covers the picture's length, so the turn follows the whole picture's look.
 pub const LEVEL_WINDOW: f64 = 0.5;
 /// S4: no turn when the layout's mean angle is at most this many degrees.
 pub const LEVEL_MIN_DEG: f64 = 0.25;
@@ -831,6 +833,65 @@ pub(super) fn anchor_normal(patch: &Patch, t: u32, out: DVec3) -> DVec3 {
     }
 }
 
+/// Smooth over facets: the disc of the smooth surface's first normal (`smooth_normal`), its radius over the smaller
+/// bucketed reach (the same scale as the levelling's window).
+pub const SMOOTH_ANCHOR: f64 = 0.5;
+/// Smooth anchor: the quadrature's sub-triangle edge, at most this share of the disc's radius.
+const SMOOTH_STEP: f64 = 0.25;
+/// Smooth anchor: at most this many quadrature subdivisions per triangle edge.
+const SMOOTH_MAX_SUB: usize = 48;
+
+/// Smooth over facets (the user's diagnosis, 2026-12-03: the sticker's alignment snapped to the facet under its centre
+/// point): the surface normal at `point` averaged over a disc of radius `rho` round it, so that it changes continuously
+/// while the point slides over facet edges and vertices (the axis the smooth surface is first fitted along). Each triangle of the anchor's part (pressed islands left out)
+/// adds its unit normal (turned to face `nu`, the anchor facet's normal facing `out`) times the integral of the kernel
+/// `(1 - (d / rho)^2)^2` over its area (`d` = distance from `point`), by a fixed sub-triangle quadrature: the weight is a
+/// continuous function of `point`, and a triangle leaves or enters the disc with weight 0. `None` when the disc holds
+/// no weight (the caller keeps `nu`).
+pub(super) fn smooth_normal(patch: &Patch, anchor: u32, point: DVec3, rho: f64, nu: DVec3, pressed: &[bool]) -> Option<DVec3> {
+    if !(rho > 0.0 && rho.is_finite() && point.is_finite()) {
+        return None;
+    }
+    let part = patch.part[patch.tv[anchor as usize][0] as usize];
+    let r2 = rho * rho;
+    let kernel = |x: DVec3| {
+        let q = (x - point).length_squared() / r2;
+        if q < 1.0 { (1.0 - q) * (1.0 - q) } else { 0.0 }
+    };
+    let mut sum = DVec3::ZERO;
+    for t in 0..patch.tv.len() as u32 {
+        if patch.degenerate(t) || patch.part[patch.tv[t as usize][0] as usize] != part || pressed.get(t as usize).copied().unwrap_or(false) {
+            continue;
+        }
+        let [a, b, c] = patch.corners(t);
+        if closest_point(point, a, b, c).distance_squared(point) >= r2 {
+            continue;
+        }
+        let g = patch.geo[t as usize];
+        if g == DVec3::ZERO {
+            continue;
+        }
+        let g = if g.dot(nu) < 0.0 { -g } else { g };
+        let longest = a.distance(b).max(b.distance(c)).max(c.distance(a));
+        let n = ((longest / (SMOOTH_STEP * rho)).ceil() as usize).clamp(1, SMOOTH_MAX_SUB);
+        // The n x n sub-triangles of the barycentric grid: n^2 of equal area, each sampled at its centroid.
+        let (e1, e2) = ((b - a) / n as f64, (c - a) / n as f64);
+        let mut w = 0.0;
+        for i in 0..n {
+            for j in 0..n - i {
+                let base = a + e1 * i as f64 + e2 * j as f64;
+                w += kernel(base + (e1 + e2) / 3.0);
+                if i + j + 1 < n {
+                    w += kernel(base + (e1 + e2) * (2.0 / 3.0));
+                }
+            }
+        }
+        let area = 0.5 * (b - a).cross(c - a).length();
+        sum += g * (w * area / (n * n) as f64);
+    }
+    sum.try_normalize().filter(|n| n.dot(nu) > 0.0)
+}
+
 /// S4b: the anchor frame's `(right, up)` on the anchor triangle's plane (normal `nu`) carried by the oblique
 /// projection along the lock's view `v` (unit): `up_a = up - v (up . nu) / (v . nu)` normalised, `right_a = up_a x nu`.
 /// `up` (as `Projector::moved_locked` makes it) is itself the projection of the screen direction along the ray, so
@@ -1214,13 +1275,13 @@ impl ViewLevel {
     /// box meets the window (a disc about the centre, so a turned sample stays in it). `None` when the frame has no
     /// direction on the screen of `v` or the window is empty.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn new(patch: &Patch, tris: &[(u32, [DVec2; 3], [f64; 3])], laid: &[bool], pressed: &[bool], frame: [DVec3; 3], v: DVec3, rho: f64) -> Option<ViewLevel> {
+    pub(super) fn new(patch: &Patch, tris: &[(u32, [DVec2; 3], [f64; 3])], laid: &[bool], pressed: &[bool], frame: [DVec3; 3], v: DVec3, rho: f64, wide: bool) -> Option<ViewLevel> {
         let [right, up, _] = frame;
         let (e_right, e_up) = view_screen(right, up, v)?;
         if !(rho > 0.0 && rho.is_finite()) {
             return None;
         }
-        let (h, samples) = level_samples(rho);
+        let (h, samples) = level_samples(rho, wide);
         let side = 2 * LEVEL_GRID as usize;
         let mut cells: Vec<Vec<u32>> = vec![Vec::new(); side * side];
         let mut list = Vec::new();
@@ -1320,9 +1381,9 @@ impl ViewLevelled {
 /// angle measured again after the turn is zero though the screen is not conformal to the layout), clamped as
 /// `level_turn` clamps; applied by `turn_layout`. S4c: also whether it was clamped and the mean angle after the turn.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn level_view(patch: &Patch, tris: &mut [(u32, [DVec2; 3], [f64; 3])], seams: &mut [SeamEdge], laid: &[bool], pressed: &[bool], frame: [DVec3; 3], v: DVec3, reach: [f64; 2], diag: f64) -> ViewLevelled {
-    let rho = level_rho(reach);
-    let Some(view) = ViewLevel::new(patch, tris, laid, pressed, frame, v, rho) else {
+pub(super) fn level_view(patch: &Patch, tris: &mut [(u32, [DVec2; 3], [f64; 3])], seams: &mut [SeamEdge], laid: &[bool], pressed: &[bool], frame: [DVec3; 3], v: DVec3, reach: [f64; 2], diag: f64, wide: bool) -> ViewLevelled {
+    let rho = level_rho(reach, wide);
+    let Some(view) = ViewLevel::new(patch, tris, laid, pressed, frame, v, rho, wide) else {
         return ViewLevelled { theta: 0.0, clamped: false, after: f64::NAN };
     };
     let m = view.angle(0.0);
@@ -1336,14 +1397,17 @@ pub(super) fn level_view(patch: &Patch, tris: &mut [(u32, [DVec2; 3], [f64; 3])]
     ViewLevelled { theta, clamped: zeroing.abs() > lim, after }
 }
 
-/// S4b: the view levelling's window radius, `LEVEL_WINDOW` x the smaller bucketed reach (test builds: `s4b_knob`'s
-/// `window` instead when set).
-fn level_rho(reach: [f64; 2]) -> f64 {
+/// S4b: the view levelling's window radius, `LEVEL_WINDOW` x the smaller bucketed reach; `wide` (a layout the smooth
+/// surface laid, 2026-12-03): x the larger one (test builds: `s4b_knob`'s `window` instead when set; with
+/// `smooth_knob::set_old_window` S4b's window also for `wide`).
+fn level_rho(reach: [f64; 2], wide: bool) -> f64 {
     #[cfg(test)]
     let window = Some(s4b_knob::get().window).filter(|w| *w > 0.0).unwrap_or(LEVEL_WINDOW);
     #[cfg(not(test))]
     let window = LEVEL_WINDOW;
-    window * reach[0].min(reach[1])
+    #[cfg(test)]
+    let wide = wide && !smooth_knob::old_window();
+    window * if wide { reach[0].max(reach[1]) } else { reach[0].min(reach[1]) }
 }
 
 /// The view levelling's clamp, `+-min(LEVEL_MAX_DEG, asin(min(1, 0.5 across / along)))` of the bucketed reach
@@ -1367,9 +1431,12 @@ fn level_scale(m: &LevelAngle, reach: [f64; 2], diag: f64) -> Option<(f64, f64)>
 }
 
 /// S4b: the regular grid of the view levelling's sample points within `rho` of the picture's centre (`LEVEL_GRID` per
-/// radius, row by row from the lowest) with their weights (picture area x the window's fall-off `(1 - (d / rho)^2)^2`),
-/// and the grid's spacing.
-fn level_samples(rho: f64) -> (f64, Vec<(DVec2, f64)>) {
+/// radius, row by row from the lowest) with their weights (picture area x the window's fall-off `(1 - (d / rho)^2)^2`;
+/// `wide`, a layout the smooth surface laid: `1 - (d / rho)^2`, the whole picture weighted more evenly), and the grid's
+/// spacing.
+fn level_samples(rho: f64, wide: bool) -> (f64, Vec<(DVec2, f64)>) {
+    #[cfg(test)]
+    let wide = wide && !smooth_knob::old_window();
     let n = i64::from(LEVEL_GRID);
     let h = rho / n as f64;
     let mut samples = Vec::new();
@@ -1379,7 +1446,8 @@ fn level_samples(rho: f64) -> (f64, Vec<(DVec2, f64)>) {
             let d = s.length() / rho;
             if d < 1.0 {
                 let k = 1.0 - d * d;
-                samples.push((s, k * k * h * h));
+                let k = if wide { k } else { k * k };
+                samples.push((s, k * h * h));
             }
         }
     }
@@ -1502,6 +1570,7 @@ impl Look {
         diag: f64,
         out: DVec3,
         arc: Option<DVec3>,
+        wide: bool,
     ) -> Look {
         let [right_n, up_n] = frame;
         let (sn, cs) = turned.sin_cos();
@@ -1512,11 +1581,11 @@ impl Look {
         }
         #[cfg(not(test))]
         let _ = out;
-        let rho = level_rho(reach);
+        let rho = level_rho(reach, wide);
         if !(rho > 0.0 && rho.is_finite()) {
             return look;
         }
-        let (h, points) = level_samples(rho);
+        let (h, points) = level_samples(rho, wide);
         let side = 2 * LEVEL_GRID as usize;
         let mut cells: Vec<Vec<u32>> = vec![Vec::new(); side * side];
         let mut list: Vec<([DVec2; 3], DVec3, DVec3)> = Vec::new();
@@ -1719,6 +1788,47 @@ pub(crate) mod s4b_knob {
 
     pub(crate) fn get() -> S4b {
         K.with(Cell::get)
+    }
+}
+
+/// Test builds: per calling thread the smooth surface switched off (`set_proxy_off`: S4c's path, for the comparisons),
+/// used also over an exact developable seed (`set_keep_exact_off`), or S4b's levelling window for it (`set_old_window`).
+#[cfg(test)]
+pub(crate) mod smooth_knob {
+    use std::cell::Cell;
+
+    thread_local! {
+        static OLD_WINDOW: Cell<bool> = const { Cell::new(false) };
+        static PROXY_OFF: Cell<bool> = const { Cell::new(false) };
+        static KEEP_EXACT_OFF: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// The smooth surface used also where the front's seed is exact on a developable surface.
+    pub(crate) fn set_keep_exact_off(off: bool) {
+        KEEP_EXACT_OFF.with(|c| c.set(off));
+    }
+
+    pub(crate) fn keep_exact_off() -> bool {
+        KEEP_EXACT_OFF.with(Cell::get)
+    }
+
+    /// The smooth surface (smooth over facets) switched off on this thread.
+    pub(crate) fn set_proxy_off(off: bool) {
+        PROXY_OFF.with(|c| c.set(off));
+    }
+
+    pub(crate) fn proxy_off() -> bool {
+        PROXY_OFF.with(Cell::get)
+    }
+
+    /// The view levelling's window as S4b built it (`LEVEL_WINDOW` x the smaller reach, fall-off `(1 - d^2)^2`), for
+    /// the comparisons.
+    pub(crate) fn set_old_window(old: bool) {
+        OLD_WINDOW.with(|c| c.set(old));
+    }
+
+    pub(crate) fn old_window() -> bool {
+        OLD_WINDOW.with(Cell::get)
     }
 }
 

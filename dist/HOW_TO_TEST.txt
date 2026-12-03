@@ -687,11 +687,13 @@ the rest stays round. A new checkbox "Steady wrap" sits under "On the
 model"; it is ticked for every new wrapped stamp. Stamps of projects saved
 before keep their look with the box unticked.
 What to expect on a low-poly model: the sticker no longer turns round as
-you drag it. Where it crosses the edge between two flat facets a small
-wobble is normal: a flat picture must look a little different on each
-facet, because each facet faces you at another angle (the picture's
-middle and its overall direction stay put; single spots of it can shift a
-few degrees). Over a sharp corner the picture is cut, as before.
+you drag it. It is laid as one smooth sheet over the facets (as if the
+model were smooth there), so it no longer snaps where the point under it
+crosses a facet edge or a corner point (vertex) of the mesh. A flat
+picture still looks a little different on each facet, because each facet
+faces you at another angle. On flat faces, cans, bottles and cones it is
+unrolled exactly as before; over a sharp box edge or corner it is folded
+or cut as before.
 Please report each test as "works", "does not work: <what happened>" or
 "not tried" (numbers continue the list above):
  26. Drag a sticker over a low-poly model. Import a low-poly or jagged
@@ -719,6 +721,15 @@ Please report each test as "works", "does not work: <what happened>" or
  29. Tell me what your models are like: flat- or smooth-shaded, and is the
      antenna (or other raised part) joined to the dome or a separate part?
      If anything above looks wrong, please send one example model.
+ 30. Smooth over facets. On a very low-poly ball or a rough, jagged
+     surface, drag a sticker slowly so that its middle passes right over
+     a corner point where several facets meet. Expected: the picture
+     glides over it without a jump or a twitch, and its outline stays
+     smooth (no kinks along a facet edge). Then drag a sticker round a can
+     or bottle (a cylinder): it wraps as before, with no stretch. Turn the
+     camera far round (more than about a third of a turn) and drag again:
+     at the very first moment of that drag a sticker on a coarse model may
+     still turn by a few degrees; please tell me if that bothers you.
 
 Pen tablets (new in this build)
 -------------------------------

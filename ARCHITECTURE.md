@@ -316,6 +316,23 @@ layout); each package adds its part here and in the sections it names.
   high_poly_sphere's seams / flips, the small band misses of the 17-model sweep and noisy400 at the turns -6 / -4.
   Deterministic, release without knobs, reuse == fresh (the footprint is bucketed), serial == parallel; legacy,
   Project and old files unchanged; no new key.
+- **Smooth over facets (2026-12-03, `docs/notes/wraplock/build-smooth.md`; the user: the sticker snapped "the way the
+  point on the model (which aligns the sticker) interacts with vertices").** A steady single open turn is laid on a
+  smooth surface fitted round the picture (`wrap_proxy.rs`, 6.5a): a robust quadric height field over the vertices of
+  the anchor's part, the stamp's frame carried onto its tangent plane along the lock's view, the picture laid on it by
+  radial arc length, every facet taking the picture from the surface's point along the axis (steep facets, an
+  antenna's sides, pressed), levelled along the view over the picture's length. The layout no longer depends on which
+  facet or vertex lies under the picture's centre: on E0's drags the windowed mean up steps at most 0.60 / 0.45 / 0.14
+  degree per position on the faceted ball / icosphere / rough field (S4c 12.98 / 12.48 / 9.36) and the whole picture
+  1.59 / 1.76 / 0.10 (13.95 / 13.30 / 7.27); through a vertex of the 8 x 6 ball, 1e-3 hw apart, the picture steps by
+  0.006 hw / 0.24 degree (S4c 0.146 hw / 2.59). S4c's path stays where the smooth surface would be wrong: a sharp
+  feature round the picture (box edges and corners), a surface turning too steep within the picture, several turns, a
+  closed spine, Overlap, and an exact seed on a developable surface (cylinders, cones, planes keep the true
+  development). `SteadyInfo::smooth_surface`. Legacy stamps, Project and old files unchanged; no new key; release
+  without knobs; reuse == fresh, serial == parallel. Known limits: the first frame of a drag pressed after a large
+  orbit (about 35 degrees and more) on a coarse model can turn the whole picture by several degrees while its up holds
+  (9.2); the levelling's samples take their facet's up, so a coarse ball still steps by about 0.2 degree where one
+  crosses a facet edge.
 - **Not yet**: islands larger than a fifth of the picture's footprint, parts running out of the base
   fit's capsule (a rod taller than about 2.4 x the picture's half size, a ledge) and a thin text line over a tall rod
   (the base fit refused) keep the legacy layout (D6, D8). The Rotation number, the text curve-point drag, the sticker
@@ -651,6 +668,7 @@ A4 = `app-panels`, A5 = `app-dialogs`, A6 = `app-selftest`.
 | `wrap_stable_tests.rs` | stable (w1, w2) | the regression tests of the wrap correctness fixes after round 9 (`w1_*`, `w2_*`; a child module of `wrap_tests.rs`, test-only) |
 | `footprint.rs` | steady wrap S1 | the footprint probe (5.12, STEADY_WRAP_PLAN 3.2): `FootprintProbe`, `PROBE_*`, `Document::footprint_probe` |
 | `wrap_base.rs` | steady wrap S2, S3, S4 | child module `wrap_param::base`: the base fit (`BaseFit`, `base_fit`), the islands' detection (`Features`, `features`), whether the legacy anchor's part is small (`part_inside_capsule`, `part_vertices`), the steady anchor (`nearest_anchor`, off pressed triangles); S3: the separate small parts (`ProjPart`, `projected_parts`), the pressing (`Pressing`, `press`, `embed`) and the projection (`project_part`); S4: levelling (`LevelAngle`, `level_angle`, `level_turn`, `turn_layout`, `level`); S4b: the anchor frame carried along the lock's view (`oblique_axes`) and the levelling seen along it (`ViewLevel`, `level_view`; test builds: the measuring variants `s4b_knob`); fixer of S4: how the laid picture shows along any view, for a drag's lock (`Look`, `lock_up`); the `BASE_*` / `ISLAND_*` / `BLUR_*` / `TUKEY_C` / `EMBED_*` / `LEVEL_*` constants (6.5a "Steady wrap", STEADY_WRAP_PLAN 3.3-3.6) |
+| `wrap_proxy.rs` | steady wrap, smooth over facets | child module `wrap_param::proxy`: the smooth surface a steady single open turn is laid on (`Proxy`: `fit`, `usable`, `developable`, `lay`; `ProxyLaid`), the facets' orientation from the anchor (`orientation`), the robust quadric fit (`fit_in`) and the curvature from the facets' normals (`normal_curvature`); the `PROXY_*` / `STEEP_*` / `MAX_SLOPE` / `DEVELOPABLE_BEND` constants (6.5a "Smooth over facets") |
 | `wrap_steady_tests.rs` | steady wrap E0, S1, S2, S3, S4, S4b, S4c, S4c2 | the steady wrap tests and their harness (`steady_*`, ignored `measure_e0_*` / `measure_s1_*` / `measure_s2*` / `measure_s3_*` / `measure_s4_*` / `measure_s4b_*` / `measure_s4c_*` / `measure_s4c2_*`, `perf_steady_*`; test-only, 9.1) |
 | `doc_stamps.rs` | C4; round 6 A; stickers P3a | stamp/text commands on `Document`, source mip cache, `stamp_at`; round 6: the wrap dispatch of `bake_and_apply`, `ensure_wrap_param`, `stamp_wrap_*`, `stamp_ink_area`; P3a: sticker sources, the styled picture path of every bake (`bake_picture`, `derived_job_picture`), the bake placement at every bake / wrap call site, `job_inputs_current` |
 | `text/mod.rs` | S | `TextSpec` (with `fx: TextFx`), `FontRef`, `TextAlign`, `Outline`, `TextLayout`, `PlacedGlyph`; round 4: `TextFx`, `Gap`, `Warp`, `WarpStyle`, `TextPath`, `PathShape`, `TextFrame`, `RasterQuality`, `TextRaster`, the limits (`GAP_MIN_EM` ... `MAX_STYLED_PIXELS`), `TextSpec::new`/`sanitize_fx`/`floats`/`floats_mut`/`differs_only_in_spacing` (complete + tests) |
@@ -2033,13 +2051,15 @@ pub struct WrapStats { pub verts: u32, pub tris: u32, pub cut_tris: u32, pub cov
 /// D), `refused` (components with a flagged triangle that are no island, plus islands refused while pressing) and
 /// `anchor_shift` (the hole offset; S3: also round a pressed island); S3 `islands` (welded islands re-embedded plus
 /// separate parts projected) and `island_tris` (their stored triangles); S4 `level_deg` (the levelling turn, degrees,
-/// counter-clockwise in the layout; 0 when not levelled).
+/// counter-clockwise in the layout; 0 when not levelled); smooth over facets `smooth_surface` (turn 0 laid on the smooth
+/// surface, `wrap_proxy.rs`).
 /// `Document::stamp_wrap_steady` gives it for the panel line "Pressed over N small raised part(s)".
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub struct SteadyInfo { pub base_ok: bool, pub steady_anchor: bool, pub islands: u32, pub island_tris: u32,
     pub refused: u32, pub anchor_shift: f32 /* world units */, pub level_deg: f32,
     pub arc_seed: bool /* S4c: laid again by the shortest arc (S4c2: kept only covering as much) */,
-    pub level_clamped: bool /* S4c: the levelling clamped */ }
+    pub level_clamped: bool /* S4c: the levelling clamped */,
+    pub smooth_surface: bool /* smooth over facets: laid on the smooth surface */ }
 /// Steady wrap (S2, STEADY_WRAP_PLAN 3.4): the case a steady build took (6.5a "Steady wrap"); S3 presses C's islands.
 pub enum SteadyCase { A, B, C, D }
 /// Round 8 (`Document::stamp_wrap_quality`): ink area, the share of picture bins found in two places (`dup`, > 6 bins
@@ -5218,6 +5238,41 @@ layout). f64, serial, ascending triangle id.
   (build-S4c.md: predicting that switch made other rows worse, so it is not predicted; S4c2: a known limit, the main
   session's decision - a trial build at the press is not built, the two 45-degree rows have recorded limits, 9.1).
   `None` where `|v . nu| < LOCK_MIN_FACING`. A function of the layout: equal on reuse, serial, f64.
+- **Smooth over facets (2026-12-03, `wrap_proxy.rs`, build-smooth.md).** The front's seed and the relaxation hinge whole
+  facets round the facet under the anchor and tear at vertices, so on a low-poly model their layout changed by whole
+  facets between two drag positions. A steady build now fits, before the turns are laid, the smooth surface round the
+  stamp (`Proxy::fit`): (1) the axis: the surface's normal averaged over a disc round the anchor point
+  (`base::smooth_normal`; with a steady anchor, cases C / D, the base fit's normal through the origin); (2) a robust
+  quadric height field `H(X, Y)` over the vertices of the anchor's part (another part under the picture is not its
+  surface), each weighted by its triangles' area seen along the axis x `(1 - (d / r)^2)^2`, `r = max(PROXY_RADIUS 1.25 x
+  the footprint's half diagonal, 1.25 x the distance of the PROXY_MIN_VERTS = 10th nearest vertex)` (continuous in the
+  origin), three Tukey rounds; fitted twice, the second time about the first fit's normal under the origin, then
+  re-expressed in the frame at the surface's point `o` under the origin with axis `z` its normal; (3) the picture's
+  right / up: the frame carried onto that tangent plane along the lock's view (`oblique_axes`; the shortest arc without
+  one); (4) each facet's side: propagated over shared edges from the anchor facet (another part from its facet nearest
+  the viewer along `z`), so a mesh wound either way or mixed is laid alike; (5) `steep_share`: the area share of facets
+  (S3's islands not counted) more than `STEEP_DEG` 60 degrees off the surface's normal within the footprint's half
+  diagonal, and `slope`: the surface's largest slope at the footprint's corners. It is **used** for turn 0 of a single
+  open turn (no Overlap turns, no closed spine) when `steep_share <= STEEP_SHARE` 0.03 and `slope <= MAX_SLOPE` 2.0,
+  except where it is **developable** and the front's seed is exact (kept: the true development, independent of the
+  facet it starts from): `bend = kmin x half diagonal <= DEVELOPABLE_BEND` 0.05, `kmin` the smaller principal curvature
+  (magnitude) of the weighted least-squares fit of the facets' slopes against their centroids, `grad H = g0 + A p`,
+  symmetric part of `A` (`normal_curvature`; exact on planes and cylinders however coarse, where the quadric's
+  height fit over a 64-segment cylinder's two far rings is not; the quadric's curvature at the origin where the normals
+  give none). **Laying** (`Proxy::lay`): the triangles of the anchor's part reached from the anchor triangle over
+  triangles that meet the footprint, face the surface (`FACING_MIN`) and lie near it (with Jump small gaps, the other
+  parts' triangles under the picture too), each corner at the picture point of the surface point straight along `z`
+  from it (`picture_at`: the radial arc length of the surface curve over the straight line from the centre, 8-point
+  Gauss-Legendre, in that line's direction: lengths from the centre are kept and the centre is isometric); a steep
+  facet is stored pressed (as S3's islands: no stretch statistic, never flipped); a facet whose laid winding disagrees
+  with its side counts as flipped. No relaxation, no hole offset (the frame is centred on the axis), `anchor_shift` 0. The
+  layout is levelled along the view as S4b's (b), with the window covering the picture's length (`level_rho`'s `wide`:
+  `LEVEL_WINDOW x` the larger bucketed reach, weights `1 - (d / rho)^2`) so the turn follows the whole picture's look;
+  the look (c) is kept from the same samples (`Look::levelled`'s `wide`). `SteadyInfo::smooth_surface` reports it.
+  Test builds: `base::smooth_knob` switches the surface off (`set_proxy_off`), keeps it over exact developable seeds
+  too (`set_keep_exact_off`) or takes S4b's window (`set_old_window`); `proxy_record` returns the last fit's
+  `(steep_share, slope, verts, bend)`. A function of the projector, the view and the mesh (f64, serial; reuse == fresh:
+  the footprint is bucketed).
 
 
 **Round 8 (`wrap_relax.rs`, a child module of `wrap_param.rs`; plan R8 2-3): the picture lies once, whole and smooth.**
@@ -11563,6 +11618,20 @@ take the same build). Ignored `measure_s4c2_guard_measure` (the guard's footprin
 the sizes of one reach bucket); `measure_s4c_drag_table`, `measure_s4c_seed_classes`, `measure_s4c_first_frames`,
 `measure_fixer_s6_view_mechanism`, `measure_check_s4_cone_tip_drag` and the noisy field's test print option (e) without
 the guard next to the production path.
+Smooth over facets (build-smooth.md): the steady tests run both paths where they compare builds (`with_surface` /
+`wrap_mode_loop`: `off` = S4c's path, `px` = production; a test that is about S4c's path itself runs under `off`);
+`s4b_rows` re-derived by the S4b rule with two new columns, the whole picture's turn on the screen (`affine_turn`, step /
+drift) and the largest jump of a picture point between two positions over hw; `FIX_S4_LIMITS` / `FIX_S4_RECORDED`
+re-derived (the re-based lock keeps the first frame after an orbit of up to 30 degrees within 0.06 degree on the balls,
+0.33 on the rough field; five 45-degree rows recorded). New: `smooth_surface_is_continuous_through_a_vertex` (200
+positions 1e-3 hw apart through a vertex of the faceted icosphere, the 8 x 6 ball and the rough field: per-step jump and
+turn within `CONTINUITY_LIMITS`, and at most a fifth of S4c's), `smooth_surface_keeps_exact_developable_seeds` (faceted
+8- and 12-sided and smooth 64-sided cylinders: S4c's numbers within 10 % and S4c's exact seed kept bit for bit),
+`smooth_surface_falls_back_at_sharp_features` (the cube's edge and corner: S4c's build bit for bit; the faceted ball and
+rough field: the smooth surface at every position; a picture wrapped far round the smooth ball: S4c's path),
+`smooth_surface_ignores_the_winding` (every / every third triangle reversed: the same picture points within 1e-3 hw),
+`legacy_builds_never_use_the_smooth_surface`; ignored `measure_smooth_surface_drags`, `measure_proxy_first_frames`
+(re-based and frame's-up locks, centre / mean up / whole picture) and `diag_proxy_first_frames`.
 
 ### 9.2 `wte_app` tests
 
@@ -11574,7 +11643,9 @@ gizmo within 3 px where the centre is kept; the old rule turns >= 0.2 degree on 
 `a_steady_drag_stores_its_view_and_undo_restores_it` (the last frame's ray is a steady stamp's `lock_view`, a legacy one
 gets none; undo / redo restore the placements with their views), the fixer of S4's `a_steady_drag_after_an_orbit_keeps_the_picture`
 (dragged once under camera A, then a one-frame drag after an orbit of 0.6 rad: with the layout in the cache the frame
-turns and the picture does not; without it the picture turns; under camera A again the frame keeps its screen angle), check:S4's `control_sweep::panel_tests::the_steady_checkbox_drops_the_lock_view`
+turns and the picture's up does not; without it the picture's up turns; under camera A again the frame keeps its screen
+angle; smooth over facets: the whole picture's turn is measured too and recorded - 8.0 degrees re-based against 0.07
+with the frame's up at this strongly foreshortened view, `FIX_S4_APP_LIMITS`), check:S4's `control_sweep::panel_tests::the_steady_checkbox_drops_the_lock_view`
 (unticking drops the view in the same entry, Wrap -> Project keeps it, Project -> Wrap with the tools' setting off drops
 it; the session's placement equals a reloaded file's at every step; undo restores it), `a_drag_over_an_antenna_centres_on_its_foot`
 (the cursor on the rod's tip and side: the centre within 1.5 r of the axis on the dome; the gizmo's distance from the

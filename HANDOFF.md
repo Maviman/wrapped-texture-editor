@@ -509,6 +509,21 @@ with an antenna). Decisions D1-D12 in section 6; design `docs/notes/wraplock/`; 
   17-model sweep (high_poly_sphere, klein_bottle, Lantern, DamagedHelmet Jump on) and noisy400 at turns -6 / -4 are
   known limits of converged relaxation / of a +-0.5 noise field. The 17-model sweep and `wrap_steady` equal S4c's
   run; the legacy identity run equals E0 as before.
+- **Smooth over facets** (2026-12-03, built and tested by the main session at the user's request, no workflow;
+  `docs/notes/wraplock/build-smooth.md`, DESIGN.md section 9): a steady single open turn is laid on a smooth surface
+  fitted round the picture (`wrap_proxy.rs`: robust quadric over the anchor part's vertices, the frame carried along
+  the view, radial arc length, each facet taking the picture from the surface along the axis, steep facets pressed,
+  levelled over the picture's length), so the layout no longer changes by whole facets where the point under the
+  picture crosses a facet edge or a vertex (the user's diagnosis). E0 drags: the windowed mean up steps 0.60 / 0.45 /
+  0.14 degree on the faceted ball / icosphere / rough field (S4c 5.49 / 8.21 / 1.97), a picture point jumps 0.055 /
+  0.048 / 0.006 hw (0.166 / 0.128 / 0.110); through a vertex 1e-3 hw apart 0.006 hw / 0.24 degree on the 8 x 6 ball
+  (0.146 / 2.59). S4c's path stays for box edges and corners, pictures wrapped far round, several turns, closed spines,
+  Overlap, and exact seeds on developable surfaces (cylinders, cones, planes: bit for bit; the curvature from the
+  facets' normals). `wrap_steady`: mean up 0.96 / 0.95 (S4c2 6.19 / 4.01), the antenna ring round to 1e-4; the 17-model
+  sweep equals S4c2 except noisy400, now laid whole (shown 1.00, no seams; was 0.76, 24 % cut); the legacy identity
+  sweep equals S4c2. Known limits: the first frame after a large orbit (about 35 degrees) on a coarse model can turn the
+  whole picture by several degrees while its up holds (`FIX_S4_APP_LIMITS`: 8.0 recorded); the levelling's per-facet
+  samples leave about 0.2 degree steps on the coarsest ball. Hand test 30 added.
 
 ### 5.1 Round 8 (branch `round8-wip`) — failed its gate, kept for a round 9
 
@@ -626,12 +641,15 @@ shares texels with its mirror half); ABeautifulGame's blobs on other pieces come
    deviation from plan 3.1, confirmed by the main session 2026-12-02); S6 built (build-S6.md); S4c built as option (e)
    (build-S4c.md) and S4c2 its coverage guard (build-S4c2.md: the open items resolved by the guard or recorded as
    known limits - the first frame after a 45-degree orbit on the rough field and the icosphere strip, high_poly_sphere's
-   seams / flips and the small 17-model band misses, noisy400 at turns -6 / -4); the gate to come. Owed and open:
-   hand tests 26-29 (`dist/HOW_TO_TEST.txt`, chapter "Steady wrap"); the user to be told that on low-poly models a flat
-   picture must look a little different on each facet (the frame and the picture's mean angle near its centre stay,
+   seams / flips and the small 17-model band misses, noisy400 at turns -6 / -4); smooth over facets built by the main
+   session (build-smooth.md: the picture laid on a smooth surface fitted round it; known limits there: the first frame
+   after a large orbit, about 0.2 degree facet steps on the coarsest ball); no gate run (the user asked for no
+   workflows). Owed and open: hand tests 26-30 (`dist/HOW_TO_TEST.txt`, chapter "Steady wrap"); the user to be told
+   that on low-poly models a flat picture must look a little different on each facet (the frame and the picture's mean angle near its centre stay,
    single points can wobble a few degrees where the picture crosses a facet edge: the S4b table's far points, cube
    corner and coarse vertices are geometric); spiky very dense surfaces may show small cuts with Steady wrap (full
-   smoothing) and a +-0.5 noise field shreds any picture (decision item 5); S5 (free solve) not built (main-session
+   smoothing) and a +-0.5 noise field shreds any picture laid by S4c's path (decision item 5; the smooth surface lays
+   noisy400 whole since 2026-12-03); S5 (free solve) not built (main-session
    decision; not without the user's OK); a cone tip's levelling jumps (check-S4 finding 2, accepted as a known limit);
    the Rotation number is left as it is (D9: it is measured in
    the surface frame, so it changes during a screen-locked drag); features on tubes, islands over a fifth of the

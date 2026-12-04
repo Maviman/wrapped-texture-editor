@@ -5095,7 +5095,15 @@ layout). f64, serial, ascending triangle id.
   median |r| of the inliers, 1e-4 diag)`. `base_ok` false when fewer than 6 fit triangles or a singular system, inliers
   under `BASE_MIN_INLIER` of the fit set's weight, their projected area under `BASE_MIN_DISC pi r_f^2`, or the weighted
   RMS residual over `BASE_MAX_RMS r_f`. Coarse meshes whose triangles are larger than `r_f` (the Cube sample, an 8 x 6
-  ball, one-row cylinders) have no fit triangle: case A.
+  ball, one-row cylinders) have no fit triangle: case A. **Hand test 27 (2026-12-03, `analyse`, `pressed_rms`):** a fit
+  refused on the RMS alone is taken when the RMS without the raised parts the build presses (the accepted welded
+  islands' triangles and the separate small parts of `projected_parts`, with Jump small gaps on or off) is within
+  `BASE_MAX_RMS r_f` (`BaseFit::rms_pressed`): a rod's flat top faces the axis, is in the fit set, and its share and
+  residual grow as the picture shrinks (the user's ring of "Size 15 %", half 0.19, round the dome's rod of h 0.3 gave
+  an RMS of 0.31 and fell back to case A, laid up the rod and torn). A box's edge or corner has no such part (the other
+  face is no island), so it is refused as before. Left: a rod taller than the capsule reaches from where the picture's
+  centre lies (`L` = 2 x the reach: the cursor on the top of a rod higher than about the picture's width) still finds no
+  base below it (case A).
 - **Islands' detection (3.5 items 1-4, `features`).** Height flag: a feature triangle with a welded corner more than
   `max(ISLAND_SIGMA sigma_h, ISLAND_MIN_H r_f)` off the fit. Slope flag: area-weighted normals summed per grid cell
   (`BLUR_CELL r_f`, sorted keys), the blurred normal of a triangle = the 27 cells round its centroid over their area;
@@ -11632,6 +11640,11 @@ rough field: the smooth surface at every position; a picture wrapped far round t
 `smooth_surface_ignores_the_winding` (every / every third triangle reversed: the same picture points within 1e-3 hw),
 `legacy_builds_never_use_the_smooth_surface`; ignored `measure_smooth_surface_drags`, `measure_proxy_first_frames`
 (re-based and frame's-up locks, centre / mean up / whole picture) and `diag_proxy_first_frames`.
+Hand test 27 (2026-12-03): `steady_ring_is_round_at_smaller_sizes` (the ring at half 0.25 / 0.19 / 0.15 round the
+welded and the separate rod, Jump off / on, the S3 aims: no case A and `steady_ring_is_round_over_an_antenna`'s limits;
+`ring_placement_at` / `s2_placements_at` / `s3_placements_at` take the half size), ignored `measure_rings_by_size`
+(half 0.35 down to 0.1); the app's `a_small_picture_over_an_antenna_presses_it` (the drags onto the rod's tip and side
+at half 0.19: base usable, one island, no seam, the centre at the foot).
 
 ### 9.2 `wte_app` tests
 

@@ -644,7 +644,10 @@ shares texels with its mirror half); ABeautifulGame's blobs on other pieces come
    seams / flips and the small 17-model band misses, noisy400 at turns -6 / -4); smooth over facets built by the main
    session (build-smooth.md: the picture laid on a smooth surface fitted round it; known limits there: the first frame
    after a large orbit, about 0.2 degree facet steps on the coarsest ball); no gate run (the user asked for no
-   workflows). Owed and open: hand tests 26-30 (`dist/HOW_TO_TEST.txt`, chapter "Steady wrap"); the user to be told
+   workflows). Hand test 27 reported 2026-12-03 (the joined antenna torn at "Size 15 %"): fixed the same day
+   (build-smooth.md "Hand test 27 fix": the base fit's RMS gate counted the pressed rod's top; a rod taller than about
+   the picture's width with the cursor on its top is left as a known limit). Owed and open: hand tests 26-30
+   (`dist/HOW_TO_TEST.txt`, chapter "Steady wrap"; 27 to be tried again); the user to be told
    that on low-poly models a flat picture must look a little different on each facet (the frame and the picture's mean angle near its centre stay,
    single points can wobble a few degrees where the picture crosses a facet edge: the S4b table's far points, cube
    corner and coarse vertices are geometric); spiky very dense surfaces may show small cuts with Steady wrap (full

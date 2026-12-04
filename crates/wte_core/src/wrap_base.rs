@@ -267,6 +267,13 @@ pub(crate) struct BaseFit {
     pub(crate) near: Vec<Near>,
     pub(crate) weight: Vec<f64>,
     pub(crate) in_fit: Vec<bool>,
+    /// Per `near` triangle its base weight (`area x geo . z`, 0 outside the fit set) and residual over `r_f` (0 outside
+    /// the fit set): the terms of `rms`.
+    pub(crate) base_w: Vec<f64>,
+    pub(crate) res: Vec<f64>,
+    /// Hand test 27 (2026-12-03): `rms` without the pressed raised parts (`analyse`); NaN when not needed (the fit was
+    /// usable on `rms` alone or refused for another reason).
+    pub(crate) rms_pressed: f64,
 }
 
 impl BaseFit {
@@ -318,6 +325,9 @@ pub(crate) fn base_fit(mesh: &MeshData, bvh: &Bvh, g: &WrapMesh, p: &Projector, 
         near: Vec::new(),
         weight: Vec::new(),
         in_fit: Vec::new(),
+        base_w: Vec::new(),
+        res: Vec::new(),
+        rms_pressed: f64::NAN,
     };
     if !(r_f > 0.0 && r_f.is_finite() && origin.is_finite()) {
         return bad("no reach", [right, up, out]);
@@ -347,10 +357,13 @@ pub(crate) fn base_fit(mesh: &MeshData, bvh: &Bvh, g: &WrapMesh, p: &Projector, 
     let inlier_share = if total > 0.0 { inlier_w / total } else { 0.0 };
     let disc_share = inlier_w / (std::f64::consts::PI * r_f * r_f);
     let mut weight = vec![0.0f64; pass.near.len()];
+    let (mut base_w, mut res) = (vec![0.0f64; pass.near.len()], vec![0.0f64; pass.near.len()]);
     let mut row = 0;
     for (i, &f) in pass.fit.iter().enumerate() {
         if f {
             weight[i] = pass.w[row];
+            base_w[i] = pass.base_w[row];
+            res[i] = pass.res[row];
             row += 1;
         }
     }
@@ -371,6 +384,9 @@ pub(crate) fn base_fit(mesh: &MeshData, bvh: &Bvh, g: &WrapMesh, p: &Projector, 
         near: pass.near,
         weight,
         in_fit: pass.fit,
+        base_w,
+        res,
+        rms_pressed: f64::NAN,
     };
     // Step 5 (a NaN share or residual refuses the fit).
     if inlier_share.is_nan() || inlier_share < BASE_MIN_INLIER {
@@ -647,15 +663,56 @@ impl Analysis {
 }
 
 /// `lg` = the legacy anchor triangle (Lg of plan 3.4).
+///
+/// Hand test 27 (2026-12-03): a fit refused on `rms` alone is taken when the residual without the raised parts the
+/// build presses is within `BASE_MAX_RMS` (`pressed_rms`): the RMS gate is there to refuse a surface that is no quadric
+/// (a box's edge or corner, a wave), not the antenna the steady build exists for. A rod's flat top faces the axis, so it
+/// is in the fit set, and its residual grows as the picture shrinks: a ring of half width 0.19 round the dome's 0.3 rod
+/// (the user's "Size 15 %") gave 0.31 to 0.49 against 0.15 and fell back to case A, laid up the rod and torn.
 pub(crate) fn analyse(mesh: &MeshData, bvh: &Bvh, g: &WrapMesh, p: &Projector, reach: [f64; 2], lg: Option<TriId>) -> Analysis {
-    let fit = base_fit(mesh, bvh, g, p, reach);
-    let features = fit.ok.then(|| features(&fit, g, reach, lg));
+    let mut fit = base_fit(mesh, bvh, g, p, reach);
+    let mut features = fit.ok.then(|| features(&fit, g, reach, lg));
+    if !fit.ok && fit.why == "rms" {
+        let f = self::features(&fit, g, reach, lg);
+        let rms = pressed_rms(&fit, &f, g, bvh, reach);
+        fit.rms_pressed = rms;
+        if rms <= BASE_MAX_RMS {
+            fit.ok = true;
+            fit.why = "";
+            features = Some(f);
+        }
+    }
     let lg_part_inside = fit.ok && lg.is_some_and(|t| part_inside_capsule(&fit, bvh, g, t));
     let projected = match &features {
         Some(f) if p.wrap.jump_gaps => projected_parts(&fit, f, g, bvh, reach),
         _ => Vec::new(),
     };
     Analysis { fit, features, lg_part_inside, projected }
+}
+
+/// `fit`'s weighted RMS residual (over `r_f`) without the raised parts a steady build presses: the accepted welded
+/// islands' triangles and the separate small parts' (`projected_parts`, whether Jump small gaps is on or not: with it
+/// off the part is left as it is and the picture goes onto the base round it, case D); NaN without fit-set weight left.
+/// A box's edge or corner has no such part (the other face is no island: its rim is not closed round a small area), so
+/// it is refused as before.
+fn pressed_rms(fit: &BaseFit, feat: &Features, g: &WrapMesh, bvh: &Bvh, reach: [f64; 2]) -> f64 {
+    let mut skip = vec![false; fit.near.len()];
+    for &i in feat.islands.iter().flatten() {
+        skip[i] = true;
+    }
+    for part in projected_parts(fit, feat, g, bvh, reach) {
+        for t in part.tris {
+            if let Some(i) = index_of(&fit.near, t) {
+                skip[i] = true;
+            }
+        }
+    }
+    let (mut sum, mut total) = (0.0, 0.0);
+    for i in (0..fit.near.len()).filter(|&i| fit.in_fit[i] && !skip[i]) {
+        sum += fit.base_w[i] * fit.res[i] * fit.res[i];
+        total += fit.base_w[i];
+    }
+    if total > 0.0 { (sum / total).sqrt() } else { f64::NAN }
 }
 
 /// S3 (plan 3.5 item 8, as the main session reads it: "the part's triangles inside the capsule's feature set"): a

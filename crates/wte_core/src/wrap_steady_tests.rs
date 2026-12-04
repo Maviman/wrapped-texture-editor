@@ -1079,7 +1079,12 @@ pub(crate) enum Aim {
 /// from above; the frame as the Stamp tool makes it (`from_surface(hit, camera up)`). `None` for a case the variant
 /// does not have (no rod).
 pub(crate) fn ring_placement(model: &Model, kind: Antenna, r: f32, h: f32, aim: Aim, jump: bool) -> Option<(Projector, Hit, Cam)> {
-    let half = Vec2::splat(0.35);
+    ring_placement_at(model, kind, r, h, aim, jump, 0.35)
+}
+
+/// `ring_placement` with the picture's half size `half` (hand test 27: smaller pictures).
+pub(crate) fn ring_placement_at(model: &Model, kind: Antenna, r: f32, h: f32, aim: Aim, jump: bool, half: f32) -> Option<(Projector, Hit, Cam)> {
+    let half = Vec2::splat(half);
     let foot = (1.0 - r * r).sqrt();
     let (cam, at) = match aim {
         Aim::Tip => (Cam::looking(Vec3::NEG_Y, Vec3::NEG_Z), Vec3::new(0.0, if kind == Antenna::None { 1.0 } else { foot + h }, 0.0)),
@@ -2676,16 +2681,21 @@ fn steady_equals_legacy_without_a_feature() {
 /// - "side, probe": the same cursor through the whole probe (the origin dropped onto the dome: Lg on the dome);
 /// - "side, old": the old path's (origin on the side, out the side's normal).
 pub(crate) fn s2_placements(model: &Model, kind: Antenna, r: f32, h: f32, jump: bool) -> Vec<(&'static str, Projector)> {
-    let half = Vec2::splat(0.35);
+    s2_placements_at(model, kind, r, h, jump, 0.35)
+}
+
+/// `s2_placements` with the picture's half size `half_size` (hand test 27).
+pub(crate) fn s2_placements_at(model: &Model, kind: Antenna, r: f32, h: f32, jump: bool, half_size: f32) -> Vec<(&'static str, Projector)> {
+    let half = Vec2::splat(half_size);
     let opts = WrapOptions { jump_gaps: jump, overlap: false };
     let mut out = Vec::new();
-    if let Some((p, _, _)) = ring_placement(model, kind, r, h, Aim::Tip, jump) {
+    if let Some((p, _, _)) = ring_placement_at(model, kind, r, h, Aim::Tip, jump, half_size) {
         out.push(("tip", p));
     }
-    if let Some((old, hit, cam)) = ring_placement(model, kind, r, h, Aim::Side, jump) {
+    if let Some((old, hit, cam)) = ring_placement_at(model, kind, r, h, Aim::Side, jump, half_size) {
         let foot = (1.0 - r * r).sqrt();
         let ray = cam.ray_through(Vec3::new(r, foot + 0.15, 0.0), 5.0);
-        let probe = crate::footprint::footprint_probe_by(&|ray: &Ray| cast(model, ray), &ray, cam.right, cam.up, 0.35).expect("a probe");
+        let probe = crate::footprint::footprint_probe_by(&|ray: &Ray| cast(model, ray), &ray, cam.right, cam.up, half_size).expect("a probe");
         let side = Projector { wrap: opts, ..wrapped(hit.position, probe.normal, cam.up, half) };
         let dropped = Projector { wrap: opts, ..wrapped(probe.origin, probe.normal, cam.up, half) };
         out.push(("side", side));
@@ -4770,12 +4780,17 @@ pub(crate) fn dome_alone_seg(r: f32, h: f32, seg: u32) -> Model {
 /// cursor through the whole probe: the origin dropped to the rod's foot), "beside" (the cursor 0.25 hw from the axis
 /// from above). A placement whose aim misses (no rod) is left out.
 pub(crate) fn s3_placements(model: &Model, kind: Antenna, r: f32, h: f32, jump: bool) -> Vec<(&'static str, Projector)> {
-    let mut out: Vec<(&'static str, Projector)> = s2_placements(model, kind, r, h.clamp(0.15, 0.3), jump).into_iter().filter(|e| e.0 != "side, old").collect();
-    if let Some((p, _, _)) = ring_placement(model, kind, r, h, Aim::Beside, jump) {
+    s3_placements_at(model, kind, r, h, jump, 0.35)
+}
+
+/// `s3_placements` with the picture's half size `half` (hand test 27).
+pub(crate) fn s3_placements_at(model: &Model, kind: Antenna, r: f32, h: f32, jump: bool, half: f32) -> Vec<(&'static str, Projector)> {
+    let mut out: Vec<(&'static str, Projector)> = s2_placements_at(model, kind, r, h.clamp(0.15, 0.3), jump, half).into_iter().filter(|e| e.0 != "side, old").collect();
+    if let Some((p, _, _)) = ring_placement_at(model, kind, r, h, Aim::Beside, jump, half) {
         out.push(("beside", p));
     }
     // "tip" with the rod's real height (s2_placements aims at foot + h).
-    if let Some((p, _, _)) = ring_placement(model, kind, r, h, Aim::Tip, jump) {
+    if let Some((p, _, _)) = ring_placement_at(model, kind, r, h, Aim::Tip, jump, half) {
         out.retain(|e| e.0 != "tip");
         out.insert(0, ("tip", p));
     }
@@ -10613,5 +10628,117 @@ fn legacy_builds_never_use_the_smooth_surface() {
         let b = with_surface("off", false, || model.param(&src, &p)).expect("a parameterization");
         assert_eq!(w.steady_info(), SteadyInfo::default(), "{what}");
         assert_eq!(layout_print(&w), layout_print(&b), "{what}");
+    }
+}
+
+/// Hand test 27 (2026-12-03, `steady_ring_is_round_at_smaller_sizes`): the user's ring of "Size 15 %" round the dome's
+/// welded rod (half about 0.19 against `ring_placement`'s 0.35) fell back to case A, laid up the rod and torn: the base
+/// fit's RMS gate counted the rod's top, which faces the axis (`base::analyse`, `pressed_rms`; 0.31 at half 0.2, 0.49
+/// at 0.15, against `BASE_MAX_RMS` 0.15). The ring picture at half 0.25, 0.19 and 0.15 (Size 19, 15 and 12 % of this
+/// dome) on the 48-segment dome, the welded and the separate rod (r 0.04, h 0.3) x Jump small gaps off / on x the S3
+/// aims (tip, side, side through the probe, beside; not beside at 0.15, where 0.25 hw off the axis is on the rod's top):
+/// a steady case other than A and `steady_ring_is_round_over_an_antenna`'s
+/// limits - roundness at most the dome alone's + 0.02, the mean radius within 2 %, no sample off the surface or on the
+/// rod - at 0.8 of the half size and at 0.5 where that ring stays clear of the rod (`|rho hw - |O*| | >= 2 r` about
+/// the axis: smaller rings round a centre beside the rod run over the pressed rod, which shows the picture's points
+/// under it), and no seam.
+#[test]
+fn steady_ring_is_round_at_smaller_sizes() {
+    let src = ring_src();
+    let (r, h) = (0.04f32, 0.3f32);
+    let alone = dome_alone_seg(r, h, 48);
+    let models: Vec<(Antenna, Model)> = [Antenna::Welded, Antenna::Separate].into_iter().map(|k| (k, Model::new(samples::dome_antenna(k), 256))).collect();
+    let mut rows: Vec<(String, usize, Projector)> = Vec::new();
+    for (m, (kind, model)) in models.iter().enumerate() {
+        for half in [0.25f32, 0.19, 0.15] {
+            for jump in [false, true] {
+                for (what, p) in s3_placements_at(model, *kind, r, h, jump, half) {
+                    // "beside" aims 0.25 hw off the axis: at 0.15 that is within the rod (on its top, where the base
+                    // fit's capsule barely reaches the dome: the tall-rod limit, `measure_rings_by_size`).
+                    if what == "beside" && 0.25 * half <= r {
+                        continue;
+                    }
+                    rows.push((format!("{kind:?}, half {half}, Jump {jump}, {what}"), m, p));
+                }
+            }
+        }
+    }
+    assert!(rows.len() >= 40, "{} rows", rows.len());
+    let results = par_rows(&rows, |row| ring_row(&models[row.1].1, &alone, &src, &row.2, r));
+    let mut failures: Vec<String> = Vec::new();
+    for (row, res) in rows.iter().zip(&results) {
+        if res.case.is_none_or(|c| c == SteadyCase::A) {
+            failures.push(format!("{}: case {:?} ({:?})", row.0, res.case, res.info));
+        }
+        let hw = row.2.half_size.x.abs();
+        let off = DVec2::new(res.o_star.x, res.o_star.z).length();
+        for (k, rho) in [0.5f32, 0.8].into_iter().enumerate() {
+            if (f64::from(rho * hw) - off).abs() < 2.0 * f64::from(r) {
+                continue;
+            }
+            let (a, b) = (res.ring[k], res.alone[k]);
+            if a.roundness - b.roundness > 0.02 {
+                failures.push(format!("{} ring {rho}: roundness {:.4} against the dome alone's {:.4}", row.0, a.roundness, b.roundness));
+            }
+            if (a.mean / b.mean - 1.0).abs() > 0.02 {
+                failures.push(format!("{} ring {rho}: mean {:.4} against {:.4}", row.0, a.mean, b.mean));
+            }
+            if a.none > 0 || a.on_rod > 0 {
+                failures.push(format!("{} ring {rho}: {} off the surface, {} on the rod", row.0, a.none, a.on_rod));
+            }
+        }
+        if res.stats.seams > 0 {
+            failures.push(format!("{}: seams {:?}", row.0, res.stats.seams_by_rule));
+        }
+    }
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// Hand test 27 measurement: the ring round the dome's rod by picture size (half 0.35 down to 0.1) from above and from
+/// 45 degrees, the cursor on the tip, on the side (0.15 up) and on the dome beside the rod (0.25 hw off the axis), both
+/// rods, Jump off / on: the case, the base fit's own verdict (before `analyse` takes a fit refused on its RMS alone),
+/// the islands, whether the smooth surface laid it, and the rings at 0.5 / 0.8 of the half size. Below half 0.15 the
+/// rod (h 0.3) is taller than the base fit's capsule reaches from its tip (`BASE_HALF_LEN` x the reach): no base, case
+/// A (the known limit of build-S3.md).
+#[test]
+#[ignore = "hand test 27 measurement"]
+fn measure_rings_by_size() {
+    let src = ring_src();
+    let (r, h) = (0.04f32, 0.3f32);
+    let alone = dome_alone_seg(r, h, 48);
+    let foot = (1.0 - r * r).sqrt();
+    for kind in [Antenna::Welded, Antenna::Separate] {
+        let model = Model::new(samples::dome_antenna(kind), 256);
+        for half in [0.35f32, 0.25, 0.2, 0.175, 0.15, 0.1] {
+            let hv = Vec2::splat(half);
+            let top = Cam::looking(Vec3::NEG_Y, Vec3::NEG_Z);
+            let oblique = Cam::looking(Vec3::new(0.0, -0.7, -0.7), Vec3::Y);
+            let x = 0.25 * half;
+            let aims: [(&str, Cam, Vec3); 4] = [
+                ("tip, above", top, Vec3::new(0.0, foot + h, 0.0)),
+                ("tip, 45", oblique, Vec3::new(0.0, foot + h, 0.0)),
+                ("side, 45", oblique, Vec3::new(0.0, foot + 0.15, r)),
+                ("beside, 45", oblique, Vec3::new(x, (1.0 - x * x).sqrt(), x)),
+            ];
+            for (what, cam, at) in aims {
+                for jump in [true, false] {
+                    let ray = cam.ray_through(at, 5.0);
+                    let Some(hit) = cast(&model, &ray) else { continue };
+                    let probe = crate::footprint::footprint_probe_by(&|ray: &Ray| cast(&model, ray), &ray, cam.right, cam.up, half).expect("a probe");
+                    let mut p = wrapped(hit.position, probe.normal, cam.up, hv);
+                    p.wrap = WrapOptions { jump_gaps: jump, overlap: false };
+                    let p = steady(p);
+                    let w = model.param(&src, &p).expect("param");
+                    let fit = fit_of(&model, &p, testkit::reach(&w));
+                    let row = ring_row(&model, &alone, &src, &p, r);
+                    println!(
+                        "{kind:?} half {half} {what} jump {jump}: case {:?} | base fit {} {} rms {:.3} inliers {:.2} disc {:.2} | islands {} ({}) refused {} smooth {} | round {:.4} / {:.4} centre {:.4} / {:.4} off {} / {} rod {} / {} | seams {} flipped {}",
+                        row.case, fit.ok, fit.why, fit.rms, fit.inlier_share, fit.disc_share, row.info.islands, row.info.island_tris, row.info.refused,
+                        row.info.smooth_surface, row.ring[0].roundness, row.ring[1].roundness, row.ring[0].centre_off, row.ring[1].centre_off,
+                        row.ring[0].none, row.ring[1].none, row.ring[0].on_rod, row.ring[1].on_rod, row.stats.seams, row.stats.flipped,
+                    );
+                }
+            }
+        }
     }
 }

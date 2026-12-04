@@ -1461,7 +1461,12 @@ mod tests {
     /// from lower down much of the picture's footprint lies beyond the dome's rim and the probe keeps the hit), a steady
     /// arrow (half 0.35) on the dome beside the rod.
     fn on_the_dome() -> (AppState, StampId, ViewXform) {
-        wrapped_on(wte_core::testutil::doc_from_raw(samples::dome_antenna(samples::Antenna::Welded), 512), 0.3, 1.0, (0.62, 0.55), 0.35, 0.0, true)
+        on_the_dome_at(0.35)
+    }
+
+    /// `on_the_dome` with the arrow's half size `half`.
+    fn on_the_dome_at(half: f32) -> (AppState, StampId, ViewXform) {
+        wrapped_on(wte_core::testutil::doc_from_raw(samples::dome_antenna(samples::Antenna::Welded), 512), 0.3, 1.0, (0.62, 0.55), half, 0.0, true)
     }
 
     /// Steady wrap S1 (`a_drag_over_an_antenna_centres_on_its_foot`, C7): a steady stamp dragged with the cursor onto
@@ -1497,6 +1502,39 @@ mod tests {
             assert!(off_axis <= 1.5 * r, "{what}: the centre is {} r off the rod's axis", off_axis / r);
             assert!((end.origin.length() - 1.0).abs() < 0.01, "{what}: the centre lies on the dome");
             assert!(end.axes().2.angle_between(Vec3::Y).to_degrees() <= 4.5, "{what}: the frame faces the dome's normal at the foot");
+            assert!(run.frame_max <= 0.1 && run.entries == 1);
+        }
+    }
+
+    /// Hand test 27 (2026-12-03, `a_small_picture_over_an_antenna_presses_it`): the same drags onto the rod's tip and
+    /// side with the user's size (half 0.19, "Size 15 %" of this dome; the test above uses 0.35). The base fit was
+    /// refused on its RMS (the rod's top counted, `wte_core::wrap_param::base::analyse`): case A, the picture laid up the
+    /// rod and torn. Now: the base is usable, the rod pressed as one island, no seam, and the centre at the rod's foot.
+    #[test]
+    fn a_small_picture_over_an_antenna_presses_it() {
+        let (r, h) = (0.04f32, 0.3f32);
+        let foot = (1.0 - r * r).sqrt();
+        let (mut state, id, xf) = on_the_dome_at(0.19);
+        let eye = xf.camera.eye();
+        let towards = Vec2::new(eye.x, eye.z).normalize();
+        let tip = Vec3::new(0.0, foot + h, 0.0);
+        let side = Vec3::new(towards.x * r, foot + 0.15, towards.y * r);
+        for (what, aim) in [("tip", tip), ("side", side)] {
+            let target = xf.world_to_screen(aim).unwrap();
+            let hit = state.doc().unwrap().raycast(&xf.camera.ray(target, xf.rect, xf.scene_radius)).unwrap();
+            assert!(hit.position.distance(aim) < 0.01, "{what}: the cursor is on the rod ({:?})", hit.position);
+            let shape = gizmo::gizmo_shape(&placement(&state, id), &xf).unwrap();
+            let run = locked_run(&mut state, id, &xf, 12, &|t| (target - shape.center) * t);
+            let Placement::Projected(end) = placement(&state, id) else { panic!() };
+            let off_axis = Vec2::new(end.origin.x, end.origin.z).length();
+            let doc = state.doc_mut().unwrap();
+            doc.ensure_wrap_param(id).expect("a wrap");
+            let info = doc.stamp_wrap_steady(id).expect("steady info");
+            let stats = doc.stamp_wrap_stats(id).expect("wrap stats");
+            eprintln!("hand test 27, cursor on the {what}: {info:?}; seams {}, flipped {}; {:.2} r off the axis", stats.seams, stats.flipped, off_axis / r);
+            assert!(info.base_ok && info.islands == 1, "{what}: the rod is pressed ({info:?})");
+            assert_eq!(stats.seams, 0, "{what}: no seam");
+            assert!(off_axis <= 1.5 * r, "{what}: the centre is {} r off the rod's axis", off_axis / r);
             assert!(run.frame_max <= 0.1 && run.entries == 1);
         }
     }

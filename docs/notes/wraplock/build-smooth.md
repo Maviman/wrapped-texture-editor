@@ -149,3 +149,37 @@ or every third triangle reversed, Jump off and on: the same picture points withi
   earlier run's.
 - Sweeps (with the exe before the last comment and clippy edits, which change no behaviour): 17 models
   (`target\wraplock\smooth\sweep17_steady`), identity legacy / steady (`identity_legacy`, `identity_steady`).
+
+## Hand test 27 fix (2026-12-03, after the user's first hand tests)
+
+The user's screenshots of hand test 27 (`target\wraplockin\t27_dome_antenna_joined.obj`, `sticker_target.png`, "Size
+15 %"): on the joined antenna the rings ran up the rod's side as bands and tore when dragged; the panel showed the
+legacy wrap's lines ("19 % of the laid picture fell where the surface overlaps another part", "Only 83 % of the
+picture lies on the surface"). The separate antenna looked right.
+
+Cause: "Size 15 %" is a half size of about 0.19 on this dome (the larger side over the model's diagonal, 2.58); every
+test placed the ring at half 0.35. The base fit's RMS gate (`BASE_MAX_RMS` 0.15 r_f) is computed over the whole fit
+set, and the rod's flat top faces the axis, so it is in that set; its share and its residual over `r_f` grow as the
+picture shrinks. `measure_rings_by_size` (before the fix): RMS 0.08 at half 0.35 (case C, round), 0.19 at 0.25, 0.31
+at 0.2, 0.49 at 0.175 and 0.15: refused, case A (the legacy collect and layout: up the rod, torn, flipped triangles),
+on both rods, every aim, Jump on or off.
+
+Fix (`wrap_base.rs`, `analyse`, `pressed_rms`): a fit refused on its RMS alone is taken when the RMS without the raised
+parts the build presses (the accepted welded islands and the separate small parts of `projected_parts`) is within the
+gate. The quadric itself was already right (Tukey's rounds leave the rod's top out: inliers 0.93-0.97). A box's edge
+or corner has no such part, so it is refused as before (`smooth_surface_falls_back_at_sharp_features` still bit for
+bit).
+
+After the fix (`measure_rings_by_size`): half 0.15 to 0.35, both rods, tip / side / beside, from above and from 45
+degrees, Jump off / on: case C (welded, separate with Jump) or D / B (separate without Jump), the rod pressed as one
+island, rings at 0.8 hw round to 1e-4 and centred to 1e-4 hw, no seam, no flipped triangle. At 0.5 hw a ring round a
+centre beside the rod runs over the pressed rod at the smaller sizes (the rod shows the picture's points under it).
+
+Left (known limit, as build-S3.md's h 1.0 rod): a rod taller than the base fit's capsule reaches from where the
+picture's centre lies (`BASE_HALF_LEN` 2 x the reach): at half 0.1 (about Size 8 %) round this 0.3 rod with the cursor
+on its top there is no base below it: case A.
+
+Tests: `steady_ring_is_round_at_smaller_sizes` (half 0.25 / 0.19 / 0.15, both rods, Jump off / on, the S3 aims; no case
+A and `steady_ring_is_round_over_an_antenna`'s limits), the app's `a_small_picture_over_an_antenna_presses_it` (the
+drags onto the rod's tip and side at half 0.19: base usable, one island, no seam, centre at the foot), ignored
+`measure_rings_by_size`. Workspace 2,080 / 1 (WA20) / 125 ignored; clippy 0.

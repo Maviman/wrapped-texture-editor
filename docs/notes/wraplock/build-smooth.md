@@ -183,3 +183,5 @@ Tests: `steady_ring_is_round_at_smaller_sizes` (half 0.25 / 0.19 / 0.15, both ro
 A and `steady_ring_is_round_over_an_antenna`'s limits), the app's `a_small_picture_over_an_antenna_presses_it` (the
 drags onto the rod's tip and side at half 0.19: base usable, one island, no seam, centre at the foot), ignored
 `measure_rings_by_size`. Workspace 2,080 / 1 (WA20) / 125 ignored; clippy 0.
+
+Hand test 27 retried by the user with 8e055bd (`target\wraplockin\wte_smooth.exe`): "works now" (2026-12-03).

@@ -647,7 +647,8 @@ shares texels with its mirror half); ABeautifulGame's blobs on other pieces come
    workflows). Hand test 27 reported 2026-12-03 (the joined antenna torn at "Size 15 %"): fixed the same day
    (build-smooth.md "Hand test 27 fix": the base fit's RMS gate counted the pressed rod's top; a rod taller than about
    the picture's width with the cursor on its top is left as a known limit). Owed and open: hand tests 26-30
-   (`dist/HOW_TO_TEST.txt`, chapter "Steady wrap"; 27 to be tried again); the user to be told
+   (`dist/HOW_TO_TEST.txt`, chapter "Steady wrap"; 27 passed by the user with 8e055bd on 2026-12-03, 26 / 28-30
+   still owed); the user to be told
    that on low-poly models a flat picture must look a little different on each facet (the frame and the picture's mean angle near its centre stay,
    single points can wobble a few degrees where the picture crosses a facet edge: the S4b table's far points, cube
    corner and coarse vertices are geometric); spiky very dense surfaces may show small cuts with Steady wrap (full

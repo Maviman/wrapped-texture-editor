@@ -43,7 +43,7 @@ pub struct UvShare {
 /// The pixel centres (wrapped into the raster) the UV triangle `uv` covers, edges included; `f(index)` per centre (a
 /// footprint wider than the raster visits a texel once per copy). Returns the number of centres visited; 0 for a
 /// footprint whose box exceeds `max_box` rasters.
-fn raster(uv: [Vec2; 3], res: u32, max_box: f64, f: &mut impl FnMut(usize)) -> usize {
+pub(crate) fn raster(uv: [Vec2; 3], res: u32, max_box: f64, f: &mut impl FnMut(usize)) -> usize {
     let r = res as f64;
     let p = uv.map(|q| [q.x as f64 * r, q.y as f64 * r]);
     let area = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[1][1] - p[0][1]) * (p[2][0] - p[0][0]);
@@ -84,6 +84,37 @@ fn holds_a_texture(uv: [Vec2; 3]) -> bool {
     perimeter > 0.0 && 4.0 * area / perimeter >= std::f64::consts::SQRT_2
 }
 
+/// The UV bounding-box area of triangle `t`, in texture units (0 when not finite).
+pub(crate) fn box_area(mesh: &MeshData, t: TriId) -> f64 {
+    let uv = mesh.tri_uvs(t);
+    let (lo, hi) = (uv[0].min(uv[1]).min(uv[2]), uv[0].max(uv[1]).max(uv[2]));
+    let a = ((hi.x - lo.x) * (hi.y - lo.y)) as f64;
+    if a.is_finite() { a } else { 0.0 }
+}
+
+/// The side of the count raster for the triangles `tris` of one set: `res`, finer where the footprints are small
+/// (`UV_SHARE_PX` centres each on average, up to `UV_SHARE_MAX_RES`), coarser (down to 128) where they would take more
+/// than `UV_SHARE_WORK` pixel-centre tests. Depends on the UVs only (also used by `unmirror`).
+pub(crate) fn raster_side(mesh: &MeshData, tris: &[TriId], res: u32) -> u32 {
+    let uv_area: f64 = tris
+        .iter()
+        .map(|&t| {
+            let uv = mesh.tri_uvs(t);
+            (0.5 * (uv[1] - uv[0]).perp_dot(uv[2] - uv[0]).abs() as f64).min(1.0)
+        })
+        .filter(|a| a.is_finite())
+        .sum();
+    let mut r = res;
+    while r < UV_SHARE_MAX_RES && uv_area * (r as f64) * (r as f64) < UV_SHARE_PX * tris.len() as f64 {
+        r *= 2;
+    }
+    let work = |r: u32| tris.iter().map(|&t| box_area(mesh, t).min(UV_SHARE_TILED_MAX)).sum::<f64>() * (r as f64) * (r as f64);
+    while r > 128 && work(r) > UV_SHARE_WORK {
+        r /= 2;
+    }
+    r
+}
+
 /// The pixel (wrapped) of the centroid of a UV triangle.
 fn centroid_pixel(uv: [Vec2; 3], res: u32) -> Option<usize> {
     let c = (uv[0] + uv[1] + uv[2]) / 3.0;
@@ -113,30 +144,11 @@ impl UvShare {
                 list.push(t);
             }
         }
-        // The UV bounding-box area of a triangle, in texture units.
-        let box_area = |t: TriId| {
-            let uv = mesh.tri_uvs(t);
-            let (lo, hi) = (uv[0].min(uv[1]).min(uv[2]), uv[0].max(uv[1]).max(uv[2]));
-            let a = ((hi.x - lo.x) * (hi.y - lo.y)) as f64;
-            if a.is_finite() { a } else { 0.0 }
-        };
+        let box_area = |t: TriId| box_area(mesh, t);
         let mut count: Vec<u8> = Vec::new();
         for tris in by_set.iter().filter(|l| !l.is_empty()) {
-            // The raster of this set: `res`, finer where the footprints are small (`UV_SHARE_PX` centres each on
-            // average), coarser where they would take more than `UV_SHARE_WORK` tests (a footprint of a whole texture or
-            // more is not rasterized: `huge`).
-            let uv_area: f64 = tris.iter().map(|&t| {
-                let uv = mesh.tri_uvs(t);
-                (0.5 * (uv[1] - uv[0]).perp_dot(uv[2] - uv[0]).abs() as f64).min(1.0)
-            }).filter(|a| a.is_finite()).sum();
-            let mut r = res;
-            while r < UV_SHARE_MAX_RES && uv_area * (r as f64) * (r as f64) < UV_SHARE_PX * tris.len() as f64 {
-                r *= 2;
-            }
-            let work = |r: u32| tris.iter().map(|&t| box_area(t).min(UV_SHARE_TILED_MAX)).sum::<f64>() * (r as f64) * (r as f64);
-            while r > 128 && work(r) > UV_SHARE_WORK {
-                r /= 2;
-            }
+            // The raster of this set (`raster_side`; a footprint of a whole texture or more is not rasterized: `huge`).
+            let r = raster_side(mesh, tris, res);
             // Stable (w1, item 5): a footprint whose box spans more than one texture (`tiled`) is rasterized wrapped,
             // each texel once (it may cover a texel several times by itself: then it shares, with itself); round 9
             // counted every such footprint everywhere, so one trim strip (u 0..12, v 0.88..0.98) marked every other

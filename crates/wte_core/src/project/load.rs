@@ -800,6 +800,7 @@ pub fn load(path: &Path, progress: &dyn Progress) -> Result<LoadReport, ProjectE
     let import_options = ImportOptions {
         generate_fallback_uvs: manifest.import.generate_fallback_uvs,
         max_texture_dim: manifest.import.max_texture_dim,
+        unmirror: manifest.import.unmirror,
     };
     let model = import_from_bundle(&bundle, &import_options, false, &Scaled { inner: progress, lo: 0.05, hi: 0.3 })
         .map_err(|e| match e {

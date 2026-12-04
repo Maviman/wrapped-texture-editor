@@ -145,7 +145,8 @@ pub fn imported_from_raw_objects(raw: RawMesh, objects: &RawObjects, textures: V
         warnings: Vec::new(),
         bundle,
         // Spelled out (the documented defaults) so this helper does not depend on the importer package.
-        options: ImportOptions { generate_fallback_uvs: false, max_texture_dim: 8192 },
+        options: ImportOptions { generate_fallback_uvs: false, max_texture_dim: 8192, unmirror: false },
+        unmirror: None,
     }
 }
 

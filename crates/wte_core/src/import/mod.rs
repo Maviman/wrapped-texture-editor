@@ -43,12 +43,16 @@ use self::resolver::{file_name_of, file_stem_of};
 pub struct ImportOptions {
     pub generate_fallback_uvs: bool,
     pub max_texture_dim: u32,
+    /// Unmirror (UNMIRROR_PLAN): give mirrored halves and repeated parts that share texture area their own texture
+    /// sets (`crate::unmirror::apply`). Off by default; stored in the manifest (`import.unmirror`).
+    #[serde(default)]
+    pub unmirror: bool,
 }
 
 impl Default for ImportOptions {
-    /// No fallback UVs, textures up to 8192 px.
+    /// No fallback UVs, textures up to 8192 px, no unmirror.
     fn default() -> ImportOptions {
-        ImportOptions { generate_fallback_uvs: false, max_texture_dim: 8192 }
+        ImportOptions { generate_fallback_uvs: false, max_texture_dim: 8192, unmirror: false }
     }
 }
 
@@ -85,6 +89,8 @@ pub struct ImportedModel {
     pub warnings: Vec<ImportWarning>,
     pub bundle: SourceBundle,
     pub options: ImportOptions,
+    /// What `options.unmirror` split (`None` when it is off).
+    pub unmirror: Option<crate::unmirror::UnmirrorReport>,
 }
 
 /// Largest model file or sidecar a project can store (`project::load` refuses larger entries): the importer refuses a
@@ -229,6 +235,7 @@ struct ImportParts {
     textures: Vec<ImportedTexture>,
     report: MeshReport,
     warnings: Vec<ImportWarning>,
+    unmirror: Option<crate::unmirror::UnmirrorReport>,
 }
 
 impl ImportParts {
@@ -243,6 +250,7 @@ impl ImportParts {
             warnings: self.warnings,
             bundle,
             options,
+            unmirror: self.unmirror,
         }
     }
 }
@@ -302,8 +310,18 @@ fn import_core(
     check()?;
     let mut warnings = raw.warnings;
     mesh_warnings(&mesh, &report, &mut warnings);
+    let mut textures = raw.textures;
+    // Unmirror: on the normalized mesh, so every import path (dialog, project load) splits the same way.
+    let (mesh, unmirror) = if opts.unmirror {
+        progress.report(0.85, "Unmirroring");
+        let (mesh, split) = crate::unmirror::apply(mesh, &mut textures, model_name, report.fallback_uvs_generated);
+        check()?;
+        (mesh, Some(split))
+    } else {
+        (mesh, None)
+    };
     progress.report(1.0, "Model imported");
-    Ok(ImportParts { mesh, textures: raw.textures, report, warnings })
+    Ok(ImportParts { mesh, textures, report, warnings, unmirror })
 }
 
 /// Appends the warnings that follow from the normalization report: dropped triangles, generated normals, folded
@@ -581,7 +599,7 @@ mod tests {
     #[test]
     fn import_options_defaults_and_serde() {
         let opts = ImportOptions::default();
-        assert_eq!(opts, ImportOptions { generate_fallback_uvs: false, max_texture_dim: 8192 });
+        assert_eq!(opts, ImportOptions { generate_fallback_uvs: false, max_texture_dim: 8192, unmirror: false });
         let json = serde_json::to_string(&opts).unwrap();
         assert_eq!(serde_json::from_str::<ImportOptions>(&json).unwrap(), opts);
         assert_eq!(IMPORTER_VERSION, 2);
@@ -617,7 +635,7 @@ mod tests {
         for with_head_texture in [true, false] {
             let bundle = two_material_bundle(with_head_texture);
             // A tiny limit so that the decoding run also produces a TextureResized warning.
-            let opts = ImportOptions { generate_fallback_uvs: false, max_texture_dim: 16 };
+            let opts = ImportOptions { generate_fallback_uvs: false, max_texture_dim: 16, unmirror: false };
             let full = import_from_bundle(&bundle, &opts, true, &NoProgress).unwrap();
             let lean = import_from_bundle(&bundle, &opts, false, &NoProgress).unwrap();
 
@@ -689,7 +707,7 @@ mod tests {
             [ImportWarning::NormalsGenerated, ImportWarning::NoUvs { material: "Tetra".to_owned() }]
         );
         // The same file with fallback UVs: one set named after the model, a different warning.
-        let opts = ImportOptions { generate_fallback_uvs: true, max_texture_dim: 8192 };
+        let opts = ImportOptions { generate_fallback_uvs: true, max_texture_dim: 8192, unmirror: false };
         let model = import_from_bundle(&bundle, &opts, true, &NoProgress).unwrap();
         assert_eq!(model.mesh.sets.len(), 1);
         assert_eq!(model.mesh.sets[0].name, "tetra");

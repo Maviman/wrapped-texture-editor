@@ -96,6 +96,12 @@ pub fn layered_name(base: &str, set_name: &str, multi: bool, ext: &str) -> Strin
     format!("{}.{ext}", stem_for(base, set_name, multi))
 }
 
+/// Unmirror (UNMIRROR_PLAN): the model files of an export with `ExportOptions::model`: `<base>.obj`, `<base>.mtl`, the
+/// base sanitized. See section 7.5.
+pub fn model_file_name(base: &str, ext: &str) -> String {
+    format!("{}.{ext}", sanitize_file_stem(base))
+}
+
 /// File name of a single-package export (`ExportPackage::Zip`): `<base>.zip`, the base sanitized. See section 7.5.
 pub fn package_name(base: &str) -> String {
     format!("{}.zip", sanitize_file_stem(base))

@@ -1408,6 +1408,8 @@ pub struct ImportDialogState {
     /// One per set (`TexelMap::build` at 256x256, gutter 0), from the import job.
     pub uv_stats: Vec<UvStats>,
     pub fallback_uvs: bool,
+    /// Unmirror (UNMIRROR_PLAN): the model is imported with `ImportOptions::unmirror`.
+    pub unmirror: bool,
     pub loading: bool,
     pub error: Option<String>,
 }
@@ -1441,12 +1443,20 @@ pub struct ExportTicks {
     pub per_layer_png: bool,
     pub ora: bool,
     pub psd: bool,
+    pub model: bool,
 }
 
 impl ExportTicks {
     /// The ticks of `opts`.
     pub fn of(opts: &ExportOptions) -> ExportTicks {
-        ExportTicks { sets: opts.sets.clone(), flat: opts.flat, per_layer_png: opts.per_layer_png, ora: opts.ora, psd: opts.psd }
+        ExportTicks {
+            sets: opts.sets.clone(),
+            flat: opts.flat,
+            per_layer_png: opts.per_layer_png,
+            ora: opts.ora,
+            psd: opts.psd,
+            model: opts.model,
+        }
     }
 
     /// Writes the ticks into `opts`.
@@ -1456,6 +1466,7 @@ impl ExportTicks {
         opts.per_layer_png = self.per_layer_png;
         opts.ora = self.ora;
         opts.psd = self.psd;
+        opts.model = self.model;
     }
 }
 

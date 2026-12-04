@@ -101,6 +101,57 @@ pub fn uv_sphere(segments: u32, rings: u32, radius: f32) -> RawMesh {
     RawMesh { triangles, materials: vec![material("Sphere", [0.8, 0.8, 0.8, 1.0], Some(0))] }
 }
 
+/// Unmirror (UNMIRROR_PLAN): `uv_sphere` whose two halves share one texture, mirrored. `u` runs 0..1 over the half
+/// x <= 0 (columns 0..seg/2) and back 1..0 over the other half, so the halves meet at both seams (columns 0 and
+/// seg/2) with the same UVs and opposite windings and cover the same texels: paint on one shows on the other.
+/// `segments` is made even. One material "Ball" referencing texture 0.
+pub fn mirrored_ball(segments: u32, rings: u32, radius: f32) -> RawMesh {
+    let seg = segments.max(4).next_multiple_of(2);
+    let half = seg / 2;
+    let fold = |i: u32| -> f32 { if i <= half { i as f32 / half as f32 } else { (seg - i) as f32 / half as f32 } };
+    let mut raw = uv_sphere(seg, rings, radius);
+    let rings = rings.max(2);
+    // Rebuild the UVs in `uv_sphere`'s triangle order: per ring, per column, the pole rings one triangle per column.
+    let mut k = 0;
+    for j in 0..rings {
+        for i in 0..seg {
+            let v = |jj: u32| jj as f32 / rings as f32;
+            let (a, b) = (Vec2::new(fold(i), v(j)), Vec2::new(fold(i + 1), v(j)));
+            let (c, d) = (Vec2::new(fold(i), v(j + 1)), Vec2::new(fold(i + 1), v(j + 1)));
+            let pole = |jj: u32| Vec2::new(0.5 * (fold(i) + fold(i + 1)), v(jj));
+            let tris: &[[Vec2; 3]] = if j == 0 {
+                &[[pole(0), c, d]]
+            } else if j == rings - 1 {
+                &[[a, pole(rings), b]]
+            } else {
+                &[[a, c, d], [a, d, b]]
+            };
+            for uv in tris {
+                raw.triangles[k].uvs = Some(*uv);
+                k += 1;
+            }
+        }
+    }
+    raw.materials = vec![material("Ball", [0.8, 0.8, 0.8, 1.0], Some(0))];
+    raw
+}
+
+/// Unmirror (UNMIRROR_PLAN): `n` copies of `seam_cube(1.0)` side by side along +X (2 apart), all with the same UVs:
+/// repeated parts that share one texture. One material "Cubes" referencing texture 0.
+pub fn repeated_cubes(n: u32) -> RawMesh {
+    let mut out = RawMesh { triangles: Vec::new(), materials: vec![material("Cubes", [0.8, 0.8, 0.8, 1.0], Some(0))] };
+    for k in 0..n {
+        let offset = Vec3::new(2.0 * k as f32, 0.0, 0.0);
+        for mut t in seam_cube(1.0).triangles {
+            for p in &mut t.positions {
+                *p += offset;
+            }
+            out.triangles.push(t);
+        }
+    }
+    out
+}
+
 /// UV rectangle `[u0, u1, v0, v1]` of island `face` (0..6) of `seam_cube`: cell `face % 3`, `face / 3` of the 3x2
 /// atlas, inset by 1/32 on every side.
 pub(crate) fn seam_cube_island(face: u32) -> [f32; 4] {

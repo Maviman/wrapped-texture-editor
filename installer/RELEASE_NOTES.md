@@ -19,6 +19,10 @@
   per-stamp option, Steady wrap (on for new wrapped stamps), lays a picture around a small raised part under its
   middle, such as an antenna on a dome, instead of over it. On a flat-faceted model a flat picture still looks a
   little different on each facet.
+- **Unmirror:** a model whose mirrored halves or repeated parts share one texture area showed a design placed on one of
+  them on all of them. New from Model now offers Unmirror for such models: each part gets its own texture set (a copy
+  of the texture to start with), so a design shows only where you put it. Export can write the changed model too
+  (Model: an .obj + .mtl pointing at the exported textures) for use in other programs.
 - Projects with stickers need this version or newer to open; projects from 0.3.0 open and export exactly as before.
 - Help > About > Licences... lists the licence of the PhotoCraft code the sticker editor adapts (also installed in
   the `licenses` folder).

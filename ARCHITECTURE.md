@@ -662,6 +662,8 @@ A4 = `app-panels`, A5 = `app-dialogs`, A6 = `app-selftest`.
 | `wrap_param.rs` | round 6 A | `WrapParam`, `WrapStats`, `wrap_param` (the parameterization of 6.5a: weld, spine, front, halo, tears, Jump small gaps, Overlap turns), `local_of` / `surface_of` / `outline`, the constants of 6.5a; round 9 B: `wrap_param_in` (with the mesh graph), `collect_grown`, `Patch::from_graph`, `phase_times` |
 | `wrap_bake.rs` | round 6 A | `bake_wrapped` (6.5a "Bake"; round 8: the owner test) |
 | `wrap_mesh.rs` | round 9 B | child module `wrap_param::wrap_mesh`: `WrapMesh` (the welded graph of a whole mesh: weld + boundary snap, CSR vertex -> triangles, global edge ids), `WrapMeshCell` (lazy, shared by `Arc`: graph and shared texels), `WrapMeshWarmup` (6.5a step 1, round 9 B) |
+| `unmirror.rs` | unmirror | Unmirror (6.1b, UNMIRROR_PLAN): `plan` (the parts of each set, coloured so that no two parts of one colour share texels), `apply` (copy sets as new materials, re-normalize), `UnmirrorPlan`, `UnmirrorReport`, `SplitSet`, `UNMIRROR_MAX_SETS` / `UNMIRROR_MIN_SHARED` / `UNMIRROR_MIN_TEXELS` |
+| `unmirror_tests.rs` | unmirror | test-only: the Unmirror tests (9.1 "unmirror") |
 | `uv_share.rs` | round 9 B | `UvShare`: per texture set a count raster of the UV footprints; per triangle "shares texels", the mesh's shared share; `UV_SHARE_WARN` (5.20 `stamp_shared_texels`) |
 | `wrap_relax.rs` | round 8 A | child module `wrap_param::relax`: seams S1-S5, wedges, LSCM / ARAP with the matrix-free CG, the owner grid (6.5a "Round 8") |
 | `wrap_tests.rs` | round 6 A | the acceptance tests WA1-WA12, WA15-WA19 of the round-6 plan and (round 8) WA4 / WA4b, WA20-WA27, WA29 (round 9) WA31-WA34, WA36, WA37 and `r8_quality_survey` (test-only module) |
@@ -700,6 +702,7 @@ A4 = `app-panels`, A5 = `app-dialogs`, A6 = `app-selftest`.
 | `project/atomic.rs` | C6 | `write_atomic` (temp + fsync + rename, `.bak` rotation) |
 | `export/mod.rs` | C6 | `export::plan`, `export::plan_contents`, `export::run` (loose files or one zip, 7.4), `ExportOptions` (layer scope, package), `ExportPackage`, `ExportReport`, `PlannedFile` |
 | `export/naming.rs` | C6 | `sanitize_file_stem`, output file naming, de-duplication |
+| `export/model.rs` | unmirror | the model export (7.4 "Model"): `ModelFiles`, `model_files` (OBJ + MTL text), `material_names` |
 | `export/ora.rs` | C6 | OpenRaster writer |
 | `export/psd.rs` | C6 | PSD writer + strict verification reader |
 | `export/packbits.rs` | C6 | PackBits RLE |
@@ -3520,8 +3523,10 @@ pub struct SourceBundle { pub format: ModelFormat, pub main: SourceFile, pub sid
 
 // import/mod.rs
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub struct ImportOptions { pub generate_fallback_uvs: bool, pub max_texture_dim: u32 }
-impl Default for ImportOptions { /* false, 8192 */ }
+pub struct ImportOptions { pub generate_fallback_uvs: bool, pub max_texture_dim: u32,
+                           /// Unmirror (6.1b): give mirrored / repeated parts that share texels their own texture sets.
+                           #[serde(default)] pub unmirror: bool }
+impl Default for ImportOptions { /* false, 8192, false */ }
 /// 2: the generated (fallback) layout is the box-projection atlas of `import/auto_uv.rs`; skinned glTF meshes are posed
 /// by their skin; FBX import. Stored in the manifest; `project::load` compares it (7.1 step 3).
 /// RULE: any change to the generated layout or to mesh normalisation that changes `uv_hash` for some input must bump this
@@ -3550,6 +3555,8 @@ pub struct ImportedModel {
     pub warnings: Vec<ImportWarning>,
     pub bundle: SourceBundle,
     pub options: ImportOptions,
+    /// What Unmirror changed (`Some` when `options.unmirror`, 6.1b).
+    pub unmirror: Option<crate::unmirror::UnmirrorReport>,
 }
 /// b"glTF" magic -> Glb; b"Kaydara FBX Binary" magic or a text starting with "; FBX" -> Fbx; first non-whitespace byte
 /// '{' -> Gltf; else by extension (.obj/.gltf/.glb/.fbx, any case).
@@ -4468,6 +4475,47 @@ grouping); the emitted entry's `object` is that of the side's smallest-object ha
 belongs to one of them (corner case: it disappears with that object when hidden).
 `uv_layout_images(mesh, side)` draws the layout thumbnails of all sets from one `wire_edges` call (in parallel); the import job
 uses it (one `wire_edges` per set made ABeautifulGame's 13 sets x 1.5 M triangles take seconds).
+
+### 6.1b Unmirror (`unmirror.rs`, UNMIRROR_PLAN; 2026-12-03)
+
+A model whose mirrored halves or repeated parts use the same texture area (one texture drawn once, used twice) shows paint,
+stamps and text placed on one part on the others too: that is the model's UV mapping, not a bug (`uv_share`, 5.20
+`stamp_shared_texels`). It cannot be solved for the model as it is: the texels are shared, so any picture in them shows on
+every part that uses them. Unmirror changes the model instead, at import time only (`ImportOptions::unmirror`, the import
+dialog's checkbox, 8.8): every part that overlaps another part of its set goes to a copy set whose texture starts as a copy of
+the set's texture. The UVs, positions and normals stay bit for bit; only the material of the moved triangles changes.
+
+`plan(mesh)` per texture set (deterministic, from the mesh only, never from texture sizes, so `import_from_path` and
+`import_from_bundle` give the same result):
+1. **Parts**: union-find over the set's triangles; two triangles are one part when they share an edge with the same two
+   positions and the same two UVs (bit patterns, -0.0 = +0.0) and the same UV winding sign. So a mirrored island (the two
+   halves meet at a seam whose UVs are equal on both sides) splits into its two halves at the seam, and repeated parts
+   (not joined in 3D) are separate. Parts are numbered by their first triangle.
+2. **Order**: parts of the set's majority UV winding (by UV area, the rule of `UV_MIRRORED`) first, then larger UV area,
+   then the part number. So the original side keeps the set and the mirrored side goes to the copy.
+3. **Colours**: greedy on `uv_share`'s raster (`raster_side(mesh, tris, UV_SHARE_RES)`, 1,024-4,096 work-bounded) with a
+   `u16` mask per texel (bit `c` = a part of colour `c` covers it): each part takes the lowest colour whose parts it
+   overlaps on fewer than `max(UNMIRROR_MIN_SHARED x r², UNMIRROR_MIN_TEXELS)` texels (1e-4 of the texture, at least 16), so
+   slivers along borders and single folded triangles stay shared. A part with a triangle whose UV box covers more than
+   `UV_SHARE_TILED_MAX` textures (tiling) keeps colour 0 and blocks nothing.
+4. A set that would need more than `UNMIRROR_MAX_SETS` (8) colours (a tiled texture, many repeats) is left as it is
+   (`too_many`, named in the dialog).
+
+`apply(mesh, textures, model_name, fallback)`: returns the mesh unchanged when nothing splits or the layout was generated
+(`fallback`: the generated atlas never overlaps). Otherwise per split set and copy `k`: a new texture entry
+`<set>_copy<k>` (the set texture's reference and image cloned; none for an untextured set), per material of the set a copy
+material `<material>_copy<k>` (empty name: `<set>_copy<k>`) appended after the originals, then the triangles (with their
+own normals and UVs; `NO_UV` triangles without UVs) normalized again (`normalize_with_objects`, the same model name and
+texture names, no fallback UVs). The original sets come first in their order (same `TextureSetId`s, names kept), the copy
+sets after them named `<set>_copy<k>` (made unique with `_2`, `_3`); objects keep their first-pass order and names. Cost:
+the plan's rasters and one more normalize, inside the import job (progress stage "Unmirroring"); measured with
+`import_from_path` (textures decoded): small models +0.03-0.17 s, ABeautifulGame (1.5 M triangles, 15 sets -> 51) 2.7 s
+-> 7.3 s, also at every open of such a project (load re-imports). On the samples: DamagedHelmet splits into two
+halves (8,166 / 7,276 triangles), WaterBottle moves 80 triangles to a copy, BoxTextured's six faces (each the whole
+texture) get six sets, Avocado and Lantern are unchanged.
+
+What it is not (v1): it runs only at import (an open document is re-imported with New from Model); the model export
+(7.4 "Model") is a static OBJ; a part painted before Unmirror is not split (nothing is painted at import).
 
 ### 6.2 BVH and queries [C1]
 
@@ -6349,7 +6397,9 @@ pub struct SourceEntry { pub format: ModelFormat, pub main: SourceFileEntry, pub
                          pub original_path: Option<String> }
 pub struct SourceFileEntry { pub key: String, pub original_name: String, pub file: FileRef }
 pub struct ImportEntry { pub generate_fallback_uvs: bool, pub max_texture_dim: u32, pub importer_version: u32,
-                         pub uv_hash: String /* 16 lower-case hex digits */, pub vertex_count: u32, pub triangle_count: u32 }
+                         pub uv_hash: String /* 16 lower-case hex digits */, pub vertex_count: u32, pub triangle_count: u32,
+                         /// Unmirror (6.1b): the mesh was imported with `ImportOptions::unmirror`; written only when on.
+                         #[serde(default, skip_serializing_if = "is_false")] pub unmirror: bool }
 pub struct SetEntry { pub id: TextureSetId, pub name: String, pub width: u32, pub height: u32,
                       pub active_layer: Option<LayerId>, pub flattened: Option<FileRef>,
                       pub layers: Vec<serde_json::Value> /* LayerEntry, bottom -> top */ }
@@ -6502,6 +6552,10 @@ manifest like any malformed field.
 - objects-tabs (1.9): the names of the hidden objects live in `ui_state` (`UiState::hidden_objects`, written only when
   one is hidden). No version change: `FORMAT_VERSION` stays 3, `required_reader` and `IMPORTER_VERSION` (2) are unchanged;
   older builds ignore the key and show every object; a project without it opens with nothing hidden.
+- Unmirror (6.1b): `import.unmirror` is a key of format 4 (no `FORMAT_VERSION` change, no migration step), written only
+  when on; `required_reader` gives 4 when it is on (an older build would re-import without it and refuse the mesh with
+  `MeshUvChanged`). Load passes it into the re-import's `ImportOptions`, so the mesh, its sets and `uv_hash` come back the
+  same. A project without the key opens as before.
 - `import.importer_version` is the importer that produced the saved mesh. A change to the generated UV layout or to mesh
   normalisation that changes `uv_hash` must bump `IMPORTER_VERSION` and keep the previous path selectable by version from then
   on (5.21). A project whose version is older and whose generated layout no longer matches opens with
@@ -6600,6 +6654,23 @@ Package (`ExportPackage::Zip`, `run_zip`):
   straight into one `ZipWriter` from the lanes (one stream forces one lane or a reorder buffer holding whole PSDs; the ORA
   writer needs `Seek`).
 
+Model (`ExportOptions::model`, `export/model.rs`; Unmirror, UNMIRROR_PLAN 3): the model as the app shows it, so a model
+changed by Unmirror can be used elsewhere with the painted textures. Two plan items after every texture
+(`PlannedKind::Model` `<base>.obj`, `PlannedKind::ModelMaterials` `<base>.mtl`), written by the lane of the last set
+(`PlannedFile::set` = the last item's set). `model_files(mesh, textures, mtl_file, title)`, built once per run:
+- OBJ: a header comment `# Wrapped Texture Editor: <title>`, `mtllib <base>.mtl`, one `v` / `vt` / `vn` per mesh vertex
+  (positions after the importer's transforms: glTF nodes and skin pose, FBX units; `vt` with v flipped to OBJ's v-up), the
+  faces grouped per object (`o <name>`, object order) and inside it per material (`usemtl`, material order),
+  `f a/a/a b/b/b c/c/c`, `a//a` for a `NO_UV` triangle.
+- MTL: one `newmtl` per material with triangles; with a texture set `Kd 1 1 1` + `map_Kd <the set's flattened texture
+  name>` (the name this export gives it, else the name a full export gives it with `opts.flat`'s extension, PNG when off),
+  else `Kd` = the base colour; `d <alpha>` when the base colour's alpha is below 1.
+- Names in statements (`o`, `newmtl`, `usemtl`): white space and control characters become `_` (readers split on white
+  space), empty = `object` / `material`; material names made unique with `_2`, `_3`.
+- Static: no rig, no animation, base colour textures only (no normal / roughness maps). `import_from_path` reads the files
+  back to the same triangles, set names and UVs (bit for bit: `unmirror_tests::the_exported_model_imports_back_with_its_textures`).
+- The zip packs the two files like any other (deflated: they are text).
+
 `encode_flat` (`REG\image-0.25.10`): PNG through the `png` crate (`png::Encoder::new(w, width, height)`, `set_color(ColorType::Rgba)`,
 `set_depth(BitDepth::Eight)`, `set_compression(Compression::Fast | Balanced | High)`, `write_header()`, `write_image_data(..)`;
 `REG\png-0.18.1\src\encoder.rs:165-742`). JPEG: matte RGB over `matte` (`c' = (c*a + m*(255 - a) + 127) / 255`), then
@@ -6618,6 +6689,8 @@ ExtendedColorType::Rgba8, ImageFormat::Tga | Bmp | Tiff | WebP)` (`REG\image-0.2
   = the model has one set (7.4).
 - Per layer: `<base>[_<set>]_L<index:02>_<kind>_<layer-name>.png`; index 00 = bottom; kind = `paint` | `stamp` | `text`.
 - Layered: `<base>[_<set>].ora`, `<base>[_<set>].psd`.
+- Model (Unmirror, `ExportOptions::model`): `<base>.obj` and `<base>.mtl` (`model_file_name`), de-duplicated last
+  against the reference plan.
 - Package (`ExportPackage::Zip`): `<base>.zip`; a layer selection `<base>_selection.zip` (fix_export: it never replaces the
   full package in the same folder); its entries carry exactly the loose names above (flat list, no folders).
 - `sanitize_file_stem`: replaces `<>:"/\|?*` and control characters with `_`, trims trailing dots and spaces, prefixes `_` to
@@ -8655,7 +8728,8 @@ area (S2) holds it without scrolling. `PanelState.brush: BrushTabState { content
 content and preview rects for the tests.
 
 **Round 9 (package B).** Under a selected 3D stamp (any mode) the tool options show, in the warning colour, "This
-model uses the same texture area in several places (mirrored or repeated parts): the picture also shows there." when
+model uses the same texture area in several places (mirrored or repeated parts): the picture also shows there. New from
+Model with Unmirror gives those parts their own texture." (Unmirror, 6.1b) when
 `Document::stamp_shared_texels` is at least `UV_SHARE_WARN` (5 %); nothing while unknown. Under a wrapped stamp's stats
 line: "Longer than the way round: P % shown" when `WrapStats::ends_share < 0.95` (a closed or helical spine).
 
@@ -8880,7 +8954,17 @@ them as `AppAction::Cancel` (`ModalResponse::should_close()` may be used for the
   `generated_layout_text`: the model has no texture layout of its own, so one was generated (flat islands packed without overlap
   into a new texture; painting, stamps and text work everywhere; a texture made for the model elsewhere will not fit), plus the
   checkbox "Generate a texture layout (automatic UVs)", checked (unchecking => `ImportReload { fallback_uvs: false }`, which
-  leaves the model unpaintable and says so). *Create* => `ImportCreate`; it is disabled, with the reason shown next to it, while
+  leaves the model unpaintable and says so).
+  **Unmirror** (6.1b, `dialogs::import::offers_unmirror`): when a set's UV statistics show overlapping texels, or the option
+  is on, the section shows `UNMIRROR_TEXT` (parts use the same texture area, paint on one shows on the others; Unmirror gives
+  each such part its own texture set, starting as a copy of the texture; the UVs stay; export the model with it to use the
+  result elsewhere) and the checkbox "Unmirror: give mirrored and repeated parts their own texture" (disabled while
+  loading); a change => `ImportReload { fallback_uvs, unmirror }` (the import runs again with the option; the generated
+  layout's checkbox passes the current `unmirror` the same way). Under it `unmirror_lines(report)`: per split set
+  "\"<set>\": N more texture set(s) (<copies>)", and in the warning colour per set left alone "\"<set>\" left as it is: it
+  would need more than 8 texture sets (a tiled texture or many repeats)". The set rows then list the copy sets like any
+  other set (their own texture choice, a copy of the original's detected texture).
+  *Create* => `ImportCreate`; it is disabled, with the reason shown next to it, while
   `mesh.sets` is empty ("The model has no UV mapping") or a `File` choice has an error. *Cancel* closes.
 - **Unsaved changes**. Save / Don't Save / Cancel before New, Open, Open Sample and Quit (`SaveThen(p)` / `ConfirmPending(p)`).
 - **Export (R4, R5)**. Defaults when opened (`ShowExport`): `dir` = `prefs.last_export_dir`, else `<folder of the .wtep>\export`,
@@ -8892,7 +8976,11 @@ them as `AppAction::Cancel` (`ModalResponse::should_close()` may be used for the
   the end of the path with the middle elided, `dialogs::export::elide_middle`, e.g. `E:\…\round3\shot_export`, and the full
   path on hover; a click or Tab edits the full path with the cursor at its end — R3-10, finding F9), base name, sets to export, flattened format (PNG /
   JPEG + quality + matte colour with the note "JPEG has no transparency" / TGA / BMP / TIFF / WebP lossless), per-layer PNGs,
-  ORA, PSD, "Pack into one .zip file" (`options.package`), seam padding (px), and **the list of files that will be written**:
+  ORA, PSD, "Model (.obj + .mtl)" (`options.model`, Unmirror: hover "The model as this app shows it, each material pointing
+  at its flattened texture ..."; ticked by default when the document was imported with Unmirror, `export_defaults`; with it
+  on and the flattened texture off a weak note says the model points at the flattened textures; the layer presets
+  (`export_for_layers`) leave it off), "Pack into one .zip file" (`options.package`), seam padding (px), and **the list of
+  files that will be written**:
   `export::plan(&doc.snapshot(), &options)` (what goes to disk) and `export::plan_contents` (names and kinds; cached in
   `DialogsState::export_plan` as `PlanCache { plan, names, kinds, hidden, exists }`, recomputed when the options or the document
   change), file names only, stamp and text layer files marked "separate layer" (from `PlannedKind::Layer { raster: false }`;
@@ -9615,6 +9703,7 @@ the import scenarios write their files with `samples::to_obj` and `encode_png` i
 | `undo` | Default content; undo everything; redo everything | hash after undo-all == initial; after redo-all == final |
 | `import` | `Setup` writes `two_material_model` as OBJ + MTL + two checker PNGs; `NewFromModel(Some(obj))`; `WaitIdle`; assert; `ImportCreate`; `WaitIdle` | first: `Dialog::Import` with 2 sets, both textures detected (`image.is_some()`), 2 UV thumbnails; then: session with 2 sets, each with Base + Paint 1, composites not blank |
 | `import_tex` | `Setup` writes `seam_cube` as OBJ **without** MTL plus a separate checker PNG; `NewFromModel`; `ImportPickTexture { set: 0, path: Some(png) }`; `ImportCreate`; `WaitIdle` | Base equals the chosen image; `doc.source.extras.len() == 1` with the PNG's exact bytes (R7) |
+| `unmirror` | Unmirror (6.1b, UNMIRROR_PLAN 3, hand test 31). `Setup` writes `mirrored_ball(48, 24, 1)` as OBJ + MTL + `ball.png` (checker) into `<out_stem>_assets`; `NewFromModel`; assert; `ImportReload { fallback_uvs: false, unmirror: true }`; assert; shot `unmirror_dialog`; `ImportCreate`; red, brush size +3; a 3D stroke over one side of the ball (`model_stroke`, disc points (0.25, -0.3), (0.45, 0), (0.25, 0.3)); `ShowExport`; assert; shot `unmirror_export`; export into `<out_stem>_export` (the dialog's options); `SaveAs(<out_stem>.wtep)` + `OpenProject`. The shot shows the stroke on one half only | first: one set, Unmirror off, no report, the UV statistics show overlapping texels (the section is offered); after the reload: sets `ball`, `ball_copy1`, `ImportDialogState.unmirror` and `options.unmirror` on, no set reuses texels, the report adds 1 set and leaves none alone; the stroke changed exactly one of the two sets; the Export dialog opens with Model and the flattened texture ticked; the export wrote `<base>.obj` (with `mtllib <base>.mtl` and `usemtl Ball_copy1`) and `<base>.mtl` pointing at `<base>_ball.png` and `<base>_ball_copy1.png` (both non-empty), and `import_from_path` reads the OBJ back with 2 sets, the document's triangle count and no warning; the reopened project: no dialog, `import_options.unmirror`, 2 sets, the saved composite |
 | `import_nouv` | `Setup` writes `no_uv_tetra` as OBJ; `NewFromModel`; assert; `ImportReload { fallback_uvs: false }`; assert; `ImportReload { fallback_uvs: true }`; `WaitIdle`; `ImportCreate`; `WaitIdle`; 3D stroke; Save As; Open Project | first: `Dialog::Import`, 1 set, `report.no_uvs` and `report.fallback_uvs_generated` (the generated layout is applied on import); with the layout switched off: no sets; after Create no dialog is open (the import warnings are not repeated); then: 1 set and the stroke changed pixels; then (round 3, R3-1/R3-3) `SaveAs(<out_stem>.wtep)` + `OpenProject`: no dialog open (no "Warnings" box), not modified, no history, same composite |
 | `unsaved` | Sphere; Save As `<out>.wtep`; stroke; Undo; Redo; Undo; `OpenSample(Sphere)`; stroke; `OpenSample(Cube)` | after the save and after each undo back to it: no unsaved changes and no `*` in the title (`last_title`); after the stroke and the redo: both set; the first `OpenSample` opens with no prompt; then `Dialog::Unsaved` open and the session is still the sphere (R3-6) |
 | `open_path` | Nothing but waiting: the CLI `PATH` is opened by the app; if `Dialog::Import` appears, `ImportCreate`; `WaitIdle` | a session exists (fails with a clear message when no `PATH` was given); no dialog open, in particular no "Warnings" box (round 3, R3-3) |
@@ -10912,6 +11001,16 @@ families draw a sample; `style_name` table (300 => "Light", 400 italic =>
   backslash paths; `RecordingResolver` captures exactly the files read; `MemoryResolver::from_bundle` ignores `extras`;
   base64/percent/data-URI edge cases. `import_from_bundle(.., decode_textures = false, ..)` gives the same mesh, sets, set names
   and `uv_hash` as with `true`, every `image` is `None`, and no texture warning is emitted — also when a texture is missing.
+- **unmirror** (`unmirror_tests.rs`, 6.1b): a mirrored ball (`samples::mirrored_ball`, u folded at 0.5) gets sets `Ball`,
+  `Ball_copy1`, one half each, no texel shared afterwards, every triangle's positions and UVs unchanged (bit patterns); three
+  repeated cubes (`samples::repeated_cubes`) get one set each; a model without shared texels and mirrored parts laid side by
+  side in the texture are unchanged; an untextured mirrored pair gets a copy material (`Mirrored_copy1`); nine repeats are
+  left alone (`too_many`), eight give eight sets; a tiled part and a sliver overlap below `UNMIRROR_MIN_SHARED` stay;
+  objects keep their order and names; `import_from_path` and `import_from_bundle` unmirror the same way (OBJ + `skin.png`:
+  `skin`, `skin_copy1`, the copy's texture equal to the original); an unmirrored project saves with `import.unmirror`,
+  `min_reader_version` 4 and opens with no warning and the same `uv_hash` (off: the key absent, reader 1); the exported model
+  (`ExportOptions::model`) plans `ball_skin.png`, `ball_skin_copy1.png`, `ball.obj`, `ball.mtl`, imports back bit for bit
+  (positions, UVs, sets) and its textures are the exported files.
 - **image_io** [C5]: every `FlatFormat` encodes and decodes back to the same dimensions (exact pixels for lossless formats); JPEG
   matte; TGA detected by extension; RGB under alpha 0 survives PNG; oversize image is downscaled and flagged.
 - **project** [C6] (raster-only content: `Document::sample` or a real import, with pixels written directly into the layers through
@@ -11677,6 +11776,9 @@ Steady wrap S6: the scenario `wrap_steady` (8.11; its shots must say what they s
 `scenarios::tests::every_listed_scenario_exists_and_ends_with_a_capture` counts 76 scenarios);
 `selftest::tests::report_has_the_contract_fields` also checks that `"data"` is written only when a scenario measured
 something.
+
+Unmirror: the scenario `unmirror` (8.11; its shots say what they show too; the count is now 77);
+`control_sweep::gpu_tests` and the dialog tests build their literals with `unmirror: false` / `model: false`.
 
 Stickers P6b (app, besides `sticker/tests_p6b.rs` of 8.15): `control_sweep/sticker_panel_tests.rs`
 (`every_control_of_the_sticker_tab_is_laid_out_and_queues_its_action`: every control's rect and the action it queues,

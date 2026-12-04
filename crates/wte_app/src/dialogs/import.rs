@@ -96,6 +96,45 @@ pub(super) fn uv_stat_lines(stats: &UvStats) -> Vec<(String, bool)> {
     lines
 }
 
+/// Unmirror (UNMIRROR_PLAN 3): what the option does, shown when a set reuses texture area or the option is on.
+pub(super) const UNMIRROR_TEXT: &str = "Parts of this model use the same texture area (mirrored halves or repeated \
+    parts): paint, stamps and text on one of them also show on the others. Unmirror gives each such part its own \
+    texture set, which starts as a copy of the texture; the UVs stay as they are. To use the result in another \
+    program, export the model with it (Export: Model).";
+
+/// The section is offered when a set reuses texels (the import job's UV statistics) or the option is on.
+pub(super) fn offers_unmirror(st: &ImportDialogState) -> bool {
+    st.unmirror || st.uv_stats.iter().any(|s| s.overlapped_texels > 0)
+}
+
+/// What Unmirror did, one line each; `true` marks a line that deserves attention.
+pub(super) fn unmirror_lines(report: &wte_core::unmirror::UnmirrorReport) -> Vec<(String, bool)> {
+    let mut lines: Vec<(String, bool)> = report
+        .split
+        .iter()
+        .map(|s| {
+            let n = s.copies.len();
+            (format!("\"{}\": {n} more texture set{} ({})", s.name, if n == 1 { "" } else { "s" }, s.copies.join(", ")), false)
+        })
+        .collect();
+    for name in &report.too_many {
+        lines.push((
+            format!(
+                "\"{name}\" left as it is: it would need more than {} texture sets (a tiled texture or many repeats)",
+                wte_core::unmirror::UNMIRROR_MAX_SETS
+            ),
+            true,
+        ));
+    }
+    if lines.is_empty() {
+        lines.push((
+            "Nothing to separate: the shared texture area lies inside connected parts of the model.".to_owned(),
+            true,
+        ));
+    }
+    lines
+}
+
 /// Materials without a texture set ("Not paintable (no UVs)"), with their triangle counts.
 pub(super) fn unpaintable_materials(mesh: &MeshData) -> Vec<String> {
     mesh.materials
@@ -235,7 +274,27 @@ pub(super) fn show(ctx: &egui::Context, cx: &mut ViewCx<'_>, ds: &mut DialogsSta
             let enabled = !st.loading;
             let checkbox = egui::Checkbox::new(&mut fallback, "Generate a texture layout (automatic UVs)");
             if ui.add_enabled(enabled, checkbox).changed() {
-                actions.push(AppAction::ImportReload { fallback_uvs: fallback });
+                actions.push(AppAction::ImportReload { fallback_uvs: fallback, unmirror: st.unmirror });
+            }
+        }
+
+        // Unmirror (UNMIRROR_PLAN 3): parts that share texture area get their own texture sets (=> ImportReload).
+        if offers_unmirror(st) {
+            ui.separator();
+            ui.add(egui::Label::new(UNMIRROR_TEXT).wrap());
+            let mut unmirror = st.unmirror;
+            let checkbox = egui::Checkbox::new(&mut unmirror, "Unmirror: give mirrored and repeated parts their own texture");
+            if ui.add_enabled(!st.loading, checkbox).changed() {
+                actions.push(AppAction::ImportReload { fallback_uvs: st.fallback_uvs, unmirror });
+            }
+            if let Some(report) = model.unmirror.as_ref() {
+                for (line, attention) in unmirror_lines(report) {
+                    if attention {
+                        ui.colored_label(super::warn_color(ui), line);
+                    } else {
+                        ui.label(line);
+                    }
+                }
             }
         }
 
@@ -404,6 +463,7 @@ mod tests {
             uv_thumbs,
             uv_stats,
             fallback_uvs: false,
+            unmirror: false,
             loading: false,
             error: None,
         }

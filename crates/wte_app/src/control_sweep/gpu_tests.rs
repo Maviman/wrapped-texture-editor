@@ -589,6 +589,7 @@ fn a_zip_export_cancelled_while_packing_leaves_nothing() {
         dilate_px: 0,
         layers: None,
         package: wte_core::ExportPackage::Zip,
+        model: false,
     };
     a.app.state.push(AppAction::RunExport(opts));
     a.idle(1);
@@ -659,6 +660,7 @@ fn import_dialog_state() -> ImportDialogState {
         uv_thumbs,
         uv_stats,
         fallback_uvs: false,
+        unmirror: false,
         loading: false,
         error: None,
     }

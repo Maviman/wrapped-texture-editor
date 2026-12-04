@@ -148,7 +148,8 @@ pub fn required_reader(snapshot: &DocumentSnapshot) -> u32 {
     // Steady wrap (STEADY_WRAP_PLAN 2.1): an older build would drop the flag on its next save (and S4b's `wrap_view`,
     // written only with the flag).
     let uses_steady = snapshot.stamps.iter().any(|s| matches!(&s.placement, Placement::Projected(p) if p.steady));
-    if uses_stickers || uses_steady {
+    // Unmirror (UNMIRROR_PLAN): an older build would re-import the model without the copy sets.
+    if uses_stickers || uses_steady || snapshot.import_options.unmirror {
         return 4;
     }
     let uses_wrap = snapshot.stamps.iter().any(|s| {
@@ -620,6 +621,7 @@ fn write_archive<W: Write + Seek>(
             uv_hash: format!("{:016x}", mesh.uv_hash),
             vertex_count: mesh.positions.len() as u32,
             triangle_count: mesh.tri_count(),
+            unmirror: snapshot.import_options.unmirror,
         },
         sets,
         stamps: snapshot.stamps.iter().map(StampEntry::from).collect(),

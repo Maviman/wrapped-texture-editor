@@ -428,7 +428,7 @@ fn run_pending(app: &mut WteApp, pending: Pending, frame: &eframe::Frame, check_
         Pending::NewFromModel(p) => {
             if let Some(path) = resolve_path(app, p, |prefs| io_flows::pick_model(frame, prefs)) {
                 close_dialog(app);
-                io_flows::start_import(app, path, false);
+                io_flows::start_import(app, path, false, false);
             }
         }
         Pending::OpenProject(p) => {
@@ -529,6 +529,7 @@ fn export_for_layers(state: &AppState, mut st: ExportDialogState, layers: &[Laye
     st.options.per_layer_png = true;
     st.options.ora = false;
     st.options.psd = false;
+    st.options.model = false;
     st.selected_layers = ordered;
     st
 }
@@ -560,6 +561,8 @@ fn export_defaults(state: &AppState) -> Option<ExportDialogState> {
             dilate_px: 0,
             layers: None,
             package: wte_core::ExportPackage::Files,
+            // Unmirror (UNMIRROR_PLAN): the changed model goes with its textures by default.
+            model: doc.import_options.unmirror,
         },
         format_index: 0,
         jpeg_quality: DEFAULT_JPEG_QUALITY,
@@ -765,7 +768,7 @@ fn run(app: &mut WteApp, action: AppAction, frame: &eframe::Frame) {
         }
 
         // ---- import dialog ----
-        A::ImportReload { fallback_uvs } => {
+        A::ImportReload { fallback_uvs, unmirror } => {
             if blocked_by_job(app) {
                 return;
             }
@@ -773,12 +776,13 @@ fn run(app: &mut WteApp, action: AppAction, frame: &eframe::Frame) {
                 Dialog::Import(st) => {
                     st.loading = true;
                     st.fallback_uvs = fallback_uvs;
+                    st.unmirror = unmirror;
                     st.error = None;
                     st.path.clone()
                 }
                 _ => return,
             };
-            io_flows::start_import(app, path, fallback_uvs);
+            io_flows::start_import(app, path, fallback_uvs, unmirror);
         }
         A::ImportPickTexture { set, path } => {
             let Dialog::Import(st) = &app.state.dialog else { return };

@@ -87,6 +87,11 @@ pub struct ImportEntry {
     pub uv_hash: String,
     pub vertex_count: u32,
     pub triangle_count: u32,
+    /// Unmirror (UNMIRROR_PLAN, format 4, no version change): `ImportOptions::unmirror`, written only when true;
+    /// absent = off (every older file). `required_reader` is 4 when it is on (an older build would import the model
+    /// without the copy sets and refuse the file: "texture set count changed").
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unmirror: bool,
 }
 
 /// One texture set.

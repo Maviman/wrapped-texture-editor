@@ -424,6 +424,7 @@ fn two_material_pipeline() {
         dilate_px: 0,
         layers: None,
         package: wte_core::ExportPackage::Files,
+        model: false,
     };
     let planned = export::plan(&snapshot, &opts);
     let written = export::run(&snapshot, &opts, &NoProgress).unwrap();
@@ -1335,6 +1336,7 @@ fn persist_and_export(doc: &mut Document, seed: u64) {
         dilate_px: 0,
         layers: None,
         package: wte_core::ExportPackage::Files,
+        model: false,
     };
     let report = export::run(&snapshot, &opts, &NoProgress).unwrap();
     assert_eq!(report.files, export::plan(&snapshot, &opts));
@@ -1449,6 +1451,7 @@ fn error_cases_change_nothing() {
         dilate_px: 0,
         layers: None,
         package: wte_core::ExportPackage::Files,
+        model: false,
     };
     assert!(export::plan(&doc.snapshot(), &opts).is_empty());
     assert!(matches!(export::run(&doc.snapshot(), &opts, &NoProgress), Err(ExportError::NothingToExport)));

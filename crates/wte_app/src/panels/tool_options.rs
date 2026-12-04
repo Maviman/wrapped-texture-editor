@@ -144,9 +144,10 @@ fn wrap_stats_lines(ui: &mut egui::Ui, stats: Option<WrapStats>, opts: WrapOptio
 }
 
 /// Round 9 (package B, T9): the panel line of a 3D stamp whose picture lies on shared texels on at least
-/// `UV_SHARE_WARN` of its area (`Document::stamp_shared_texels`); `None` below that or while unknown.
-const SHARED_TEXELS_LINE: &str =
-    "This model uses the same texture area in several places (mirrored or repeated parts): the picture also shows there.";
+/// `UV_SHARE_WARN` of its area (`Document::stamp_shared_texels`); `None` below that or while unknown. Unmirror
+/// (UNMIRROR_PLAN 3): the line names the way out.
+const SHARED_TEXELS_LINE: &str = "This model uses the same texture area in several places (mirrored or repeated parts): \
+    the picture also shows there. New from Model with Unmirror gives those parts their own texture.";
 
 fn shared_texels_text(share: Option<f32>) -> Option<&'static str> {
     share.filter(|s| *s >= wte_core::uv_share::UV_SHARE_WARN).map(|_| SHARED_TEXELS_LINE)

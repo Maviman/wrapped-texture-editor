@@ -126,6 +126,7 @@ const NAMES: &[&str] = &[
     "sticker_live_copy",
     "sticker_watch_folder",
     "wrap_steady",
+    "unmirror",
 ];
 
 /// Colour of the 3D stroke of the default content.
@@ -168,6 +169,7 @@ pub fn scenario(name: &str, args: &CliArgs) -> Option<Vec<Step>> {
         "import" => import(),
         "import_tex" => import_tex(),
         "import_nouv" => import_nouv(),
+        "unmirror" => unmirror(),
         "unsaved" => unsaved(),
         "open_path" => open_path(args.path.is_some()),
         "import_save" => import_save(args.path.is_some()),
@@ -979,6 +981,12 @@ fn verify_export(doc: &Document, opts: &ExportOptions, files: &[(String, Vec<u8>
                 }
                 layered += 1;
             }
+            // Unmirror: the model files (their content is checked by the scenario `unmirror`).
+            wte_core::PlannedKind::Model | wte_core::PlannedKind::ModelMaterials => {
+                if !bytes.starts_with(b"# Wrapped Texture Editor") {
+                    return Err(format!("{name}: not a model file of this app"));
+                }
+            }
         }
     }
     // The per-layer files of a set add up to what the app shows.
@@ -1132,6 +1140,7 @@ fn selection_files(doc: &Document, layers: &[LayerId]) -> Vec<(LayerId, String)>
         dilate_px: 0,
         layers: Some(layers.to_vec()),
         package: wte_core::ExportPackage::Files,
+        model: false,
     };
     wte_core::export::plan_contents(&snapshot, &opts)
         .into_iter()
@@ -3243,6 +3252,125 @@ fn import_tex() -> Vec<Step> {
     ]
 }
 
+/// Unmirror (UNMIRROR_PLAN 3, hand test 31): New from Model on a ball whose halves share one texture mirrored, the
+/// import dialog's Unmirror (reload), Create: two texture sets; a stroke on the ball paints one set only; Export with
+/// the default ticks writes the model (OBJ + MTL pointing at both flattened textures); Save As and reopen keep the
+/// split. The screenshot shows the stroke on one half only.
+fn unmirror() -> Vec<Step> {
+    vec![
+        Step::Setup("write the mirrored ball as OBJ + MTL + texture", |_, sc| {
+            let dir = fresh_assets_dir(sc)?;
+            let (obj, mtl) = samples::to_obj(&samples::mirrored_ball(48, 24, 1.0), "ball.mtl", &["ball.png".to_owned()]);
+            write(&dir.join("ball.obj"), obj.as_bytes())?;
+            write(&dir.join("ball.mtl"), mtl.as_bytes())?;
+            write(&dir.join("ball.png"), &png_of(&samples::checker_texture(ASSET_TEXTURE_SIDE, ASSET_TEXTURE_SIDE, 8))?)
+        }),
+        Step::Dyn("New from Model", |_, sc| Ok(vec![Step::Do(AppAction::NewFromModel(Some(assets_dir(sc).join("ball.obj"))))])),
+        Step::WaitIdle,
+        Step::Assert("the import dialog offers Unmirror for the shared texture", |s, _| {
+            let st = import_dialog(s)?;
+            let model = st.model.as_ref().ok_or("the import dialog has no model")?;
+            if model.mesh.sets.len() != 1 || st.unmirror || model.unmirror.is_some() {
+                return Err(format!("{} texture sets, unmirror {} / {:?}", model.mesh.sets.len(), st.unmirror, model.unmirror));
+            }
+            if !st.uv_stats.iter().any(|u| u.overlapped_texels > 0) {
+                return Err("the UV statistics show no overlap (the Unmirror section would be hidden)".to_owned());
+            }
+            Ok(())
+        }),
+        Step::Do(AppAction::ImportReload { fallback_uvs: false, unmirror: true }),
+        Step::WaitIdle,
+        Step::Assert("Unmirror gives each half its own texture set", |s, _| {
+            let st = import_dialog(s)?;
+            let model = st.model.as_ref().ok_or("the import dialog has no model")?;
+            let names: Vec<&str> = model.mesh.sets.iter().map(|set| set.name.as_str()).collect();
+            if names != ["ball", "ball_copy1"] || !st.unmirror || !model.options.unmirror {
+                return Err(format!("sets {names:?}, unmirror {}", st.unmirror));
+            }
+            if st.uv_stats.iter().any(|u| u.overlapped_texels > 0) {
+                return Err("a set still reuses texels".to_owned());
+            }
+            match &model.unmirror {
+                Some(r) if r.sets_added() == 1 && r.too_many.is_empty() => Ok(()),
+                other => Err(format!("the report is {other:?}")),
+            }
+        }),
+        Step::Shot { name: "unmirror_dialog", expect: "the import dialog: Unmirror ticked, the sets ball and ball_copy1" },
+        Step::Do(AppAction::ImportCreate),
+        Step::WaitIdle,
+        Step::Dyn("close a warnings message", close_message),
+        Step::WaitIdle,
+        Step::Do(AppAction::SetPrimaryColor(RED)),
+        Step::Do(AppAction::BrushSizeStep(3)),
+        Step::Setup("remember both sets", |s, sc| {
+            let doc = doc_of(s)?;
+            sc.values.insert("set0", set_hash(doc, 0)?);
+            sc.values.insert("set1", set_hash(doc, 1)?);
+            Ok(())
+        }),
+        Step::Dyn("stroke on one side of the ball", |s, _| model_stroke(s, ViewId::Main3D, &[[0.25, -0.3], [0.45, 0.0], [0.25, 0.3]])),
+        Step::WaitIdle,
+        Step::Assert("the stroke painted one texture set only", |s, sc| {
+            let doc = doc_of(s)?;
+            let changed = [set_hash(doc, 0)? != remembered(sc, "set0")?, set_hash(doc, 1)? != remembered(sc, "set1")?];
+            if changed[0] != changed[1] { Ok(()) } else { Err(format!("changed sets: {changed:?}")) }
+        }),
+        Step::Do(AppAction::ShowExport),
+        Step::WaitFrames(2),
+        Step::Assert("the Export dialog ticks Model for an unmirrored document", |s, _| match &s.dialog {
+            Dialog::Export(st) if st.options.model && st.options.flat.is_some() => Ok(()),
+            Dialog::Export(st) => Err(format!("model {} flat {:?}", st.options.model, st.options.flat)),
+            other => Err(format!("the dialog {} is open", dialog_name(other))),
+        }),
+        Step::Shot { name: "unmirror_export", expect: "the Export dialog: Model (.obj + .mtl) ticked, the model files listed" },
+        Step::Setup("export into <out>_export", |s, sc| dialog_into(s, sc, "_export")),
+        Step::Dyn("Export", run_dialog_export),
+        Step::WaitIdle,
+        Step::Dyn("close a message", close_message),
+        Step::Assert("the model and both textures were written and agree", |s, sc| {
+            let dir = with_suffix(&sc.out_stem, "_export");
+            let base = wte_core::export::sanitize_file_stem(&doc_of(s)?.name);
+            let read = |name: String| std::fs::read_to_string(dir.join(&name)).map_err(|e| format!("{name}: {e}"));
+            let obj = read(format!("{base}.obj"))?;
+            let mtl = read(format!("{base}.mtl"))?;
+            if !obj.contains(&format!("mtllib {base}.mtl")) || !obj.contains("usemtl Ball_copy1") {
+                return Err("the OBJ does not use the copy material".to_owned());
+            }
+            for set in ["ball", "ball_copy1"] {
+                let texture = format!("{base}_{set}.png");
+                if !mtl.contains(&format!("map_Kd {texture}\n")) {
+                    return Err(format!("the MTL does not point at {texture}:\n{mtl}"));
+                }
+                file_non_empty(&dir.join(&texture))?;
+            }
+            let back = wte_core::import::import_from_path(&dir.join(format!("{base}.obj")), &Default::default(), &wte_core::NoProgress)
+                .map_err(|e| format!("the exported model does not import: {e}"))?;
+            let doc = doc_of(s)?;
+            if back.mesh.sets.len() != 2 || back.mesh.tri_count() != doc.mesh.tri_count() || !back.warnings.is_empty() {
+                return Err(format!("read back: {} sets, {} triangles, {:?}", back.mesh.sets.len(), back.mesh.tri_count(), back.warnings));
+            }
+            Ok(())
+        }),
+        Step::Setup("remember the composite", |s, sc| remember_composite(s, sc, "saved")),
+        Step::Dyn("Save As the project", |_, sc| Ok(vec![Step::Do(AppAction::SaveAs(Some(with_suffix(&sc.out_stem, ".wtep"))))])),
+        Step::WaitIdle,
+        Step::Dyn("open the saved project", |_, sc| Ok(vec![Step::Do(AppAction::OpenProject(Some(with_suffix(&sc.out_stem, ".wtep"))))])),
+        Step::WaitIdle,
+        Step::WaitFrames(3),
+        Step::Assert("the reopened project keeps both sets and the stroke", |s, sc| {
+            assert_no_dialog(s, sc)?;
+            let doc = doc_of(s)?;
+            if !doc.import_options.unmirror || doc.sets.len() != 2 {
+                return Err(format!("unmirror {}, {} sets", doc.import_options.unmirror, doc.sets.len()));
+            }
+            if composite_hash(doc) != remembered(sc, "saved")? {
+                return Err("the composite differs after the round trip".to_owned());
+            }
+            Ok(())
+        }),
+    ]
+}
+
 /// Import of a model without UVs: generated UVs, then a stroke.
 fn import_nouv() -> Vec<Step> {
     vec![
@@ -3265,14 +3393,14 @@ fn import_nouv() -> Vec<Step> {
             }
             Ok(())
         }),
-        Step::Do(AppAction::ImportReload { fallback_uvs: false }),
+        Step::Do(AppAction::ImportReload { fallback_uvs: false, unmirror: false }),
         Step::WaitIdle,
         Step::Assert("switching the generated layout off leaves no texture set", |s, _| {
             let st = import_dialog(s)?;
             let n = st.model.as_ref().ok_or("the import dialog has no model")?.mesh.sets.len();
             if n == 0 { Ok(()) } else { Err(format!("{n} texture sets without generated UVs")) }
         }),
-        Step::Do(AppAction::ImportReload { fallback_uvs: true }),
+        Step::Do(AppAction::ImportReload { fallback_uvs: true, unmirror: false }),
         Step::WaitIdle,
         Step::Assert("generated UVs give one texture set", |s, _| {
             let st = import_dialog(s)?;
@@ -4315,6 +4443,7 @@ fn export_options(state: &AppState, scratch: &Scratch) -> Result<ExportOptions, 
         dilate_px: 0,
         layers: None,
         package: wte_core::ExportPackage::Files,
+        model: false,
     })
 }
 
@@ -5779,6 +5908,7 @@ fn fuzz_export(state: &AppState, sc: &Scratch) -> Result<Vec<Step>, String> {
         dilate_px: if f.chance(0.2) { 2 } else { 0 },
         layers,
         package: if f.chance(0.5) { wte_core::ExportPackage::Zip } else { wte_core::ExportPackage::Files },
+        model: false,
     };
     // At least one kind of file, as the dialog demands ("Choose at least one kind of file").
     if opts.flat.is_none() && !opts.per_layer_png && !opts.ora && !opts.psd {
@@ -9374,9 +9504,9 @@ mod tests {
             assert!(matches!(steps.last(), Some(Step::Exit)), "{name} does not end with Exit");
         }
         assert!(scenario("no such scenario", &args).is_none());
-        assert_eq!(scenario_names().len(), 76);
+        assert_eq!(scenario_names().len(), 77);
         // Stickers P6a (review B15): every shot of a sticker scenario says what it must show.
-        for name in scenario_names().iter().filter(|n| n.starts_with("sticker") || n.starts_with("layer_link") || n.starts_with("wrap_steady")) {
+        for name in scenario_names().iter().filter(|n| n.starts_with("sticker") || n.starts_with("layer_link") || n.starts_with("wrap_steady") || n.starts_with("unmirror")) {
             // Stickers P9a: a `*_path` scenario has its steps only with a PATH (`sticker_link_path`: a PSD file).
             let with_path = CliArgs { path: Some(PathBuf::from("x.psd")), screenshot: None, scenario: String::new(), size: [1280, 800], log: None };
             let steps = scenario(name, if name.ends_with("_path") { &with_path } else { &args }).unwrap();

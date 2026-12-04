@@ -543,7 +543,7 @@ mod tests {
         assert_eq!(doc.next_id, 5);
         assert!(doc.stamps.is_empty() && doc.blobs.is_empty() && doc.source.extras.is_empty());
         assert!(!doc.is_modified() && !doc.can_undo() && !doc.has_pending_composite() && !doc.has_pending_edit());
-        assert_eq!(doc.import_options, ImportOptions { generate_fallback_uvs: false, max_texture_dim: 8192 });
+        assert_eq!(doc.import_options, ImportOptions { generate_fallback_uvs: false, max_texture_dim: 8192, unmirror: false });
         assert_eq!(&*doc.source.main.bytes, b"dummy");
         assert!(doc.raycast(&crate::math::Ray::new(glam::Vec3::new(0.0, 0.0, 5.0), glam::Vec3::NEG_Z)).is_some(), "the BVH is built");
         // Progress is monotone and ends at 1.

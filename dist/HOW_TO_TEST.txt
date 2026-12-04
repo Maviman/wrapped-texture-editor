@@ -731,6 +731,29 @@ Please report each test as "works", "does not work: <what happened>" or
      at the very first moment of that drag a sticker on a coarse model may
      still turn by a few degrees; please tell me if that bothers you.
 
+Unmirror: mirrored and repeated parts get their own texture (new in this build)
+------------------------------------------------------------------------------
+Some models use one texture area for several parts: the left and right
+halves of a body drawn once and mirrored, or a part repeated several times.
+Paint, stamps and text placed on one such part also show on the others,
+because they are the same pixels. New from Model now offers "Unmirror" in
+the import dialog for such models: each part gets its own texture set
+(a copy of the texture to start with), so a design shows only where you
+put it. The Export dialog can then also write the changed model
+("Model (.obj + .mtl)"), so it can be used in another program with the
+painted textures.
+ 31. Unmirror. File > New from Model with a model whose halves are mirrored
+     (or with repeated parts). Expected: the import dialog explains that
+     parts use the same texture area and offers the checkbox "Unmirror:
+     give mirrored and repeated parts their own texture". Tick it: the
+     list of texture sets gets "<name>_copy1" (and more for repeats), and
+     a line says what was split. Create, then paint or place a sticker on
+     one half: it shows on that half only. File > Export: "Model (.obj +
+     .mtl)" is ticked; export, then open the exported .obj in another
+     program (or New from Model in this app): the painted textures sit on
+     the right parts. Save the project, close and open it again: still
+     split. Without ticking Unmirror everything stays as before.
+
 Pen tablets (new in this build)
 -------------------------------
 With a drawing tablet or pen display (Windows Ink on in its driver):

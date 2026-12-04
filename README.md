@@ -49,6 +49,10 @@ pushed; the installer script is [`installer/WrappedTextureEditor.iss`](installer
   raised part under its middle (an antenna on a dome) gets the picture pressed onto it, so a round design stays round
   and centred on it. On a flat-faceted model a flat picture still looks a little different on each facet. Wrapped
   stamps of older projects keep their look (the box unticked) and get the steady drag; ticking the box lays them anew.
+- **Unmirror** (import dialog, offered when parts of the model share texture area): mirrored halves and repeated parts
+  that use the same texels get their own texture sets (`<set>_copy1`, ...; each starting as a copy of the texture), so
+  paint, stamps and text show only where they are placed. The UVs are not changed. Export > "Model (.obj + .mtl)"
+  writes the changed model with each material pointing at its exported texture (static: no rig or animation).
 
 ## Working with PhotoCraft and Photoshop
 

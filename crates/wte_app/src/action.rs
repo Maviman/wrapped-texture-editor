@@ -41,7 +41,7 @@ pub enum AppAction {
     SaveThen(Pending),
 
     // ---- import dialog ----
-    ImportReload { fallback_uvs: bool },
+    ImportReload { fallback_uvs: bool, unmirror: bool },
     ImportPickTexture { set: usize, path: Option<PathBuf> },
     ImportCreate,
 

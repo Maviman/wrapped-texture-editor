@@ -62,6 +62,7 @@ pub mod tip_bake;
 pub mod tip_field;
 pub mod wrap_bake;
 pub mod uv_share;
+pub mod unmirror;
 pub mod wrap_param;
 #[cfg(test)]
 mod doc_stickers_tests;

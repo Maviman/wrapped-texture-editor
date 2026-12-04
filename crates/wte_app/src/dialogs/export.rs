@@ -91,7 +91,7 @@ pub(super) fn export_blocker(opts: &ExportOptions, plan_len: usize) -> Option<&'
     if plan_len > 0 {
         return None;
     }
-    if opts.flat.is_none() && !opts.per_layer_png && !opts.ora && !opts.psd {
+    if opts.flat.is_none() && !opts.per_layer_png && !opts.ora && !opts.psd && !opts.model {
         Some("Choose at least one kind of file")
     } else if opts.layers.is_some() {
         Some("Select at least one layer")
@@ -234,6 +234,8 @@ pub(super) enum FileKind {
     /// A per-layer PNG; `separate` = a stamp or text layer ("separate layer", R4).
     Layer { separate: bool },
     Layered,
+    /// The model files (Unmirror: `<base>.obj`, `<base>.mtl`).
+    Model,
 }
 
 /// The list marker kind of a planned file (`export::plan_contents`, the core's own classification).
@@ -242,6 +244,7 @@ pub(super) fn file_kind(kind: PlannedKind) -> FileKind {
         PlannedKind::Flat => FileKind::Flat,
         PlannedKind::Layer { raster, .. } => FileKind::Layer { separate: !raster },
         PlannedKind::Ora | PlannedKind::Psd => FileKind::Layered,
+        PlannedKind::Model | PlannedKind::ModelMaterials => FileKind::Model,
     }
 }
 
@@ -580,6 +583,16 @@ fn options_ui(
     ui.checkbox(&mut st.options.per_layer_png, "Per-layer PNGs (stamps and text as separate files)");
     ui.checkbox(&mut st.options.ora, "OpenRaster (.ora)");
     ui.checkbox(&mut st.options.psd, "Photoshop (.psd)");
+    // Unmirror (UNMIRROR_PLAN 3): the model, its materials pointing at the flattened textures.
+    ui.checkbox(&mut st.options.model, "Model (.obj + .mtl)").on_hover_text(
+        "The model as this app shows it, each material pointing at its flattened texture: use it with the exported \
+        textures in another program (after Unmirror the copies are new materials). No rig, no animation.",
+    );
+    if st.options.model && st.options.flat.is_none() {
+        ui.indent("wte_export_model_note", |ui| {
+            ui.weak("The model points at the flattened textures: tick Flattened texture to write them too.");
+        });
+    }
     let mut zip = st.options.package == ExportPackage::Zip;
     // fix_export item 2: the zip's name is shown next to the box (a selection gets its own name).
     let zip_name = wte_core::export::package_name_for(&st.options);
@@ -752,6 +765,7 @@ mod tests {
             dilate_px: 0,
             layers: None,
             package: wte_core::ExportPackage::Files,
+            model: false,
         }
     }
 

@@ -161,6 +161,7 @@ pub fn on_job_output(app: &mut WteApp, out: JobOutput, cancel_requested: bool) {
                 }
                 let choices = vec![SetChoiceUi::Detected; model.mesh.sets.len()];
                 let fallback_uvs = model.options.generate_fallback_uvs;
+                let unmirror = model.options.unmirror;
                 app.state.dialog = Dialog::Import(Box::new(ImportDialogState {
                     path,
                     model: Some(model),
@@ -168,6 +169,7 @@ pub fn on_job_output(app: &mut WteApp, out: JobOutput, cancel_requested: bool) {
                     uv_thumbs,
                     uv_stats,
                     fallback_uvs,
+                    unmirror,
                     loading: false,
                     error: None,
                 }));
@@ -395,15 +397,15 @@ pub fn update_title(app: &mut WteApp, ctx: &egui::Context) {
 /// A fresh import (*New from Model*, drag and drop, CLI) generates the texture layout of a model without any UVs
 /// right away, so every model with geometry can be painted; the import dialog explains it and its checkbox turns
 /// the layout off again. A reload from that checkbox (the import dialog is open and loading) honours
-/// `fallback_uvs` exactly.
-pub fn start_import(app: &mut WteApp, path: PathBuf, fallback_uvs: bool) {
+/// `fallback_uvs` exactly. `unmirror`: the import dialog's Unmirror checkbox (`ImportOptions::unmirror`).
+pub fn start_import(app: &mut WteApp, path: PathBuf, fallback_uvs: bool, unmirror: bool) {
     if refuse_while_busy(app) {
         return;
     }
     let reload = matches!(&app.state.dialog, Dialog::Import(st) if st.loading);
     let auto_uvs = !reload;
-    let opts = ImportOptions { generate_fallback_uvs: fallback_uvs, ..ImportOptions::default() };
-    log::info!("import {} (fallback UVs: {fallback_uvs}, automatic UVs: {auto_uvs})", path.display());
+    let opts = ImportOptions { generate_fallback_uvs: fallback_uvs, unmirror, ..ImportOptions::default() };
+    log::info!("import {} (fallback UVs: {fallback_uvs}, automatic UVs: {auto_uvs}, unmirror: {unmirror})", path.display());
     app.jobs.spawn(&app.ctx, "Importing model", true, move |p| {
         let start = std::time::Instant::now();
         match wte_core::import::import_from_path_auto_uvs(&path, &opts, auto_uvs, p) {

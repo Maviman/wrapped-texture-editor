@@ -22,6 +22,7 @@ use crate::progress::Progress;
 use crate::project::atomic::temp_path_for;
 use crate::project::save::parallel_budget;
 
+pub mod model;
 pub mod naming;
 pub mod ora;
 pub mod packbits;
@@ -55,6 +56,9 @@ pub struct ExportOptions {
     pub layers: Option<Vec<LayerId>>,
     /// Loose files, or one `<base>.zip` holding them.
     pub package: ExportPackage,
+    /// Unmirror (UNMIRROR_PLAN): also the model, `<base>.obj` + `<base>.mtl` (`model::model_files`), its materials
+    /// pointing at the flattened texture of their set (the name this export gives it, or a full export would).
+    pub model: bool,
 }
 
 /// How the output of an export is written.
@@ -97,6 +101,10 @@ pub enum PlannedKind {
     Layer { layer: LayerId, index: usize, raster: bool },
     Ora,
     Psd,
+    /// The model (`<base>.obj`, `ExportOptions::model`); `PlannedFile::set` is that of the last set of the plan.
+    Model,
+    /// The model's materials (`<base>.mtl`).
+    ModelMaterials,
 }
 
 /// What one planned file contains.
@@ -107,6 +115,8 @@ enum Output {
     Layer(usize),
     Ora,
     Psd,
+    ModelObj,
+    ModelMtl,
 }
 
 /// One file of the plan.
@@ -204,7 +214,13 @@ enum NameKey {
     Layer(usize),
     Ora,
     Psd,
+    /// The model files (set index `usize::MAX`).
+    ModelObj,
+    ModelMtl,
 }
+
+/// The set index of the model files in the name map.
+const MODEL_SET: usize = usize::MAX;
 
 /// The file names of one export, the same for every narrower export of the document (fix_export item 4): the names
 /// are handed out (`NameDeduper`, `_2`, `_3`, ...) over the *reference plan*, not over the files of this export. The
@@ -236,7 +252,33 @@ fn reference_names(
         give(NameKey::Ora, layered_name(base, &set.name, multi, "ora"));
         give(NameKey::Psd, layered_name(base, &set.name, multi, "psd"));
     }
+    // Unmirror: the model files, after every texture of the reference plan.
+    for (key, ext) in [(NameKey::ModelObj, "obj"), (NameKey::ModelMtl, "mtl")] {
+        map.insert((MODEL_SET, key), names.unique("", &naming::model_file_name(base, ext), |_| false));
+    }
     map
+}
+
+/// The file name of every texture set's flattened texture as the model export refers to it: the name this export
+/// gives it (`reference_names`), else the name a full export gives it (`opts.flat`'s extension, PNG when off).
+fn model_texture_names(snapshot: &DocumentSnapshot, opts: &ExportOptions, names: &HashMap<(usize, NameKey), String>) -> Vec<String> {
+    let ext = opts.flat.map_or("png", |format| format.extension());
+    let multi = snapshot.sets.len() > 1;
+    snapshot
+        .sets
+        .iter()
+        .enumerate()
+        .map(|(i, set)| names.get(&(i, NameKey::Flat)).cloned().unwrap_or_else(|| flat_name(&opts.base_name, &set.name, multi, ext)))
+        .collect()
+}
+
+/// The OBJ and MTL of a model export (`ExportOptions::model`), as `run` writes them.
+fn model_files_of(snapshot: &DocumentSnapshot, opts: &ExportOptions) -> model::ModelFiles {
+    let (sets, multi) = selected_sets(snapshot, opts);
+    let names = reference_names(snapshot, opts, &sets, multi);
+    let textures = model_texture_names(snapshot, opts, &names);
+    let mtl = names.get(&(MODEL_SET, NameKey::ModelMtl)).cloned().unwrap_or_default();
+    model::model_files(&snapshot.mesh, &textures, &mtl, &snapshot.name)
 }
 
 /// The ordered list of output files: per set the flattened texture, the per-layer PNGs bottom to top, ORA, PSD.
@@ -264,6 +306,14 @@ fn build_plan(snapshot: &DocumentSnapshot, opts: &ExportOptions) -> Vec<PlanItem
         }
         if opts.psd {
             push(NameKey::Psd, index, Output::Psd);
+        }
+    }
+    // Unmirror: the model files last, in the lane of the last set (`export_set` writes them).
+    if opts.model {
+        let set = items.last().map_or(0, |item| item.set);
+        for (key, output) in [(NameKey::ModelObj, Output::ModelObj), (NameKey::ModelMtl, Output::ModelMtl)] {
+            let name = names.get(&(MODEL_SET, key)).cloned().unwrap_or_default();
+            items.push(PlanItem { path: opts.dir.join(name), set, output });
         }
     }
     items
@@ -311,6 +361,8 @@ pub fn plan_contents(snapshot: &DocumentSnapshot, opts: &ExportOptions) -> Vec<P
                 }
                 Output::Ora => PlannedKind::Ora,
                 Output::Psd => PlannedKind::Psd,
+                Output::ModelObj => PlannedKind::Model,
+                Output::ModelMtl => PlannedKind::ModelMaterials,
             };
             let name = item.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             PlannedFile { name, set: set.id, kind }
@@ -420,11 +472,12 @@ fn export_set(
     set: &SetSnapshot,
     items: &[PlanItem],
     opts: &ExportOptions,
+    model: Option<&model::ModelFiles>,
     run: &Run<'_>,
     out: &mut SetReport,
 ) -> Result<(), ExportError> {
     let (width, height) = (set.width, set.height);
-    let needs_flat = items.iter().any(|item| !matches!(item.output, Output::Layer(_)));
+    let needs_flat = items.iter().any(|item| matches!(item.output, Output::Flat(_) | Output::Ora | Output::Psd));
     let flat: Option<PixelBuf> = if needs_flat {
         run.check_cancelled()?;
         let mut flat = match &opts.layers {
@@ -538,6 +591,11 @@ fn export_set(
                 let export = layered().ok_or_else(missing_flat)?;
                 run.write(out, &item.path, |file| write_psd(BufWriter::with_capacity(1 << 20, file), &export))?;
             }
+            Output::ModelObj | Output::ModelMtl => {
+                let files = model.ok_or_else(|| ExportError::Io(std::io::Error::other("the model was not prepared")))?;
+                let text = if matches!(item.output, Output::ModelObj) { &files.obj } else { &files.mtl };
+                run.write_bytes(out, &item.path, text.as_bytes())?;
+            }
         }
         next += 1;
     }
@@ -646,9 +704,11 @@ fn run_files(
         groups.push((set, start..start + count));
         start += count;
     }
+    // Unmirror: the model files are text built once, written by the lane of the last set.
+    let model = items.iter().any(|item| matches!(item.output, Output::ModelObj | Output::ModelMtl)).then(|| model_files_of(snapshot, opts));
     let export_group = |(set, range): &SetGroup| {
         let mut out = SetReport::default();
-        let result = export_set(&snapshot.sets[*set], &items[range.clone()], opts, &run, &mut out);
+        let result = export_set(&snapshot.sets[*set], &items[range.clone()], opts, model.as_ref(), &run, &mut out);
         if result.is_err() {
             run.failed.store(true, Ordering::Relaxed);
         }
@@ -889,7 +949,8 @@ pub fn read_package(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
 
 /// Extensions of the files an export writes (flattened formats, per-layer PNGs, ORA, PSD, the zip): only temp files
 /// of these are ever removed by `remove_stale_temps`.
-const EXPORT_EXTENSIONS: [&str; 11] = ["png", "jpg", "jpeg", "tga", "bmp", "tif", "tiff", "webp", "ora", "psd", "zip"];
+const EXPORT_EXTENSIONS: [&str; 13] =
+    ["png", "jpg", "jpeg", "tga", "bmp", "tif", "tiff", "webp", "ora", "psd", "zip", "obj", "mtl"];
 
 /// The process id of an export's temp name, when `name` is one: `<file>.tmp-<pid>` (a temp file of `Run::write` or
 /// of the zip) or `<zip>.tmp-<pid>.d` (the stage folder of a zip export), `<file>` having an export extension (a
@@ -989,6 +1050,7 @@ mod tests {
             dilate_px: 0,
             layers: None,
             package: ExportPackage::Files,
+            model: false,
         }
     }
 

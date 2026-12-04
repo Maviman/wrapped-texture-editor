@@ -525,6 +525,25 @@ with an antenna). Decisions D1-D12 in section 6; design `docs/notes/wraplock/`; 
   whole picture by several degrees while its up holds (`FIX_S4_APP_LIMITS`: 8.0 recorded); the levelling's per-facet
   samples leave about 0.2 degree steps on the coarsest ball. Hand test 30 added.
 
+### 5.6 Unmirror (branch `stickers`, `docs/plans/UNMIRROR_PLAN.md`; 2026-12-03)
+
+User (testing smooth over facets on a model with two rings, one the mirror image of the other): a solver so that a design
+placed once on a model whose texture is mirrored is not shown on both parts, "or tell me if that is mathematically
+impossible". Answer given: impossible for the model as it is (the parts use the same texels, so any picture in them shows
+on both); possible by changing the model. User: "Yes, build it", and export the changed model too. Built by the main
+session (no workflow): ARCHITECTURE 6.1b, 7.4 "Model", 8.8.
+- **Unmirror** (import dialog checkbox, shown when a set's UVs overlap; `ImportOptions::unmirror`): parts of a set that
+  share texels (mirrored halves split at their seam by UV winding, repeated parts) are coloured greedily on `uv_share`'s
+  raster; each extra colour becomes a copy set `<set>_copy<k>` (new material, texture starting as a copy). UVs unchanged;
+  at most 8 sets per set (else left alone and named); tiled parts and overlaps under 1e-4 of the texture stay; generated
+  layouts are never split. Saved as `import.unmirror` (reader 4), reopened the same.
+- **Model export** (Export dialog "Model (.obj + .mtl)", ticked by default for an unmirrored document): static OBJ + MTL,
+  each material pointing at its flattened texture; reads back bit for bit.
+- Scenario `unmirror`; 11 core tests (`unmirror_tests.rs`); hand test 31 with models in the `_stk` worktree's
+  `target\wraplockin\` (`t31_*`).
+- Not in v1: Unmirror on an open document (re-import with New from Model), glTF / FBX output (rig, animation, other
+  maps), splitting a part that is mirrored inside itself (a symmetric part whose two halves are not separated by a seam).
+
 ### 5.1 Round 8 (branch `round8-wip`) — failed its gate, kept for a round 9
 
 Plan `docs/plans/ROUND8_PLAN.md` (user answers in its section 12), report `docs/reports/ROUND8_GATE_REPORT.md`,
